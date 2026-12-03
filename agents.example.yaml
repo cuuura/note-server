@@ -1,0 +1,11 @@
+# 토큰 클레임이 match를 모두 만족하면 그 에이전트로 본다. 등급: read, draft, full
+agents:
+  claude-app:
+    grade: full
+    match:
+      azp: "<authentik 클라이언트 ID>"
+      preferred_username: "<내 계정>"
+  server-agent:
+    grade: draft
+    match:
+      azp: "<서버 상주 에이전트용 클라이언트 ID>"

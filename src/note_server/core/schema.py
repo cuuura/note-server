@@ -1,0 +1,111 @@
+"""노트 종류별 규칙: 폴더, 필수 속성, 필수 본문 항목, 이름 규칙.
+
+볼트마다 다른 값(허브 이름, 고객사 이름)은 여기에 두지 않는다. 그런 값은 볼트의 파일이 정한다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+# 폴더
+INBOX = "00-inbox"
+NOTES = "10-notes"
+CONCEPTS = "15-concepts"
+PROJECTS = "20-projects"
+CUSTOMERS = "25-customers"
+HUBS = "30-hubs"
+LOGS = "40-logs"
+PRIVATE = "80-private"
+META = "90-meta"
+
+# 에이전트가 이 창구로 쓸 수 없는 폴더
+READ_ONLY_FOLDERS = {INBOX, META}
+# 창구가 본문을 절대 돌려주지 않는 폴더
+SEALED_FOLDERS = {PRIVATE}
+
+
+@dataclass(frozen=True)
+class TypeSpec:
+    folder: str
+    required_props: tuple[str, ...] = ()
+    required_sections: tuple[str, ...] = ()
+    dated_name: bool = False  # 파일명이 "날짜 + 이름" 인가
+    description: str = ""
+    link_props: dict[str, str] = field(default_factory=dict)  # 속성 -> 대상이 있어야 하는 폴더
+
+
+_COMMON_LINKS = {"hubs": HUBS}
+
+TYPES: dict[str, TypeSpec] = {
+    "howto": TypeSpec(
+        NOTES, ("hubs", "applies_to"), ("사전 조건", "절차", "확인 방법", "되돌리기"),
+        description="두 번 이상 쓸 절차. 이름: 대상 + 작업 (예: DB 이관 절차)",
+        link_props=_COMMON_LINKS,
+    ),
+    "troubleshooting": TypeSpec(
+        NOTES, ("hubs", "applies_to"), ("증상", "환경", "원인", "해결", "재발 방지"),
+        description="원인이 뻔하지 않았던 장애와 해결. 이름: 상황 + 증상 (예: 이관 후 한글 깨짐). 증상에는 오류 메시지 원문을 쓴다.",
+        link_props=_COMMON_LINKS,
+    ),
+    "decision": TypeSpec(
+        NOTES, ("hubs",), ("배경", "검토한 선택지", "결정", "이유", "영향 범위"),
+        description="이유가 있는 결정. 이름: 대상 + 결정 내용 (예: 개발서버 접근 포트 제한)",
+        link_props=_COMMON_LINKS,
+    ),
+    "reference": TypeSpec(
+        NOTES, ("hubs", "source"), ("내용",),
+        description="참고 자료. 공식 문서에 그대로 있는 내용은 링크만 남긴다.",
+        link_props=_COMMON_LINKS,
+    ),
+    "project": TypeSpec(
+        PROJECTS, ("customer", "state", "period"), ("범위", "대상 서버"),
+        description="프로젝트. 이름: 고객사 + 사업 (예: A사 차세대 시스템 구축)",
+        link_props={"customer": CUSTOMERS},
+    ),
+    "log": TypeSpec(
+        LOGS, ("project",), ("한 일", "변경 사항", "다음 할 일"), dated_name=True,
+        description="작업 일지. 이름은 서버가 '날짜 + 프로젝트'로 만든다.",
+        link_props={"project": PROJECTS},
+    ),
+    "meeting": TypeSpec(
+        LOGS, ("date", "source"), ("참석자", "논의 요약", "결정 사항", "할 일"), dated_name=True,
+        description="회의록. 이름은 서버가 '날짜 + 제목'으로 만든다. 할 일에는 담당과 기한을 붙인다.",
+        link_props={"project": PROJECTS},
+    ),
+    "entity": TypeSpec(
+        CONCEPTS, ("customer", "credentials"), ("역할", "OS·버전", "주요 서비스", "접속 정보 출처"),
+        description="서버·시스템 대상 노트. 이름: 고객사 + 역할 (예: A사 운영 WAS 1). credentials에는 Vaultwarden 항목 이름만 쓴다.",
+        link_props={"customer": CUSTOMERS},
+    ),
+    "customer": TypeSpec(
+        CUSTOMERS, (), ("개요", "요청·접근 절차"),
+        description="고객사.",
+    ),
+    "concept": TypeSpec(
+        CONCEPTS, (), ("정의", "버전별 주의점"),
+        description="개념·제품·도구 노트. 정의는 한 줄로.",
+    ),
+    "hub": TypeSpec(
+        HUBS, (), (),
+        description="기술 영역 허브. 사람이 만든다. 목록은 손으로 쓰지 않고 Bases 뷰로 만든다.",
+    ),
+    "person": TypeSpec(
+        CONCEPTS, (), (),
+        description="업무 관계자. 이름은 실명, 전화번호·이메일은 쓰지 않는다.",
+        link_props={"customer": CUSTOMERS},
+    ),
+}
+
+STATUS_VALUES = ("draft", "verified", "outdated")
+PROJECT_STATES = ("active", "done", "hold")
+
+# 서버만 쓰는 속성
+SERVER_PROPS = {"type", "status", "created", "updated", "author"}
+# 에이전트가 쓸 수 있는 속성 (종류와 무관)
+AGENT_PROPS = {
+    "aliases", "tags", "hubs", "applies_to", "related", "source",
+    "project", "customer", "state", "period", "date", "credentials", "replaced_by",
+}
+ALL_PROPS = SERVER_PROPS | AGENT_PROPS
+# 날짜·작성자·상태는 링크로 만들지 않는다
+NO_LINK_PROPS = {"date", "period", "state", "credentials", "tags", "aliases"}
