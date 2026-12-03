@@ -1,0 +1,147 @@
+"""저장 전 검사. 모든 문제를 모아 한 번에 돌려준다."""
+
+from __future__ import annotations
+
+import re
+from typing import Callable
+
+from ..masking import detect
+from .errors import NoteError
+from .note import WIKILINK_RE, Note, link_targets
+from .schema import (
+    ALL_PROPS, NO_LINK_PROPS, PROJECT_STATES, STATUS_VALUES, TYPES,
+)
+
+_DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+_ID_PREFIX = re.compile(r"^(?:[A-Z]{2,}-\d+|\d{8,}|\d{12,})[\s_-]")
+_BAD_CHARS = re.compile(r'[\\/:*?"<>|#^\[\]]')
+
+# 폴더 이름 -> 그 폴더에 있는 노트 제목(소문자) 집합을 돌려주는 함수
+FolderTitles = Callable[[str], set[str]]
+
+
+def check_title(title: str, *, dated: bool) -> list[NoteError]:
+    errs = []
+    t = title.strip()
+    if not t:
+        errs.append(NoteError("bad_title", "제목이 비어 있습니다."))
+        return errs
+    if len(t) > 80:
+        errs.append(NoteError("bad_title", "제목이 80자를 넘습니다.", fix="짧은 제목으로 줄이세요."))
+    if _BAD_CHARS.search(t):
+        errs.append(NoteError(
+            "bad_title", "제목에 파일명으로 쓸 수 없는 문자가 있습니다.",
+            fix='\\ / : * ? " < > | # ^ [ ] 를 빼세요.',
+        ))
+    if not dated and (_DATE_LIKE.match(t) or _ID_PREFIX.match(t)):
+        errs.append(NoteError(
+            "bad_title", "제목에 날짜나 ID 접두어를 붙이지 않습니다. 그래프의 노드 이름이 제목입니다.",
+            fix="사람이 읽는 짧은 제목만 쓰세요. 날짜는 created 속성에 서버가 넣습니다.",
+        ))
+    return errs
+
+
+def check_note(
+    note: Note,
+    *,
+    folder_titles: FolderTitles,
+    mask_allow: frozenset[str] = frozenset(),
+) -> list[NoteError]:
+    errs: list[NoteError] = []
+    pr = note.properties
+    ntype = pr.get("type")
+    spec = TYPES.get(ntype) if isinstance(ntype, str) else None
+    if spec is None:
+        errs.append(NoteError(
+            "unknown_type", f"알 수 없는 종류입니다: {ntype!r}",
+            fix="get_guidelines로 종류 목록을 확인하세요.", details={"types": sorted(TYPES)},
+        ))
+        return errs
+
+    # 속성
+    unknown = sorted(k for k in pr if k not in ALL_PROPS)
+    if unknown:
+        errs.append(NoteError(
+            "unknown_property", f"정해지지 않은 속성입니다: {', '.join(unknown)}",
+            fix="본문 섹션으로 옮기거나 빼세요.", details={"allowed": sorted(ALL_PROPS)},
+        ))
+    for p in spec.required_props:
+        v = pr.get(p)
+        if v in (None, "", []):
+            errs.append(NoteError(
+                "missing_property", f"{ntype} 노트에는 '{p}' 속성이 필요합니다.",
+                details={"property": p},
+            ))
+    if pr.get("status") not in STATUS_VALUES:
+        errs.append(NoteError("bad_status", f"status는 {', '.join(STATUS_VALUES)} 중 하나여야 합니다."))
+    if ntype == "project" and pr.get("state") not in (None, *PROJECT_STATES):
+        errs.append(NoteError("bad_property", f"state는 {', '.join(PROJECT_STATES)} 중 하나입니다."))
+
+    # 링크 속성
+    for prop, folder in spec.link_props.items():
+        v = pr.get(prop)
+        if v in (None, "", []):
+            continue
+        targets = link_targets(v)
+        if not targets:
+            errs.append(NoteError(
+                "bad_link", f"'{prop}'는 [[노트 이름]] 형식의 링크여야 합니다.", details={"property": prop},
+            ))
+            continue
+        existing = folder_titles(folder)
+        missing = [t for t in targets if t.lower() not in existing]
+        if missing:
+            errs.append(NoteError(
+                "missing_link_target",
+                f"'{prop}'가 가리키는 노트가 {folder}에 없습니다: {', '.join(missing)}",
+                fix="search로 정확한 이름을 찾으세요. 허브·고객사·프로젝트는 먼저 있어야 합니다.",
+                details={"property": prop, "missing": missing},
+            ))
+    for prop in NO_LINK_PROPS:
+        if prop in pr and link_targets(pr[prop]):
+            errs.append(NoteError(
+                "link_not_allowed", f"'{prop}' 값은 링크로 만들지 않습니다.", details={"property": prop},
+            ))
+
+    # 본문 섹션
+    names = [s.name for s in note.sections]
+    for req in spec.required_sections:
+        sec = note.section(req)
+        if sec is None or not sec.content.strip():
+            errs.append(NoteError(
+                "missing_section", f"'## {req}' 섹션이 없거나 비어 있습니다.",
+                fix="내용을 모르면 '확인 필요'라고 적으세요. 추정은 추정이라고 적습니다.",
+                details={"section": req},
+            ))
+    dup = sorted({n for n in names if names.count(n) > 1})
+    if dup:
+        errs.append(NoteError("duplicate_section", f"같은 이름의 섹션이 여럿입니다: {', '.join(dup)}"))
+
+    # 속성에 넣은 링크는 본문에 다시 쓰지 않는다
+    prop_links = set()
+    for k, v in pr.items():
+        if k in ("related",):
+            continue
+        prop_links.update(t.lower() for t in link_targets(v))
+    body_links = {m.group(1).strip().lower() for m in WIKILINK_RE.finditer(note.body)}
+    repeated = sorted(prop_links & body_links)
+    if repeated:
+        errs.append(NoteError(
+            "repeated_link", "속성에 넣은 링크를 본문에 다시 썼습니다.",
+            fix="본문에서는 링크 없이 이름만 쓰세요.", details={"links": repeated},
+        ))
+    date_links = sorted(t for t in body_links if _DATE_LIKE.match(t))
+    if date_links:
+        errs.append(NoteError("link_not_allowed", "날짜는 링크로 만들지 않습니다.", details={"links": date_links}))
+
+    # 민감 정보
+    found = detect(note.render(), allow=mask_allow)
+    if found:
+        errs.append(NoteError(
+            "sensitive_content",
+            "민감 정보로 보이는 값이 있어 저장하지 않았습니다. 값은 돌려주지 않습니다.",
+            fix="IP·계정·비밀번호는 쓰지 말고 서버나 비밀 노트의 이름으로 가리키세요. "
+                "가려진 자리표시자(<IP-1> 등)는 그대로 둬도 됩니다.",
+            details={"findings": [f.to_dict() for f in found]},
+        ))
+    return errs

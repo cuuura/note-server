@@ -1,0 +1,263 @@
+"""검색 색인. 파일이 원본이고 이 색인은 언제든 다시 만들 수 있는 캐시다.
+
+한국어는 두 글자 단어가 많아 FTS5 trigram의 MATCH(세 글자 이상)만으로는 못 찾는다.
+그래서 검색어마다 LIKE를 쓰고(세 글자 이상이면 trigram 색인이 속도를 내고, 짧으면 전체를 훑는다),
+점수는 제목·별칭·속성·본문에서 나온 횟수로 매긴다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .note import Note, link_targets
+from .schema import SEALED_FOLDERS
+
+SKIP_DIRS = {".git", ".obsidian", ".trash", ".note-server"}
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    path TEXT PRIMARY KEY,
+    mtime_ns INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    type TEXT, status TEXT, customer TEXT, project TEXT,
+    hubs TEXT, tags TEXT, created TEXT, updated TEXT,
+    sealed INTEGER NOT NULL DEFAULT 0,
+    summary TEXT
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
+    path UNINDEXED, title, aliases, props, body, tokenize='trigram'
+);
+"""
+
+
+def _summary(note: Note) -> str:
+    text = note.lead.strip() or next((s.content.strip() for s in note.sections if s.content.strip()), "")
+    line = text.splitlines()[0] if text else ""
+    return line[:120]
+
+
+def _as_list(v: Any) -> list[str]:
+    if v is None:
+        return []
+    if isinstance(v, list):
+        return [str(x) for x in v]
+    return [str(v)]
+
+
+@dataclass
+class Hit:
+    path: str
+    title: str
+    type: str | None
+    status: str | None
+    summary: str
+    score: float
+    matched: list[str]
+
+    def to_dict(self) -> dict:
+        return {
+            "path": self.path, "title": self.title, "type": self.type, "status": self.status,
+            "summary": self.summary, "score": round(self.score, 2), "matched_in": self.matched,
+        }
+
+
+class Index:
+    def __init__(self, vault: Path, db_path: Path):
+        self.vault = vault
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(db_path, check_same_thread=False)
+        self._db.executescript(_SCHEMA)
+        self._lock = threading.Lock()
+
+    # --- 동기화 ---
+    def _files(self):
+        for root, dirs, files in os.walk(self.vault):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for f in files:
+                if f.endswith(".md"):
+                    p = Path(root) / f
+                    yield p.relative_to(self.vault).as_posix(), p
+
+    def sync(self) -> int:
+        """바뀐 파일만 다시 읽는다. 바뀐 개수를 돌려준다."""
+        with self._lock:
+            known = {r[0]: (r[1], r[2]) for r in self._db.execute("SELECT path, mtime_ns, size FROM meta")}
+            seen = set()
+            changed = 0
+            for rel, p in self._files():
+                seen.add(rel)
+                st = p.stat()
+                if known.get(rel) == (st.st_mtime_ns, st.st_size):
+                    continue
+                self._upsert_locked(rel, p, st)
+                changed += 1
+            for rel in set(known) - seen:
+                self._delete_locked(rel)
+                changed += 1
+            self._db.commit()
+            return changed
+
+    def update(self, rel: str) -> None:
+        p = self.vault / rel
+        with self._lock:
+            if p.exists():
+                self._upsert_locked(rel, p, p.stat())
+            else:
+                self._delete_locked(rel)
+            self._db.commit()
+
+    def _delete_locked(self, rel: str) -> None:
+        self._db.execute("DELETE FROM meta WHERE path=?", (rel,))
+        self._db.execute("DELETE FROM fts WHERE path=?", (rel,))
+
+    def _upsert_locked(self, rel: str, p: Path, st: os.stat_result) -> None:
+        self._delete_locked(rel)
+        title = p.stem
+        sealed = rel.split("/", 1)[0] in SEALED_FOLDERS
+        if sealed:
+            # 비밀 폴더는 이름만 안다.
+            self._db.execute(
+                "INSERT INTO meta(path, mtime_ns, size, title, sealed) VALUES (?,?,?,?,1)",
+                (rel, st.st_mtime_ns, st.st_size, title),
+            )
+            return
+        try:
+            note = Note.parse(p.read_text(encoding="utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            note = Note()
+        pr = note.properties
+        customer = ",".join(link_targets(pr.get("customer"))) or None
+        project = ",".join(link_targets(pr.get("project"))) or None
+        hubs = ",".join(link_targets(pr.get("hubs"))) or None
+        self._db.execute(
+            "INSERT INTO meta VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
+            (
+                rel, st.st_mtime_ns, st.st_size, title,
+                pr.get("type"), pr.get("status"), customer, project, hubs,
+                ",".join(_as_list(pr.get("tags"))) or None,
+                str(pr.get("created") or "") or None, str(pr.get("updated") or "") or None,
+                _summary(note),
+            ),
+        )
+        props_text = json.dumps(
+            {k: v for k, v in pr.items() if k not in ("aliases",)}, ensure_ascii=False, default=str
+        )
+        self._db.execute(
+            "INSERT INTO fts(path, title, aliases, props, body) VALUES (?,?,?,?,?)",
+            (rel, title, "\n".join(_as_list(pr.get("aliases"))), props_text, note.body),
+        )
+
+    # --- 조회 ---
+    def titles(self) -> dict[str, str]:
+        """소문자 제목·별칭 -> 경로. 중복 검사와 링크 확인에 쓴다."""
+        out: dict[str, str] = {}
+        with self._lock:
+            for path, title in self._db.execute("SELECT path, title FROM meta"):
+                out.setdefault(title.lower(), path)
+            for path, aliases in self._db.execute("SELECT path, aliases FROM fts"):
+                for a in aliases.split("\n") if aliases else []:
+                    out.setdefault(a.lower(), path)
+        return out
+
+    def path_of(self, title: str) -> str | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT path FROM meta WHERE lower(title)=lower(?)", (title,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def backlinks(self, title: str) -> list[str]:
+        pats = [f"%[[{title}]]%", f"%[[{title}|%", f"%[[{title}#%"]
+        q = "SELECT path FROM fts WHERE " + " OR ".join(["body LIKE ? OR props LIKE ?"] * len(pats))
+        args = [x for p in pats for x in (p, p)]
+        with self._lock:
+            return sorted(r[0] for r in self._db.execute(q, args))
+
+    def get_meta(self, rel: str) -> dict | None:
+        with self._lock:
+            cur = self._db.execute("SELECT * FROM meta WHERE path=?", (rel,))
+            row = cur.fetchone()
+            cols = [d[0] for d in cur.description]
+        return dict(zip(cols, row)) if row else None
+
+    def list(self, *, type: str | None = None, folder: str | None = None) -> list[dict]:
+        q = "SELECT path, title, type, status FROM meta WHERE sealed=0"
+        args: list[Any] = []
+        if type:
+            q += " AND type=?"
+            args.append(type)
+        if folder:
+            q += " AND path LIKE ?"
+            args.append(folder.rstrip("/") + "/%")
+        with self._lock:
+            return [
+                {"path": p, "title": t, "type": ty, "status": s}
+                for p, t, ty, s in self._db.execute(q + " ORDER BY path", args)
+            ]
+
+    def search(
+        self,
+        query: str,
+        *,
+        type: str | None = None,
+        hub: str | None = None,
+        customer: str | None = None,
+        project: str | None = None,
+        status: str | None = None,
+        updated_after: str | None = None,
+        limit: int = 10,
+    ) -> list[Hit]:
+        terms = [t for t in query.split() if t]
+        where = ["m.sealed=0"]
+        args: list[Any] = []
+        for col, val in (("m.type", type), ("m.status", status)):
+            if val:
+                where.append(f"{col}=?")
+                args.append(val)
+        for col, val in (("m.hubs", hub), ("m.customer", customer), ("m.project", project)):
+            if val:
+                where.append(f"(','||{col}||',') LIKE ?")
+                args.append(f"%,{val},%")
+        if updated_after:
+            where.append("m.updated >= ?")
+            args.append(updated_after)
+        for t in terms:
+            like = "%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append(
+                "(f.title LIKE ? ESCAPE '\\' OR f.aliases LIKE ? ESCAPE '\\' "
+                "OR f.props LIKE ? ESCAPE '\\' OR f.body LIKE ? ESCAPE '\\')"
+            )
+            args.extend([like] * 4)
+        sql = (
+            "SELECT m.path, m.title, m.type, m.status, m.summary, f.aliases, f.props, f.body "
+            "FROM meta m JOIN fts f ON f.path = m.path WHERE " + " AND ".join(where)
+        )
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        hits = []
+        for path, title, ty, st, summary, aliases, props, body in rows:
+            score, matched = 0.0, set()
+            for t in terms:
+                tl = t.lower()
+                for name, field, weight in (
+                    ("title", title, 5.0), ("aliases", aliases, 4.0), ("properties", props, 2.0),
+                ):
+                    if field and tl in field.lower():
+                        score += weight
+                        matched.add(name)
+                n = (body or "").lower().count(tl)
+                if n:
+                    score += min(n, 5) * 0.5
+                    matched.add("body")
+            if not terms:
+                score = 1.0
+            hits.append(Hit(path, title, ty, st, summary or "", score, sorted(matched)))
+        hits.sort(key=lambda h: (-h.score, h.path))
+        return hits[: max(1, min(limit, 50))]

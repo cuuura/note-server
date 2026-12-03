@@ -1,0 +1,16 @@
+# 예시. 실제 경로와 도메인은 .env에 둔다.
+services:
+  note-gateway:
+    build: .
+    env_file: .env
+    volumes:
+      - ${WORK_VAULT_PATH}:/vault          # 업무 일반 데이터셋 (80-private는 마운트하지 않는다)
+      - ./data:/data                       # 색인
+      - ./agents.yaml:/config/agents.yaml:ro
+    environment:
+      NOTE_VAULT: /vault
+      NOTE_INDEX: /data/index.sqlite3
+      NOTE_AGENTS_FILE: /config/agents.yaml
+    ports:
+      - "127.0.0.1:8080:8080"             # 리버스 프록시만 접근
+    restart: unless-stopped

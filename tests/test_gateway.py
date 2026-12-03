@@ -1,0 +1,102 @@
+import asyncio
+import json
+import time
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from mcp.client import Client
+
+from note_server.config import AgentRule, Settings
+from note_server.core.errors import NoteError
+from note_server.gateway import auth
+from note_server.gateway.mcp_app import build
+
+from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
+
+
+def _settings(vault_dir, tmp_path, **kw):
+    return Settings(vault=vault_dir, index_path=tmp_path / "i.sqlite3", auth_mode="none", **kw)
+
+
+def _payload(result) -> dict:
+    if getattr(result, "structured_content", None):
+        return result.structured_content
+    return json.loads(result.content[0].text)
+
+
+def test_tools_end_to_end(vault_dir, tmp_path):
+    server = build(_settings(vault_dir, tmp_path, local_agent="tester", local_grade="full"))
+
+    async def run():
+        async with Client(server) as c:
+            names = {t.name for t in (await c.list_tools()).tools}
+            assert names == {"get_guidelines", "search", "read_note", "create_note", "append_section", "set_properties"}
+            g = _payload(await c.call_tool("get_guidelines", {"type": "howto"}))
+            assert g["types"]["howto"]["required_sections"][0] == "사전 조건"
+            r = _payload(await c.call_tool("create_note", {
+                "type": "howto", "title": "DB 이관 절차", "properties": HOWTO_PROPS, "sections": HOWTO_SECTIONS,
+            }))
+            assert r["ok"] and r["path"] == "10-notes/DB 이관 절차.md"
+            bad = _payload(await c.call_tool("create_note", {
+                "type": "howto", "title": "DB 이관 절차", "properties": HOWTO_PROPS, "sections": HOWTO_SECTIONS,
+            }))
+            assert bad["ok"] is False and bad["problems"][0]["error"] == "duplicate"
+            s = _payload(await c.call_tool("search", {"query": "이관"}))
+            assert s["results"][0]["title"] == "DB 이관 절차"
+
+    asyncio.run(run())
+
+
+def test_read_grade_cannot_create(vault_dir, tmp_path):
+    server = build(_settings(vault_dir, tmp_path, local_grade="read"))
+
+    async def run():
+        async with Client(server) as c:
+            r = _payload(await c.call_tool("create_note", {
+                "type": "howto", "title": "x", "properties": HOWTO_PROPS, "sections": HOWTO_SECTIONS,
+            }))
+            assert r["error"] == "forbidden"
+
+    asyncio.run(run())
+
+
+def test_agent_mapping():
+    s = Settings(vault=None, index_path=None, agents=(
+        AgentRule("claude-app", "full", {"azp": "abc", "preferred_username": "me"}),
+        AgentRule("bad", "admin", {"azp": "zzz"}),
+    ))
+    assert auth.agent_from_claims(s, {"azp": "abc", "preferred_username": "me"}).grade == "full"
+    with pytest.raises(NoteError):
+        auth.agent_from_claims(s, {"azp": "abc", "preferred_username": "other"})
+    with pytest.raises(NoteError):
+        auth.agent_from_claims(s, {"azp": "zzz"})
+
+
+def test_jwt_verifier(monkeypatch):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    class FakeJwks:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_signing_key_from_jwt(self, token):
+            return type("K", (), {"key": key.public_key()})()
+
+    monkeypatch.setattr(auth.jwt, "PyJWKClient", FakeJwks)
+    s = Settings(vault=None, index_path=None, public_url="https://notes.example.com",
+                 issuer="https://auth.example.com/app/o/notes/", jwks_url="https://auth.example.com/jwks",
+                 audience="client-123")
+    v = auth.JwtVerifier(s)
+
+    def tok(**over):
+        claims = {"iss": s.issuer, "aud": "client-123", "sub": "u1", "azp": "client-123",
+                  "exp": int(time.time()) + 60, "scope": "openid profile"}
+        claims.update(over)
+        return jwt.encode(claims, key, algorithm="RS256")
+
+    at = asyncio.run(v.verify_token(tok()))
+    assert at and at.client_id == "client-123" and at.subject == "u1" and at.resource == "https://notes.example.com/mcp"
+    assert asyncio.run(v.verify_token(tok(aud="other"))) is None
+    assert asyncio.run(v.verify_token(tok(iss="https://evil"))) is None
+    assert asyncio.run(v.verify_token(tok(exp=int(time.time()) - 10))) is None
