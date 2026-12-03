@@ -1,7 +1,7 @@
 # 예시. 실제 경로와 도메인은 .env에 둔다.
 services:
   note-gateway:
-    build: .
+    image: ghcr.io/cuuura/note-server:latest   # 또는 build: .
     env_file: .env
     volumes:
       - ${WORK_VAULT_PATH}:/vault          # 업무 일반 데이터셋 (80-private는 마운트하지 않는다)

@@ -28,6 +28,10 @@ uv run pytest
 
 리버스 프록시는 `/mcp`와 `/.well-known/oauth-protected-resource`를 이 서버로 보내고, 이 두 경로에는 프록시의 로그인(사전 인증)을 걸지 않습니다.
 
+## 이미지
+
+main에 머지될 때마다 GitHub Actions가 테스트 후 `ghcr.io/cuuura/note-server`에 `latest`와 커밋 태그로 올립니다. 비공개 패키지라 홈서버에서 받으려면 `read:packages` 권한의 토큰으로 `docker login ghcr.io` 해야 합니다.
+
 ## 저장소 규칙
 
 실제 고객사 이름, 도메인, 토큰, 내부 주소는 저장소에 넣지 않습니다. 예시와 테스트는 "A사" 같은 가명만 씁니다.
