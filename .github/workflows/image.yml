@@ -14,7 +14,16 @@ jobs:
   test-build-push:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # 이 저장소는 SHA-256 객체 형식이라 actions/checkout(SHA-1 저장소를 만든다)이 커밋을 찾지 못한다.
+      - name: Checkout (SHA-256)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
 
       - uses: astral-sh/setup-uv@v6
       - name: Test
