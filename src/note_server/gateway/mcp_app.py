@@ -58,6 +58,23 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
                                       validate_token_resource=False)
     server = MCPServer("note-server", instructions=INSTRUCTIONS, **kwargs)
     accounts = provider.accounts if provider is not None else None
+
+    @server.custom_route("/", methods=["GET"], include_in_schema=False)
+    async def home(request):
+        from starlette.responses import HTMLResponse
+
+        base = (settings.public_url or str(request.base_url)).rstrip("/")
+        login = ("ID/PW 로그인 (클라이언트가 연결할 때 로그인 화면이 뜹니다)" if settings.auth_mode == "local"
+                 else {"oauth": "외부 OAuth", "token": "고정 토큰", "none": "인증 없음"}.get(settings.auth_mode, ""))
+        return HTMLResponse(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>노트 서버</title>
+<style>:root{{color-scheme:light dark}}body{{font:16px/1.6 system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px}}
+code{{background:rgba(127,127,127,.15);padding:2px 6px;border-radius:4px;word-break:break-all}}</style></head><body>
+<h1>노트 서버</h1><p>동작 중입니다. 이 주소는 브라우저로 볼 페이지가 아니라 AI 클라이언트와 동기화 앱이 붙는 곳입니다.</p>
+<ul><li>MCP 주소: <code>{base}/mcp</code></li><li>인증: {login}</li>
+<li>WebDAV(옵시디언 동기화): <code>{base}/dav/</code></li></ul>
+<p>계정은 서버 관리자가 컨테이너 안에서 <code>note-server user add</code>로 만듭니다.</p></body></html>""",
+            headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
     if provider is not None:
         server.custom_route("/login", methods=["GET", "POST"], include_in_schema=False)(provider.login)
 

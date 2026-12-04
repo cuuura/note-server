@@ -25,6 +25,30 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from .accounts import Accounts
 
+
+class _Client(OAuthClientInformationFull):
+    """여러 클라이언트(Claude, ChatGPT, Gemini CLI)와 맞추기 위한 완화.
+
+    - 범위(scope): 등록 때 말하지 않은 범위(openid, offline_access 등)를 나중에 요청해도 받는다.
+      이 서버는 범위로 권한을 나누지 않는다. 권한은 계정 등급이 정한다.
+    - 루프백 주소: CLI 도구는 실행마다 다른 포트를 쓴다. RFC 8252 7.3에 따라
+      http://localhost·127.0.0.1 주소는 포트만 다르면 같은 주소로 본다.
+    """
+
+    def validate_scope(self, requested_scope):
+        return requested_scope.split() if requested_scope else None
+
+    def validate_redirect_uri(self, redirect_uri):
+        if redirect_uri is not None and self.redirect_uris and redirect_uri not in self.redirect_uris:
+            for r in self.redirect_uris:
+                if (redirect_uri.scheme == r.scheme == "http" and redirect_uri.host in _LOOPBACK
+                        and r.host == redirect_uri.host and (r.path or "/") == (redirect_uri.path or "/")):
+                    return redirect_uri
+        return super().validate_redirect_uri(redirect_uri)
+
+
+_LOOPBACK = {"localhost", "127.0.0.1", "[::1]", "::1"}
+
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
 
@@ -36,7 +60,7 @@ class LocalOAuthProvider:
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         info = self.accounts.load_client(client_id)
-        return OAuthClientInformationFull.model_validate(info) if info else None
+        return _Client.model_validate(info) if info else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         self.accounts.save_client(client_info.client_id, client_info.model_dump(mode="json", exclude_none=True))
@@ -106,7 +130,7 @@ class LocalOAuthProvider:
         if form.get("action") == "cancel":
             self.accounts.drop_pending(pid)
             return RedirectResponse(construct_redirect_uri(params["redirect_uri"], error="access_denied",
-                                                           state=params.get("state")), status_code=302)
+                                                           state=params.get("state"), iss=self.public_url), status_code=302)
         user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")))
         if not user:
             msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
@@ -124,7 +148,8 @@ class LocalOAuthProvider:
             "subject": user.username,
         })
         self.accounts.drop_pending(pid)
-        return RedirectResponse(construct_redirect_uri(params["redirect_uri"], code=code, state=params.get("state")),
+        return RedirectResponse(construct_redirect_uri(params["redirect_uri"], code=code, state=params.get("state"),
+                                                       iss=self.public_url),
                                 status_code=302)
 
     def _page(self, pid: str, error: str, status: int = 200) -> Response:
