@@ -99,12 +99,17 @@ class QueryKeyMiddleware:
         await self.app(scope, receive, send)
 
 
-def current_agent(settings: Settings) -> Agent:
+def current_agent(settings: Settings, accounts=None) -> Agent:
     if settings.auth_mode == "none":
         return Agent(settings.local_agent, settings.local_grade)
     token = get_access_token()
     if token is None:
         raise NoteError("unauthenticated", "인증 정보가 없습니다.")
+    if settings.auth_mode == "local":
+        user = accounts.get_user(token.subject or "") if accounts else None
+        if user is None or user.disabled:
+            raise NoteError("unauthenticated", "계정이 없거나 꺼져 있습니다.")
+        return Agent(user.agent, user.grade)
     claims = dict(token.claims or {})
     if settings.auth_mode == "token":
         return Agent(claims["note_agent"], claims["note_grade"])

@@ -53,3 +53,20 @@ main에 머지될 때마다 GitHub Actions가 테스트 후 `ghcr.io/cuuura/note
 ## OAuth 없이 띄우기 (임시)
 
 `NOTE_AUTH=token`, `NOTE_TOKENS=이름:등급:토큰`(쉼표로 여러 개)으로 고정 토큰 인증을 쓴다. 토큰은 `Authorization: Bearer <토큰>` 헤더로 보내고, 헤더를 못 넣는 클라이언트는 `/mcp?key=<토큰>` 주소를 쓴다. 주소에 든 토큰은 프록시 접근 로그에 남을 수 있으니 OAuth를 붙이면 바꾼다. `NOTE_AUTH=none`은 누구나 접속되므로 외부에 노출하지 않는다.
+
+## ID/PW 로그인 (NOTE_AUTH=local, 기본)
+
+서버가 직접 OAuth 인가 서버가 된다. Claude 앱 같은 클라이언트는 `NOTE_PUBLIC_URL/mcp`를 등록하면 동적 등록과 PKCE로 붙고, 인가 단계에서 서버의 로그인 화면이 뜬다. 계정은 컨테이너 안에서 관리한다.
+
+```
+note-server user add <아이디> <read|draft|full> [--agent <커밋에 남을 이름>]
+note-server user passwd <아이디>      # 바꾸면 발급된 토큰이 모두 끊긴다
+note-server user grade <아이디> <등급>
+note-server user del <아이디>
+note-server user list
+```
+
+- 계정·토큰은 `NOTE_AUTH_DB`(기본: 색인 폴더의 `auth.sqlite3`)에 저장한다. 비밀번호는 scrypt, 토큰과 코드는 sha256 해시로만 남는다.
+- 5번 연속 틀리면 그 아이디는 10분 잠긴다. access 토큰 1시간, refresh 토큰 30일(쓸 때마다 교체).
+- 리버스 프록시에서 `/authorize`, `/token`, `/register`, `/revoke`, `/login`, `/.well-known/`, `/mcp`는 authentik 사전 인증을 거치지 않게 둔다.
+- 나중에 authentik을 붙일 자리: 계정 저장소의 `identities` 표가 외부 계정(공급자, subject)을 내 계정에 연결한다. 로그인 화면에 외부 로그인 버튼을 더하고, 돌아온 계정을 이 표로 찾아 같은 계정으로 로그인시킨다.

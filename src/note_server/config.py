@@ -37,6 +37,8 @@ class Settings:
     agents: tuple[AgentRule, ...] = field(default_factory=tuple)
     # auth_mode=token 일 때: 고정 토큰 -> (에이전트 이름, 등급)
     tokens: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # auth_mode=local 일 때: 계정·토큰 저장 파일
+    auth_db: Path = Path("./data/auth.sqlite3")
 
     @property
     def resource_url(self) -> str:
@@ -99,6 +101,7 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         audience=e.get("NOTE_OAUTH_AUDIENCE", ""),
         local_agent=e.get("NOTE_LOCAL_AGENT", "local"),
         local_grade=e.get("NOTE_LOCAL_GRADE", "read"),
+        auth_db=Path(e.get("NOTE_AUTH_DB") or Path(e.get("NOTE_INDEX", "./data/index.sqlite3")).parent / "auth.sqlite3"),
         tokens=parse_tokens(e.get("NOTE_TOKENS", "")),
         agents=load_agents(Path(agents_file) if agents_file else None, e.get("NOTE_AGENTS")),
     )

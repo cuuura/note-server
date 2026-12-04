@@ -1,0 +1,248 @@
+"""계정 저장소: ID/PW 계정, OAuth 클라이언트, 발급한 코드와 토큰.
+
+- 비밀번호는 scrypt 해시로만 저장한다.
+- 토큰과 코드는 sha256 해시로만 저장한다. 파일이 새어도 그대로 쓸 수 없다.
+- identities 표는 나중에 authentik 같은 외부 계정을 내 계정에 연결하는 자리다.
+  (provider, subject) -> username. 지금은 비어 있다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..core.vault import GRADES
+
+SCHEMA = """
+create table if not exists users (
+  username text primary key,
+  pw_hash text not null,
+  grade text not null,
+  agent text not null,
+  created real not null,
+  disabled integer not null default 0
+);
+create table if not exists identities (
+  provider text not null,
+  subject text not null,
+  username text not null references users(username) on delete cascade,
+  linked real not null,
+  primary key (provider, subject)
+);
+create table if not exists login_failures (
+  username text primary key,
+  count integer not null,
+  last real not null
+);
+create table if not exists clients (
+  client_id text primary key,
+  info text not null,
+  created real not null
+);
+create table if not exists pending (
+  id text primary key,
+  client_id text not null,
+  params text not null,
+  expires real not null
+);
+create table if not exists codes (
+  code_hash text primary key,
+  data text not null,
+  expires real not null
+);
+create table if not exists tokens (
+  token_hash text primary key,
+  kind text not null,
+  client_id text not null,
+  username text not null,
+  scopes text not null,
+  resource text,
+  expires real,
+  pair text
+);
+"""
+
+MAX_FAILURES = 5
+LOCK_SECONDS = 600
+
+
+def _h(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def hash_password(pw: str) -> str:
+    salt = os.urandom(16)
+    dk = hashlib.scrypt(pw.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+    return f"scrypt${salt.hex()}${dk.hex()}"
+
+
+def check_password(pw: str, stored: str) -> bool:
+    try:
+        _, salt, dk = stored.split("$")
+    except ValueError:
+        return False
+    got = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1, dklen=32)
+    return hmac.compare_digest(got.hex(), dk)
+
+
+_DUMMY = hash_password(secrets.token_hex(8))
+
+
+@dataclass(frozen=True)
+class User:
+    username: str
+    grade: str
+    agent: str
+    disabled: bool
+
+
+class Accounts:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self._lock = threading.Lock()
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db.execute("pragma foreign_keys = on")
+        self.db.executescript(SCHEMA)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+    def _x(self, sql: str, args: tuple = ()) -> list[tuple]:
+        with self._lock:
+            return self.db.execute(sql, args).fetchall()
+
+    # --- 계정 ---
+    def add_user(self, username: str, password: str, grade: str, agent: str | None = None) -> None:
+        if grade not in GRADES:
+            raise ValueError(f"등급은 {', '.join(GRADES)} 중 하나입니다.")
+        if len(password) < 12:
+            raise ValueError("비밀번호는 12자 이상이어야 합니다.")
+        if self.get_user(username):
+            raise ValueError(f"이미 있는 계정입니다: {username}")
+        self._x("insert into users values (?,?,?,?,?,0)",
+                (username, hash_password(password), grade, agent or username, time.time()))
+
+    def set_password(self, username: str, password: str) -> None:
+        if len(password) < 12:
+            raise ValueError("비밀번호는 12자 이상이어야 합니다.")
+        self._require(username)
+        self._x("update users set pw_hash=? where username=?", (hash_password(password), username))
+        self.revoke_user_tokens(username)
+
+    def set_grade(self, username: str, grade: str) -> None:
+        if grade not in GRADES:
+            raise ValueError(f"등급은 {', '.join(GRADES)} 중 하나입니다.")
+        self._require(username)
+        self._x("update users set grade=? where username=?", (grade, username))
+
+    def delete_user(self, username: str) -> None:
+        self._require(username)
+        self.revoke_user_tokens(username)
+        self._x("delete from users where username=?", (username,))
+
+    def get_user(self, username: str) -> User | None:
+        r = self._x("select username, grade, agent, disabled from users where username=?", (username,))
+        return User(r[0][0], r[0][1], r[0][2], bool(r[0][3])) if r else None
+
+    def list_users(self) -> list[User]:
+        return [User(a, b, c, bool(d)) for a, b, c, d in
+                self._x("select username, grade, agent, disabled from users order by username")]
+
+    def _require(self, username: str) -> None:
+        if not self.get_user(username):
+            raise ValueError(f"없는 계정입니다: {username}")
+
+    def authenticate(self, username: str, password: str) -> tuple[User | None, str]:
+        """(계정, 실패 사유). 연속 실패가 쌓이면 잠시 잠근다."""
+        now = time.time()
+        f = self._x("select count, last from login_failures where username=?", (username,))
+        if f and f[0][0] >= MAX_FAILURES and now - f[0][1] < LOCK_SECONDS:
+            return None, "locked"
+        r = self._x("select pw_hash, disabled from users where username=?", (username,))
+        ok = check_password(password, r[0][0] if r else _DUMMY) and bool(r) and not r[0][1]
+        if not ok:
+            cnt = (f[0][0] if f and now - f[0][1] < LOCK_SECONDS else 0) + 1
+            self._x("insert or replace into login_failures values (?,?,?)", (username, cnt, now))
+            return None, "invalid"
+        self._x("delete from login_failures where username=?", (username,))
+        return self.get_user(username), ""
+
+    # --- 외부 계정 연결 (authentik 등, 추후) ---
+    def link_identity(self, provider: str, subject: str, username: str) -> None:
+        self._require(username)
+        self._x("insert or replace into identities values (?,?,?,?)", (provider, subject, username, time.time()))
+
+    def user_for_identity(self, provider: str, subject: str) -> User | None:
+        r = self._x("select username from identities where provider=? and subject=?", (provider, subject))
+        return self.get_user(r[0][0]) if r else None
+
+    # --- OAuth 저장 ---
+    def save_client(self, client_id: str, info: dict) -> None:
+        self._x("insert or replace into clients values (?,?,?)", (client_id, json.dumps(info), time.time()))
+
+    def load_client(self, client_id: str) -> dict | None:
+        r = self._x("select info from clients where client_id=?", (client_id,))
+        return json.loads(r[0][0]) if r else None
+
+    def save_pending(self, client_id: str, params: dict, ttl: int = 600) -> str:
+        pid = secrets.token_urlsafe(24)
+        self._x("delete from pending where expires < ?", (time.time(),))
+        self._x("insert into pending values (?,?,?,?)", (pid, client_id, json.dumps(params), time.time() + ttl))
+        return pid
+
+    def load_pending(self, pid: str) -> tuple[str, dict] | None:
+        r = self._x("select client_id, params, expires from pending where id=?", (pid,))
+        if not r or r[0][2] < time.time():
+            return None
+        return r[0][0], json.loads(r[0][1])
+
+    def drop_pending(self, pid: str) -> None:
+        self._x("delete from pending where id=?", (pid,))
+
+    def save_code(self, code: str, data: dict, ttl: int = 300) -> None:
+        self._x("delete from codes where expires < ?", (time.time(),))
+        self._x("insert into codes values (?,?,?)", (_h(code), json.dumps(data), time.time() + ttl))
+
+    def load_code(self, code: str) -> dict | None:
+        r = self._x("select data from codes where code_hash=?", (_h(code),))
+        return json.loads(r[0][0]) if r else None
+
+    def drop_code(self, code: str) -> None:
+        self._x("delete from codes where code_hash=?", (_h(code),))
+
+    def save_token(self, token: str, kind: str, client_id: str, username: str, scopes: list[str],
+                   resource: str | None, expires: float | None, pair: str | None) -> None:
+        self._x("delete from tokens where expires is not null and expires < ?", (time.time(),))
+        self._x("insert into tokens values (?,?,?,?,?,?,?,?)",
+                (_h(token), kind, client_id, username, " ".join(scopes), resource, expires,
+                 _h(pair) if pair else None))
+
+    def load_token(self, token: str, kind: str) -> dict | None:
+        r = self._x("select client_id, username, scopes, resource, expires, pair from tokens "
+                    "where token_hash=? and kind=?", (_h(token), kind))
+        if not r:
+            return None
+        c, u, s, res, exp, pair = r[0]
+        if exp is not None and exp < time.time():
+            return None
+        return {"client_id": c, "username": u, "scopes": s.split(), "resource": res, "expires": exp, "pair": pair}
+
+    def drop_token(self, token: str) -> None:
+        h = _h(token)
+        r = self._x("select pair from tokens where token_hash=?", (h,))
+        self._x("delete from tokens where token_hash=?", (h,))
+        if r and r[0][0]:
+            self._x("delete from tokens where token_hash=?", (r[0][0],))
+
+    def revoke_user_tokens(self, username: str) -> None:
+        self._x("delete from tokens where username=?", (username,))

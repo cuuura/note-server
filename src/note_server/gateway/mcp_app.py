@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 from typing import Any, Callable
 
-from mcp.server.auth.settings import AuthSettings
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 
 from ..config import Settings
@@ -29,18 +29,37 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         settings.vault, settings.index_path, git=settings.git, tz=settings.tz, mask_allow=settings.mask_allow,
     )
     kwargs: dict[str, Any] = {}
+    provider = None
     if settings.auth_mode == "oauth":
         kwargs["token_verifier"] = JwtVerifier(settings)
         kwargs["auth"] = AuthSettings(
-            issuer_url=settings.issuer, resource_server_url=settings.resource_url,
+            issuer_url=settings.issuer, resource_server_url=settings.resource_url, validate_token_resource=False,
+        )
+    elif settings.auth_mode == "local":
+        from .accounts import Accounts
+        from .local_oauth import LocalOAuthProvider
+
+        if not settings.public_url:
+            raise ValueError("NOTE_AUTH=local 이면 NOTE_PUBLIC_URL이 필요합니다.")
+        provider = LocalOAuthProvider(Accounts(settings.auth_db), settings.public_url)
+        kwargs["auth_server_provider"] = provider
+        kwargs["auth"] = AuthSettings(
+            issuer_url=settings.public_url.rstrip("/"), resource_server_url=settings.resource_url,
+            validate_token_resource=False,
+            client_registration_options=ClientRegistrationOptions(enabled=True),
+            revocation_options=RevocationOptions(enabled=True),
         )
     elif settings.auth_mode == "token":
         if not settings.tokens:
             raise ValueError("NOTE_AUTH=token 이면 NOTE_TOKENS가 필요합니다.")
         kwargs["token_verifier"] = StaticTokenVerifier(settings)
         base = settings.public_url or f"http://{settings.host}:{settings.port}"
-        kwargs["auth"] = AuthSettings(issuer_url=base, resource_server_url=base.rstrip("/") + "/mcp")
+        kwargs["auth"] = AuthSettings(issuer_url=base, resource_server_url=base.rstrip("/") + "/mcp",
+                                      validate_token_resource=False)
     server = MCPServer("note-server", instructions=INSTRUCTIONS, **kwargs)
+    accounts = provider.accounts if provider is not None else None
+    if provider is not None:
+        server.custom_route("/login", methods=["GET", "POST"], include_in_schema=False)(provider.login)
 
     def tool(fn: Callable[..., dict]) -> Callable[..., dict]:
         @functools.wraps(fn)
@@ -55,7 +74,7 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         return server.tool()(wrapper)
 
     def agent(min_grade: str = "read") -> Agent:
-        a = current_agent(settings)
+        a = current_agent(settings, accounts)
         a.require(min_grade)
         return a
 

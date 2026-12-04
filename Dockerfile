@@ -7,7 +7,7 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 RUN uv sync --frozen --no-dev
 ARG UID=1000
-RUN useradd -u ${UID} -m app
+RUN useradd -u ${UID} -m app && mkdir -p /data && chown app /data
 USER app
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8080

@@ -8,7 +8,7 @@ services:
     environment:
       NOTE_VAULT: /vault
       NOTE_INDEX: /data/index.sqlite3
-      NOTE_AUTH: ${NOTE_AUTH:-oauth}
+      NOTE_AUTH: ${NOTE_AUTH:-local}
       NOTE_PUBLIC_URL: ${NOTE_PUBLIC_URL}
       NOTE_OAUTH_ISSUER: ${NOTE_OAUTH_ISSUER}
       NOTE_OAUTH_JWKS_URL: ${NOTE_OAUTH_JWKS_URL}

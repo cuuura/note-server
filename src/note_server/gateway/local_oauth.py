@@ -1,0 +1,162 @@
+"""NOTE_AUTH=local: 서버가 직접 OAuth 인가 서버가 된다. 로그인은 ID/PW.
+
+Claude 앱 같은 MCP 클라이언트는 표준 OAuth(동적 등록, PKCE)로 붙고,
+인가 단계에서 이 서버의 /login 화면이 뜬다. 코드·PKCE·redirect_uri 검사는 SDK가 한다.
+나중에 authentik을 붙이면 /login 화면에 외부 로그인 버튼을 더하고,
+돌아온 계정을 accounts.identities 로 내 계정에 연결한다.
+"""
+
+from __future__ import annotations
+
+import html
+import secrets
+import time
+
+from mcp.server.auth.provider import (
+    AccessToken,
+    AuthorizationCode,
+    AuthorizationParams,
+    RefreshToken,
+    construct_redirect_uri,
+)
+from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse, Response
+
+from .accounts import Accounts
+
+ACCESS_TTL = 3600
+REFRESH_TTL = 30 * 24 * 3600
+
+
+class LocalOAuthProvider:
+    def __init__(self, accounts: Accounts, public_url: str):
+        self.accounts = accounts
+        self.public_url = public_url.rstrip("/")
+
+    async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        info = self.accounts.load_client(client_id)
+        return OAuthClientInformationFull.model_validate(info) if info else None
+
+    async def register_client(self, client_info: OAuthClientInformationFull) -> None:
+        self.accounts.save_client(client_info.client_id, client_info.model_dump(mode="json", exclude_none=True))
+
+    async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
+        pid = self.accounts.save_pending(client.client_id, params.model_dump(mode="json"))
+        return f"{self.public_url}/login?req={pid}"
+
+    async def load_authorization_code(self, client: OAuthClientInformationFull, authorization_code: str):
+        d = self.accounts.load_code(authorization_code)
+        if not d or d["client_id"] != client.client_id:
+            return None
+        return AuthorizationCode(code=authorization_code, **d)
+
+    def _issue(self, client_id: str, username: str, scopes: list[str], resource: str | None) -> OAuthToken:
+        access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        now = time.time()
+        self.accounts.save_token(access, "access", client_id, username, scopes, resource, now + ACCESS_TTL, refresh)
+        self.accounts.save_token(refresh, "refresh", client_id, username, scopes, resource, now + REFRESH_TTL, access)
+        return OAuthToken(access_token=access, expires_in=ACCESS_TTL, refresh_token=refresh,
+                          scope=" ".join(scopes) or None)
+
+    async def exchange_authorization_code(self, client, authorization_code: AuthorizationCode) -> OAuthToken:
+        self.accounts.drop_code(authorization_code.code)
+        return self._issue(client.client_id, authorization_code.subject or "", authorization_code.scopes,
+                           authorization_code.resource)
+
+    async def load_refresh_token(self, client, refresh_token: str) -> RefreshToken | None:
+        d = self.accounts.load_token(refresh_token, "refresh")
+        if not d or d["client_id"] != client.client_id or not self._active(d["username"]):
+            return None
+        return RefreshToken(token=refresh_token, client_id=d["client_id"], scopes=d["scopes"],
+                            expires_at=int(d["expires"]) if d["expires"] else None,
+                            resource=d["resource"], subject=d["username"])
+
+    async def exchange_refresh_token(self, client, refresh_token: RefreshToken, scopes: list[str]) -> OAuthToken:
+        self.accounts.drop_token(refresh_token.token)  # 회전: 쓴 refresh 토큰과 짝 access 토큰을 버린다
+        return self._issue(client.client_id, refresh_token.subject or "", scopes or refresh_token.scopes,
+                           refresh_token.resource)
+
+    async def load_access_token(self, token: str) -> AccessToken | None:
+        d = self.accounts.load_token(token, "access")
+        if not d or not self._active(d["username"]):
+            return None
+        return AccessToken(token=token, client_id=d["client_id"], scopes=d["scopes"],
+                           expires_at=int(d["expires"]) if d["expires"] else None,
+                           resource=d["resource"], subject=d["username"])
+
+    async def revoke_token(self, token) -> None:
+        self.accounts.drop_token(token.token)
+
+    def _active(self, username: str) -> bool:
+        u = self.accounts.get_user(username)
+        return bool(u and not u.disabled)
+
+    # --- 로그인 화면 ---
+    async def login(self, request: Request) -> Response:
+        if request.method == "GET":
+            pid = request.query_params.get("req", "")
+            return self._page(pid, "")
+        form = await request.form()
+        pid = str(form.get("req", ""))
+        pending = self.accounts.load_pending(pid)
+        if not pending:
+            return self._page("", "로그인 요청이 만료됐습니다. 앱에서 다시 연결해 주세요.", status=400)
+        client_id, params = pending
+        if form.get("action") == "cancel":
+            self.accounts.drop_pending(pid)
+            return RedirectResponse(construct_redirect_uri(params["redirect_uri"], error="access_denied",
+                                                           state=params.get("state")), status_code=302)
+        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")))
+        if not user:
+            msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
+                   else "아이디나 비밀번호가 맞지 않습니다.")
+            return self._page(pid, msg, status=401)
+        code = secrets.token_urlsafe(32)
+        self.accounts.save_code(code, {
+            "scopes": params.get("scopes") or [],
+            "expires_at": time.time() + 300,
+            "client_id": client_id,
+            "code_challenge": params["code_challenge"],
+            "redirect_uri": params["redirect_uri"],
+            "redirect_uri_provided_explicitly": params["redirect_uri_provided_explicitly"],
+            "resource": params.get("resource"),
+            "subject": user.username,
+        })
+        self.accounts.drop_pending(pid)
+        return RedirectResponse(construct_redirect_uri(params["redirect_uri"], code=code, state=params.get("state")),
+                                status_code=302)
+
+    def _page(self, pid: str, error: str, status: int = 200) -> Response:
+        pending = self.accounts.load_pending(pid) if pid else None
+        if not pending and not error:
+            error, status = "로그인 요청이 없거나 만료됐습니다. 앱에서 다시 연결해 주세요.", 400
+        client = self.accounts.load_client(pending[0]) if pending else None
+        name = html.escape((client or {}).get("client_name") or (pending[0] if pending else ""))
+        redirect = html.escape(pending[1]["redirect_uri"]) if pending else ""
+        form = "" if not pending else f"""
+<p class="who"><b>{name}</b> 앱이 노트 서버 접근을 요청합니다.<br><small>돌아갈 주소: {redirect}</small></p>
+<form method="post" action="/login">
+  <input type="hidden" name="req" value="{html.escape(pid)}">
+  <label>아이디<input name="username" autocomplete="username" required autofocus></label>
+  <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+  <button name="action" value="login" type="submit">로그인하고 허용</button>
+  <button name="action" value="cancel" type="submit" formnovalidate class="ghost">거부</button>
+</form>"""
+        err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+        body = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>노트 서버 로그인</title>
+<style>
+:root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1d1d1b;--mut:#6b6b66;--line:#d9d9d4;--acc:#2f5d50;--err:#a33}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#161615;--card:#20201e;--fg:#ececea;--mut:#a3a39d;--line:#3a3a37;--acc:#7fb8a6;--err:#e88}}}}
+body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;padding:16px;box-sizing:border-box}}
+main{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px;width:100%;max-width:360px;box-sizing:border-box}}
+h1{{font-size:20px;margin:0 0 12px}} .who{{color:var(--mut);font-size:14px;word-break:break-all}}
+label{{display:block;margin:12px 0;font-size:14px}} input{{display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font:inherit}}
+button{{width:100%;padding:10px;margin-top:8px;border:0;border-radius:8px;background:var(--acc);color:var(--card);font:inherit;cursor:pointer}}
+button.ghost{{background:transparent;color:var(--mut);border:1px solid var(--line)}} .err{{color:var(--err)}}
+</style></head><body><main><h1>노트 서버 로그인</h1>{err}{form}</main></body></html>"""
+        return HTMLResponse(body, status_code=status, headers={
+            "X-Frame-Options": "DENY", "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+        })

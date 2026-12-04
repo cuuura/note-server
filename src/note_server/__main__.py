@@ -1,4 +1,5 @@
-"""실행: `note-server serve` (HTTP), `note-server stdio` (로컬 에이전트), `note-server reindex`."""
+"""실행: `note-server serve` (HTTP), `note-server stdio` (로컬 에이전트), `note-server reindex`,
+`note-server lint`, `note-server user ...` (NOTE_AUTH=local 계정 관리)."""
 
 from __future__ import annotations
 
@@ -10,10 +11,15 @@ from .config import from_env
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="note-server")
-    parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint"])
+    parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint", "user"])
+    parser.add_argument("rest", nargs="*", help="user: add|passwd|grade|del|list 이름 [등급]")
     parser.add_argument("--every", type=float, default=0, help="lint: 초 단위 반복 간격 (0이면 한 번)")
+    parser.add_argument("--agent", default=None, help="user add: 커밋에 남을 에이전트 이름 (기본: 계정 이름)")
     args = parser.parse_args(argv)
     settings = from_env()
+
+    if args.command == "user":
+        return _user(settings, args)
 
     if args.command == "reindex":
         from .core.index import Index
@@ -67,6 +73,52 @@ def main(argv: list[str] | None = None) -> int:
         print("경고: NOTE_AUTH=none 으로 HTTP를 엽니다. 외부에 노출하지 마세요.", file=sys.stderr)
     uvicorn.run(app, host=settings.host, port=settings.port, proxy_headers=True, forwarded_allow_ips="*",
                 access_log=settings.auth_mode != "token")  # ?key= 토큰이 로그에 남지 않게
+    return 0
+
+
+def _password() -> str:
+    import getpass
+    import os
+
+    pw = os.environ.get("NOTE_NEW_PASSWORD")
+    if pw:
+        return pw
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip("\n")
+    a = getpass.getpass("비밀번호 (12자 이상): ")
+    if a != getpass.getpass("한 번 더: "):
+        raise ValueError("두 비밀번호가 다릅니다.")
+    return a
+
+
+def _user(settings, args) -> int:
+    from .gateway.accounts import Accounts
+
+    acc = Accounts(settings.auth_db)
+    sub, *rest = args.rest or ["list"]
+    try:
+        if sub == "list":
+            for u in acc.list_users():
+                print(f"{u.username}\t{u.grade}\t에이전트={u.agent}" + ("\t꺼짐" if u.disabled else ""))
+        elif sub == "add" and len(rest) == 2:
+            acc.add_user(rest[0], _password(), rest[1], args.agent)
+            print(f"추가함: {rest[0]} ({rest[1]})")
+        elif sub == "passwd" and len(rest) == 1:
+            acc.set_password(rest[0], _password())
+            print(f"비밀번호를 바꾸고 발급된 토큰을 모두 끊었습니다: {rest[0]}")
+        elif sub == "grade" and len(rest) == 2:
+            acc.set_grade(rest[0], rest[1])
+            print(f"등급 변경: {rest[0]} -> {rest[1]}")
+        elif sub == "del" and len(rest) == 1:
+            acc.delete_user(rest[0])
+            print(f"삭제함: {rest[0]}")
+        else:
+            print("사용법: note-server user list | add 이름 등급 | passwd 이름 | grade 이름 등급 | del 이름",
+                  file=sys.stderr)
+            return 2
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
     return 0
 
 
