@@ -10,7 +10,8 @@ from .config import from_env
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="note-server")
-    parser.add_argument("command", choices=["serve", "stdio", "reindex"])
+    parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint"])
+    parser.add_argument("--every", type=float, default=0, help="lint: 초 단위 반복 간격 (0이면 한 번)")
     args = parser.parse_args(argv)
     settings = from_env()
 
@@ -20,6 +21,31 @@ def main(argv: list[str] | None = None) -> int:
         n = Index(settings.vault.resolve(), settings.index_path).sync()
         print(f"색인 갱신: {n}개 파일")
         return 0
+
+    if args.command == "lint":
+        import json
+        import os
+        import time
+
+        from .core.vault import Vault
+        from .linter import LintOptions, run
+
+        e = os.environ
+        opts = LintOptions(
+            quiet_minutes=float(e.get("NOTE_LINT_QUIET_MINUTES", "10")),
+            autolink=e.get("NOTE_LINT_AUTOLINK", "report"),
+            hub_max=int(e.get("NOTE_LINT_HUB_MAX", "40")),
+            common_min=int(e.get("NOTE_LINT_COMMON_MIN", "30")),
+        )
+        vault = Vault(settings.vault, settings.index_path, git=settings.git, tz=settings.tz,
+                      mask_allow=settings.mask_allow)
+        while True:
+            r = run(vault, opts)
+            print(json.dumps({"normalized": len(r.normalized), "autolink_candidates": len(r.linked),
+                              "report_written": r.report_written}, ensure_ascii=False), flush=True)
+            if args.every <= 0:
+                return 0
+            time.sleep(args.every)
 
     from .gateway.mcp_app import build
 

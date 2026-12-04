@@ -14,3 +14,16 @@ services:
     ports:
       - "127.0.0.1:8080:8080"             # 리버스 프록시만 접근
     restart: unless-stopped
+
+  note-linter:
+    image: ghcr.io/cuuura/note-server:latest
+    command: ["note-server", "lint", "--every", "600"]
+    env_file: .env
+    volumes:
+      - ${WORK_VAULT_PATH}:/vault
+      - ./data-linter:/data                # 린터용 색인 (창구와 따로)
+    environment:
+      NOTE_VAULT: /vault
+      NOTE_INDEX: /data/index.sqlite3
+      NOTE_LINT_AUTOLINK: report           # 오탐을 확인한 뒤 apply로 바꾼다
+    restart: unless-stopped
