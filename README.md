@@ -43,3 +43,7 @@ main에 머지될 때마다 GitHub Actions가 테스트 후 `ghcr.io/cuuura/note
 ## 저장소 규칙
 
 실제 고객사 이름, 도메인, 토큰, 내부 주소는 저장소에 넣지 않습니다. 예시와 테스트는 "A사" 같은 가명만 씁니다.
+
+## Portainer로 배포
+
+저장소가 SHA-256 형식이라 Portainer의 Git 스택 연동은 `pkt-line 3: no space after hash` 오류로 실패한다. Web editor에 `deploy/portainer-stack.yaml`을 붙여 넣고, 값은 `deploy/portainer.env.example`을 참고해 스택의 Environment variables에 넣는다. 에이전트 목록은 파일 대신 `NOTE_AGENTS`(한 줄 YAML)로 줄 수 있다.

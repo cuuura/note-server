@@ -47,10 +47,16 @@ def _bool(v: str | None, default: bool) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
 
 
-def load_agents(path: Path | None) -> tuple[AgentRule, ...]:
-    if not path or not path.exists():
+def load_agents(path: Path | None, inline: str | None = None) -> tuple[AgentRule, ...]:
+    """inline(NOTE_AGENTS, YAML 문자열)이 있으면 그것을, 없으면 파일을 읽는다."""
+    if inline and inline.strip():
+        data: dict[str, Any] = yaml.safe_load(inline) or {}
+    elif path and path.exists():
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    else:
         return ()
-    data: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if "agents" not in data:
+        data = {"agents": data}
     rules = []
     for name, spec in (data.get("agents") or {}).items():
         rules.append(AgentRule(name=name, grade=spec.get("grade", "read"), match=dict(spec.get("match") or {})))
@@ -77,5 +83,5 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         audience=e.get("NOTE_OAUTH_AUDIENCE", ""),
         local_agent=e.get("NOTE_LOCAL_AGENT", "local"),
         local_grade=e.get("NOTE_LOCAL_GRADE", "read"),
-        agents=load_agents(Path(agents_file) if agents_file else None),
+        agents=load_agents(Path(agents_file) if agents_file else None, e.get("NOTE_AGENTS")),
     )

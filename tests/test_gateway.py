@@ -100,3 +100,10 @@ def test_jwt_verifier(monkeypatch):
     assert asyncio.run(v.verify_token(tok(aud="other"))) is None
     assert asyncio.run(v.verify_token(tok(iss="https://evil"))) is None
     assert asyncio.run(v.verify_token(tok(exp=int(time.time()) - 10))) is None
+
+
+def test_agents_from_env_inline():
+    from note_server.config import from_env
+
+    s = from_env({"NOTE_AGENTS": "claude-app:\n  grade: full\n  match: {azp: abc}\n"})
+    assert s.agents[0].name == "claude-app" and s.agents[0].grade == "full" and s.agents[0].match == {"azp": "abc"}
