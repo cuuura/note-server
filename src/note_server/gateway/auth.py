@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import hmac
+from urllib.parse import parse_qs
+
 import anyio
 import jwt
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -64,10 +67,45 @@ def agent_from_claims(settings: Settings, claims: dict) -> Agent:
     )
 
 
+class StaticTokenVerifier:
+    """auth_mode=token: 고정 토큰을 에이전트로 바꾼다. OAuth를 붙이기 전 임시 모드."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        for tok, (name, grade) in self.settings.tokens.items():
+            if hmac.compare_digest(token.encode(), tok.encode()):
+                return AccessToken(token=token, client_id=name, scopes=[], expires_at=None,
+                                   resource=self.settings.resource_url,
+                                   claims={"note_agent": name, "note_grade": grade})
+        return None
+
+
+class QueryKeyMiddleware:
+    """?key=<토큰>을 Authorization 헤더로 옮긴다. 헤더를 못 넣는 클라이언트용.
+    주소에 든 토큰은 프록시 접근 로그에 남을 수 있다."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            headers = list(scope.get("headers") or [])
+            if not any(k == b"authorization" for k, _ in headers):
+                key = (parse_qs(scope.get("query_string", b"").decode()).get("key") or [""])[0]
+                if key:
+                    scope = dict(scope, headers=headers + [(b"authorization", f"Bearer {key}".encode())])
+        await self.app(scope, receive, send)
+
+
 def current_agent(settings: Settings) -> Agent:
     if settings.auth_mode == "none":
         return Agent(settings.local_agent, settings.local_grade)
     token = get_access_token()
     if token is None:
         raise NoteError("unauthenticated", "인증 정보가 없습니다.")
-    return agent_from_claims(settings, dict(token.claims or {}))
+    claims = dict(token.claims or {})
+    if settings.auth_mode == "token":
+        return Agent(claims["note_agent"], claims["note_grade"])
+    return agent_from_claims(settings, claims)

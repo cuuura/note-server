@@ -59,7 +59,14 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     app = build(settings).streamable_http_app(host=settings.host)
-    uvicorn.run(app, host=settings.host, port=settings.port, proxy_headers=True, forwarded_allow_ips="*")
+    if settings.auth_mode == "token":
+        from .gateway.auth import QueryKeyMiddleware
+
+        app = QueryKeyMiddleware(app)
+    elif settings.auth_mode == "none":
+        print("경고: NOTE_AUTH=none 으로 HTTP를 엽니다. 외부에 노출하지 마세요.", file=sys.stderr)
+    uvicorn.run(app, host=settings.host, port=settings.port, proxy_headers=True, forwarded_allow_ips="*",
+                access_log=settings.auth_mode != "token")  # ?key= 토큰이 로그에 남지 않게
     return 0
 
 

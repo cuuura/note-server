@@ -107,3 +107,19 @@ def test_agents_from_env_inline():
 
     s = from_env({"NOTE_AGENTS": "claude-app:\n  grade: full\n  match: {azp: abc}\n"})
     assert s.agents[0].name == "claude-app" and s.agents[0].grade == "full" and s.agents[0].match == {"azp": "abc"}
+
+
+def test_static_tokens():
+    import asyncio
+
+    import pytest
+
+    from note_server.config import from_env, parse_tokens
+    from note_server.gateway.auth import StaticTokenVerifier
+
+    with pytest.raises(ValueError):
+        parse_tokens("a:full:short")
+    s = from_env({"NOTE_AUTH": "token", "NOTE_TOKENS": "claude-app:full:" + "x" * 32})
+    v = StaticTokenVerifier(s)
+    assert asyncio.run(v.verify_token("x" * 32)).claims == {"note_agent": "claude-app", "note_grade": "full"}
+    assert asyncio.run(v.verify_token("y" * 32)) is None

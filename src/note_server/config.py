@@ -35,6 +35,8 @@ class Settings:
     local_agent: str = "local"
     local_grade: str = "read"
     agents: tuple[AgentRule, ...] = field(default_factory=tuple)
+    # auth_mode=token 일 때: 고정 토큰 -> (에이전트 이름, 등급)
+    tokens: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     @property
     def resource_url(self) -> str:
@@ -63,6 +65,20 @@ def load_agents(path: Path | None, inline: str | None = None) -> tuple[AgentRule
     return tuple(rules)
 
 
+def parse_tokens(raw: str) -> dict[str, tuple[str, str]]:
+    """NOTE_TOKENS="이름:등급:토큰,이름:등급:토큰" """
+    out = {}
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        name, grade, token = item.split(":", 2)
+        if len(token) < 24:
+            raise ValueError(f"{name}의 토큰이 너무 짧습니다. 24자 이상 무작위 값을 쓰세요.")
+        out[token] = (name, grade)
+    return out
+
+
 def from_env(env: dict[str, str] | None = None) -> Settings:
     e = env if env is not None else os.environ
     vault = Path(e.get("NOTE_VAULT", "./vault"))
@@ -83,5 +99,6 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         audience=e.get("NOTE_OAUTH_AUDIENCE", ""),
         local_agent=e.get("NOTE_LOCAL_AGENT", "local"),
         local_grade=e.get("NOTE_LOCAL_GRADE", "read"),
+        tokens=parse_tokens(e.get("NOTE_TOKENS", "")),
         agents=load_agents(Path(agents_file) if agents_file else None, e.get("NOTE_AGENTS")),
     )

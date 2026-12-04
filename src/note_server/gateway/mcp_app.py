@@ -12,7 +12,7 @@ from ..config import Settings
 from ..core.errors import NoteError, Problems
 from ..core.guidelines import guidelines
 from ..core.vault import Agent, Vault
-from .auth import JwtVerifier, current_agent
+from .auth import JwtVerifier, StaticTokenVerifier, current_agent
 
 INSTRUCTIONS = """\
 이 서버는 업무 지식 볼트의 유일한 창구입니다.
@@ -29,11 +29,17 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         settings.vault, settings.index_path, git=settings.git, tz=settings.tz, mask_allow=settings.mask_allow,
     )
     kwargs: dict[str, Any] = {}
-    if settings.auth_mode != "none":
+    if settings.auth_mode == "oauth":
         kwargs["token_verifier"] = JwtVerifier(settings)
         kwargs["auth"] = AuthSettings(
             issuer_url=settings.issuer, resource_server_url=settings.resource_url,
         )
+    elif settings.auth_mode == "token":
+        if not settings.tokens:
+            raise ValueError("NOTE_AUTH=token 이면 NOTE_TOKENS가 필요합니다.")
+        kwargs["token_verifier"] = StaticTokenVerifier(settings)
+        base = settings.public_url or f"http://{settings.host}:{settings.port}"
+        kwargs["auth"] = AuthSettings(issuer_url=base, resource_server_url=base.rstrip("/") + "/mcp")
     server = MCPServer("note-server", instructions=INSTRUCTIONS, **kwargs)
 
     def tool(fn: Callable[..., dict]) -> Callable[..., dict]:
