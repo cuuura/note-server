@@ -15,7 +15,7 @@ import html
 import re
 import secrets
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -28,12 +28,16 @@ from ..config import Settings
 from ..core.schema import INBOX
 from ..core.vault import Vault
 from ..gateway.accounts import Accounts
+from ..masking.llm import CheckFailed, LocalChecker
 from ..masking.mask import mask
 from ..masking.private import PrivateStore
+from .migrate import ImportQueue, unpack
 
 COOKIE = "note_collect"
 MAX_FILE = 5 * 1024 * 1024
 MAX_FILES = 10
+MAX_IMPORT = 200 * 1024 * 1024
+MAX_IMPORT_FILES = 2000
 TEXT_EXT = {".txt", ".log", ".md", ".conf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".xml", ".properties",
             ".sql", ".sh", ".csv", ".java", ".js", ".py", ".out", ".err"}
 
@@ -75,6 +79,9 @@ class IntakeApp:
         self.raw = settings.raw_dir
         self.secure = settings.public_url.startswith("https://")
         self.private.export_hashes()
+        self.checker = (LocalChecker(settings.llm_url, settings.llm_model, settings.llm_timeout)
+                        if settings.llm_url and settings.llm_model else None)
+        self.queue = ImportQueue(self.raw, self.tz)
 
     # --- 화면 ---
     def _page(self, body: str, status: int = 200) -> HTMLResponse:
@@ -115,6 +122,7 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
 <label>프로젝트</label><select name="project">{opts}</select>
 <label>파일 (로그·설정·텍스트, 사진. 최대 {MAX_FILES}개, 각 5MB)</label><input type="file" name="files" multiple>
 <button>넣기</button></form>
+<p><a href="/collect/import">기존 노트 이관 →</a></p>
 <form method="post" action="/collect/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}"><button style="background:none;color:var(--acc);padding:0">로그아웃</button></form>""")
 
     # --- 라우트 ---
@@ -199,18 +207,29 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
                 attachments.append(name)
             else:
                 sources.append((name, text))
+        ai_state = "off" if not self.checker else "ok"
         for name, text in sources:
             m = mask(text, secrets_, allow)
-            total += sum(m.counts.values())
+            masked_text, n_masked = m.text, sum(m.counts.values())
+            pw_lines = list(m.passwords)
+            if self.checker and ai_state == "ok":
+                try:
+                    c = self.checker.check(masked_text, allow)
+                    masked_text, n_masked = c.text, n_masked + c.count
+                    pw_lines += c.passwords
+                    self.private.record_ai(c.found, f"{rid}/{name}", now.strftime("%Y-%m-%d %H:%M"))
+                except CheckFailed:
+                    ai_state = "failed"
+            total += n_masked
             linked |= m.linked
             new_vals += [v for v in m.new_values if v not in new_vals]
-            if m.passwords:
-                pw_total += len(m.passwords)
-                self.private.record([], m.passwords, f"{rid}/{name}", now.strftime("%Y-%m-%d %H:%M"))
+            if pw_lines:
+                pw_total += len(pw_lines)
+                self.private.record([], sorted(set(pw_lines)), f"{rid}/{name}", now.strftime("%Y-%m-%d %H:%M"))
             if name == "memo.txt":
-                parts.append(("지시", m.text.strip()))
+                parts.append(("지시", masked_text.strip()))
             else:
-                parts.append((f"첨부: {mask(name, secrets_, allow).text}", _fence(m.text)))
+                parts.append((f"첨부: {mask(name, secrets_, allow).text}", _fence(masked_text)))
         if new_vals:
             self.private.record(new_vals, [], rid, now.strftime("%Y-%m-%d %H:%M"))
         if attachments:
@@ -230,12 +249,157 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
         if linked:
             props["secrets"] = [f"[[{t}]]" for t in sorted(linked)]
         props["masked"] = total
+        props["ai_check"] = ai_state
         fm = yaml.safe_dump(props, allow_unicode=True, sort_keys=False).strip()
         body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
         text = f"---\n{fm}\n---\n\n{body}\n"
         rel = f"{INBOX}/{title}.md"
         self.vault.system_write(rel, text, username, f"수집: {rel}", expect=None)
-        return {"path": rel, "title": title, "raw": rid, "masked": total, "passwords": pw_total}
+        return {"path": rel, "title": title, "raw": rid, "masked": total, "passwords": pw_total, "ai": ai_state}
+
+    # --- 기존 노트 이관 ---
+    def _import_page(self, sid: str, notice: str = "") -> HTMLResponse:
+        label = {"pending": "대기", "done": "완료", "held": "보류", "skipped": "건너뜀"}
+        rows = []
+        for b in self.queue.batches()[:20]:
+            cnt: dict[str, int] = {}
+            for it in b["items"]:
+                cnt[it["status"]] = cnt.get(it["status"], 0) + 1
+            summary = " · ".join(f"{label[k]} {v}" for k, v in cnt.items())
+            held = [it for it in b["items"] if it["status"] == "held"]
+            retry = ""
+            if held:
+                retry = (f'<form method="post" action="/collect/import/retry"><input type="hidden" name="csrf" '
+                         f'value="{_csrf(sid)}"><input type="hidden" name="batch" value="{html.escape(b["id"])}">'
+                         f'<button>보류 {len(held)}건 다시 시도</button></form>'
+                         f'<p class="meta">{html.escape(held[0].get("note", ""))}</p>')
+            rows.append(f'<div class="card"><b>{html.escape(b["created"][:16].replace("T", " "))}</b> '
+                        f'<span class="meta">{html.escape(b["user"])}</span><br>{html.escape(summary)}{retry}</div>')
+        if not self.checker:
+            ai = '<p class="err">로컬 AI가 설정되지 않아 이관을 받을 수 없습니다(NOTE_LLM_URL, NOTE_LLM_MODEL).</p>'
+        elif self.checker.ping():
+            ai = f'<p class="meta">로컬 AI 연결됨: {html.escape(self.settings.llm_model)}</p>'
+        else:
+            ai = ('<p class="err">지금 로컬 AI에 연결되지 않습니다. 올리면 보류됐다가, '
+                  'PC와 Ollama를 켠 뒤 다시 시도할 수 있습니다.</p>')
+        projects = [p["title"] for p in self.vault.index.list(type="project")]
+        opts = '<option value="">(고르지 않음)</option>' + "".join(
+            f'<option>{html.escape(t)}</option>' for t in projects)
+        history = "".join(rows) or '<p class="meta">아직 없습니다.</p>'
+        return self._page(
+            f'<p><a href="/collect">← 수집</a></p><h1>기존 노트 이관</h1>{notice}{ai}'
+            '<p class="meta">옛 노트(.md 여러 개나 폴더째 묶은 zip)를 올리면 한 건씩 규칙 마스킹과 로컬 AI 검사를 거쳐 '
+            '가린 사본만 수집함에 들어갑니다. 원본은 서버의 원본 폴더에만 남고, 노트가 아닌 파일은 원본에만 보관합니다.</p>'
+            '<form class="card" method="post" action="/collect/import" enctype="multipart/form-data">'
+            f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
+            f'<label>프로젝트 (모두 한 프로젝트일 때만)</label><select name="project">{opts}</select>'
+            '<label>파일 (.md, .txt, .zip. 합계 200MB)</label><input type="file" name="files" multiple required>'
+            '<button>올리기</button></form>'
+            f'<h2>진행 상황</h2>{history}<p class="meta">새로 고침하면 갱신됩니다.</p>')
+
+    async def import_index(self, request: Request) -> Response:
+        if not self._user(request):
+            return RedirectResponse("/collect", status_code=303)
+        return self._import_page(request.cookies.get(COOKIE, ""))
+
+    async def import_submit(self, request: Request) -> Response:
+        user = self._user(request)
+        if not user:
+            return RedirectResponse("/collect", status_code=303)
+        sid = request.cookies.get(COOKIE, "")
+        form = await request.form(max_files=MAX_IMPORT_FILES, max_part_size=MAX_IMPORT)
+        if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+            return self._import_page(sid, '<p class="err">요청이 만료됐습니다. 다시 올려 주세요.</p>')
+        if not self.checker:
+            return self._import_page(sid, '<p class="err">로컬 AI가 설정되지 않았습니다.</p>')
+        files, size = [], 0
+        for f in form.getlist("files"):
+            if getattr(f, "filename", ""):
+                data = await f.read()
+                size += len(data)
+                files.append((f.filename, data))
+        if size > MAX_IMPORT:
+            return self._import_page(sid, '<p class="err">합계 200MB를 넘습니다. 나눠서 올려 주세요.</p>')
+        try:
+            entries, bad = unpack(files)
+        except ValueError as e:
+            return self._import_page(sid, f'<p class="err">{html.escape(str(e))}</p>')
+        if not entries:
+            return self._import_page(sid, '<p class="err">올릴 노트가 없습니다.</p>')
+        project = str(form.get("project", "")).strip()
+        if project not in {p["title"] for p in self.vault.index.list(type="project")}:
+            project = ""
+        state = self.queue.add(user.username, project, entries)
+        n = sum(1 for it in state["items"] if it["status"] == "pending")
+        note = f"노트 {n}건을 받았습니다. 차례로 처리합니다."
+        if bad:
+            note += " 열지 못한 파일: " + ", ".join(bad)
+        return self._import_page(sid, f'<div class="card">{html.escape(note)}</div>')
+
+    async def import_retry(self, request: Request) -> Response:
+        user = self._user(request)
+        sid = request.cookies.get(COOKIE, "")
+        form = await request.form()
+        if user and hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+            self.queue.retry(str(form.get("batch", "")))
+        return RedirectResponse("/collect/import", status_code=303)
+
+    def _unique_inbox(self, title: str) -> tuple[str, str]:
+        base, n = title, 1
+        while (self.vault.root / INBOX / f"{title}.md").exists():
+            n += 1
+            title = f"{base} ({n})"
+        return title, f"{INBOX}/{title}.md"
+
+    def handle_import(self, state: dict, item: dict) -> dict:
+        """이관 한 건: 규칙 마스킹 → 로컬 AI 검사 → 수집함. AI가 응답하지 않으면 held로 두고 볼트에 쓰지 않는다."""
+        now = datetime.now(self.tz)
+        when = now.strftime("%Y-%m-%d %H:%M")
+        src = self.queue.source(state["id"], item["rel"])
+        text = _decode(src.read_bytes())
+        if text is None:
+            item["status"], item["note"] = "skipped", "글자를 읽지 못함(원본에만 보관)"
+            return item
+        if not self.checker:
+            item["status"], item["note"] = "held", "로컬 AI가 설정되지 않음"
+            return item
+        allow = self.settings.mask_allow
+        # 첫 줄에 원래 경로를 붙여 경로 속 고객명·호스트명도 같이 가린다
+        m = mask(f"{item['rel']}\n{text}", self.private.secrets(), allow)
+        try:
+            c = self.checker.check(m.text, allow)
+        except CheckFailed:
+            item["status"], item["note"] = "held", "로컬 AI 응답이 없어 보류. PC와 Ollama가 켜져 있는지 확인하세요."
+            return item
+        source = f"import/{state['id']}/{item['rel']}"
+        if m.new_values:
+            self.private.record(m.new_values, [], source, when)
+        pw = sorted({max(1, n - 1) for n in set(m.passwords) | set(c.passwords)})
+        if pw:
+            self.private.record([], pw, source, when)
+        self.private.record_ai(c.found, source, when)
+
+        original, _, body = c.text.partition("\n")
+        short = re.sub(r"[\[\]|#^\\/:*?\"<>]", " ", PurePosixPath(original).stem)
+        short = re.sub(r"\s+", " ", short).strip()[:50] or "노트"
+        _, rel = self._unique_inbox(f"이관 {short}")
+        props = {"type": "inbox", "status": "new", "source": "기존 노트 이관", "raw": source,
+                 "author": state["user"], "created": now.isoformat(timespec="seconds"), "original": original}
+        if state.get("project"):
+            props["project"] = f"[[{state['project']}]]"
+        if m.linked:
+            props["secrets"] = [f"[[{t}]]" for t in sorted(m.linked)]
+        props["masked"] = sum(m.counts.values()) + c.count
+        props["ai_check"] = "ok"
+        fm = yaml.safe_dump(props, allow_unicode=True, sort_keys=False).strip()
+        md = (f"---\n{fm}\n---\n\n## 지시\n\n기존 노트 이관. 내용을 읽고 맞는 종류의 노트로 다시 정리해 주세요. "
+              f"원래 위치는 `{original}`입니다.\n\n## 원본 노트 (가린 사본)\n\n{_fence(body)}\n")
+        self.vault.system_write(rel, md, state["user"], f"이관: {rel}", expect=None)
+        item["status"], item["note"], item["inbox"] = "done", "", rel
+        return item
+
+    def start_worker(self):
+        return self.queue.worker(self.handle_import)
 
     def app(self) -> Starlette:
         return Starlette(routes=[
@@ -244,4 +408,7 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
             Route("/collect/login", self.login, methods=["POST"]),
             Route("/collect/logout", self.logout, methods=["POST"]),
             Route("/collect/health", self.health, methods=["GET"]),
+            Route("/collect/import", self.import_index, methods=["GET"]),
+            Route("/collect/import", self.import_submit, methods=["POST"]),
+            Route("/collect/import/retry", self.import_retry, methods=["POST"]),
         ])

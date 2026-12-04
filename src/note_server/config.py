@@ -43,6 +43,10 @@ class Settings:
     secret_hashes: Path | None = None  # 비밀 값 해시 목록 (입력 처리기가 쓰고 창구가 읽는다)
     private_dir: Path | None = None  # 80-private. 입력 처리기에만 마운트
     raw_dir: Path | None = None  # 수집 원본. 입력 처리기에만 마운트
+    # 로컬 AI 보강 검사(Ollama 호환 API). 비우면 규칙 마스킹만 한다. 기존 노트 이관은 이것이 있어야 한다.
+    llm_url: str = ""
+    llm_model: str = ""
+    llm_timeout: float = 180.0
 
     @property
     def resource_url(self) -> str:
@@ -109,6 +113,9 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         secret_hashes=Path(e["NOTE_SECRET_HASHES"]) if e.get("NOTE_SECRET_HASHES") else None,
         private_dir=Path(e["NOTE_PRIVATE_DIR"]) if e.get("NOTE_PRIVATE_DIR") else None,
         raw_dir=Path(e["NOTE_RAW_DIR"]) if e.get("NOTE_RAW_DIR") else None,
+        llm_url=e.get("NOTE_LLM_URL", ""),
+        llm_model=e.get("NOTE_LLM_MODEL", ""),
+        llm_timeout=float(e.get("NOTE_LLM_TIMEOUT", "180")),
         tokens=parse_tokens(e.get("NOTE_TOKENS", "")),
         agents=load_agents(Path(agents_file) if agents_file else None, e.get("NOTE_AGENTS")),
     )

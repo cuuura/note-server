@@ -97,7 +97,17 @@ location /collect {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    client_max_body_size 60m;
+    client_max_body_size 210m;
 }
 ```
 - Bases 뷰(`90-meta/대시보드.base`, `허브 노트.base`, `관련 노트.base`)는 린터가 없을 때만 만든다. 허브·고객사·프로젝트·개념·서버 노트에는 서버가 뷰 임베드를 넣는다.
+
+## 기존 노트 이관과 로컬 AI 검사
+
+수집 페이지의 `/collect/import`에서 옛 노트(.md 여러 개나 폴더째 묶은 zip, 합계 200MB)를 올린다. 한 건씩 규칙 마스킹(비밀 노트 사전, 형식 감지) 뒤 로컬 AI 보강 검사를 거쳐 가린 사본만 `00-inbox`에 `이관 <제목>`으로 들어간다. 원본은 `raw/import/<묶음>/files/`에만 남는다.
+
+- 로컬 AI는 Ollama 호환 API다. `NOTE_LLM_URL`(예: `http://<PC_IP>:11434`), `NOTE_LLM_MODEL`을 `note-intake`에 준다. 없으면 이관을 받지 않는다. 일반 수집은 AI가 없거나 응답이 없으면 규칙 마스킹만 하고 `ai_check: off|failed`를 남긴다.
+- 모델에는 규칙으로 이미 가린 텍스트만 보낸다. 모델이 찾은 값은 텍스트에 글자 그대로 있을 때만 가린다.
+- AI가 응답하지 않으면 그 노트와 같은 묶음의 남은 노트는 '보류'가 되고 볼트에 들어가지 않는다. 화면의 '다시 시도'로 이어서 처리한다.
+- AI가 찾은 값은 오탐이 섞일 수 있어 사전에 바로 넣지 않는다. 비밀 노트 폴더의 `AI 검출` 노트 본문에 쌓이고, 맞는 값은 사람이 해당 비밀 노트의 속성으로 옮긴다. 비밀번호는 값 없이 위치만 `등록 대기`에 남는다.
+- Ollama를 다른 PC에서 돌리면 그 PC에서 `OLLAMA_HOST=0.0.0.0`으로 열고 방화벽은 NAS에서 오는 11434만 허용한다. Ollama API에는 인증이 없으므로 인터넷에 열지 않는다.

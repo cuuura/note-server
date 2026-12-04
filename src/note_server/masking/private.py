@@ -29,6 +29,7 @@ from .mask import SECRET_KINDS, Secret, value_hash
 
 UNSORTED = "미분류"
 PENDING = "등록 대기"
+AI_FOUND = "AI 검출"
 
 
 def _split(text: str) -> tuple[dict, str]:
@@ -100,6 +101,15 @@ class PrivateStore:
                              [f"- {when} 비밀번호로 보이는 값 {len(password_lines)}건: 원본 {source}, {lines}번째 줄. "
                               "Vaultwarden에 등록한 뒤 이 줄을 지우세요."])
             self.export_hashes()
+
+    def record_ai(self, found: list[tuple[str, str]], source: str, when: str) -> None:
+        """로컬 AI가 찾은 값은 오탐이 섞일 수 있어 사전(속성)에 바로 넣지 않고 본문 목록으로 둔다.
+        사람이 맞는 비밀 노트의 속성으로 옮기면 그때부터 사전이 된다."""
+        if not found:
+            return
+        with self._lock:
+            lines = [f"- {when} 출처 {source}: " + ", ".join(f"{k} `{v}`" for k, v in found)]
+            self._append(AI_FOUND, None, [], lines)
 
     def export_hashes(self) -> int:
         if not self.hash_file:

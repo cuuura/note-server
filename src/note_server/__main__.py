@@ -62,7 +62,9 @@ def main(argv: list[str] | None = None) -> int:
         from .intake.app import IntakeApp
 
         port = int(os.environ.get("NOTE_INTAKE_PORT", "12097"))
-        uvicorn.run(IntakeApp(settings).app(), host=settings.host, port=port, proxy_headers=True,
+        intake = IntakeApp(settings)
+        intake.start_worker()
+        uvicorn.run(intake.app(), host=settings.host, port=port, proxy_headers=True,
                     forwarded_allow_ips="*")
         return 0
 

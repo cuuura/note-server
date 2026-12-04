@@ -80,6 +80,9 @@ services:
       NOTE_TZ: ${NOTE_TZ:-Asia/Seoul}
       NOTE_MASK_ALLOW: ${NOTE_MASK_ALLOW:-}
       NOTE_GIT: ${NOTE_GIT:-true}
+      NOTE_LLM_URL: ${NOTE_LLM_URL:-}
+      NOTE_LLM_MODEL: ${NOTE_LLM_MODEL:-}
+      NOTE_LLM_TIMEOUT: ${NOTE_LLM_TIMEOUT:-180}
     volumes:
       - ${WORK_VAULT_PATH}:/vault
       - ${PRIVATE_PATH}:/private
