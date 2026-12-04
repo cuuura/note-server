@@ -65,7 +65,10 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
 
         return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
     if provider is not None:
+        from .review import ReviewApp
+
         server.custom_route("/login", methods=["GET", "POST"], include_in_schema=False)(provider.login)
+        ReviewApp(vault, accounts, settings.public_url).mount(server)
 
     def tool(fn: Callable[..., dict]) -> Callable[..., dict]:
         @functools.wraps(fn)

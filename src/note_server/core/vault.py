@@ -20,7 +20,7 @@ from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
 from .schema import (
-    AGENT_PROPS, READ_ONLY_FOLDERS, SEALED_FOLDERS, SERVER_PROPS, TYPES,
+    AGENT_PROPS, EMBEDS, READ_ONLY_FOLDERS, SEALED_FOLDERS, SERVER_PROPS, TYPES,
 )
 
 GRADES = ("read", "draft", "full")
@@ -88,9 +88,9 @@ class Vault:
                 finally:
                     fcntl.flock(fh, fcntl.LOCK_UN)
 
-    def _resolve(self, path: str) -> tuple[str, Path]:
+    def _resolve(self, path: str, *, keep_ext: bool = False) -> tuple[str, Path]:
         p = PurePosixPath(path.strip().lstrip("/"))
-        if p.suffix != ".md":
+        if p.suffix != ".md" and not keep_ext:
             p = p.with_name(p.name + ".md")
         if ".." in p.parts or p.is_absolute() or not p.parts:
             raise NoteError("bad_path", "볼트 안의 상대 경로만 쓸 수 있습니다.")
@@ -150,8 +150,10 @@ class Vault:
 
     def system_write(self, rel: str, text: str, author: str, message: str, *, expect: str | None) -> bool:
         """린터 같은 서버 내부 작업용 쓰기. expect(쓰기 전 버전)가 다르면 건너뛴다.
-        잠금 안에서 처리하므로 창구의 쓰기와 겹치지 않는다. 썼으면 True."""
-        rel, full = self._resolve(rel)
+        잠금 안에서 처리하므로 창구의 쓰기와 겹치지 않는다. 썼으면 True.
+        .md가 아닌 파일(Bases 뷰 등)은 90-meta에만 쓴다."""
+        keep = not rel.endswith(".md") and rel.startswith("90-meta/")
+        rel, full = self._resolve(rel, keep_ext=keep)
         with self._write_lock():
             if expect is not None:
                 if not full.exists() or version_hash(full.read_bytes()) != expect:
@@ -283,7 +285,12 @@ class Vault:
             secs = dict(sections or {})
             sec_list = [Section(n, secs.pop(n)) for n in spec.required_sections if n in secs]
             sec_list += [Section(n, c) for n, c in secs.items()]
-            note = Note(ordered, lead.strip(), sec_list)
+            lead = lead.strip()
+            embed = EMBEDS.get(type)
+            if embed and embed not in lead:
+                lead = (embed + "\n\n" + lead).strip()
+                filled["lead"] = embed
+            note = Note(ordered, lead, sec_list)
             try:
                 self._validate(note)
             except Problems as p:
@@ -358,4 +365,50 @@ class Vault:
                 else:
                     note.properties[k] = v
             return self._save_edit(rel, full, note, agent, "set_properties")
+
+    # --- 사람의 검토 (승인 화면) ---
+    def drafts(self) -> list[dict]:
+        """승인 대기 목록: status가 draft인 노트, 최근 수정순."""
+        self.maybe_sync()
+        out = []
+        for m in self.index.list():
+            if m["status"] != "draft":
+                continue
+            meta = self.index.get_meta(m["path"]) or {}
+            out.append({**m, "updated": meta.get("updated") or "", "summary": meta.get("summary") or ""})
+        return sorted(out, key=lambda x: x["updated"], reverse=True)
+
+    def review(self, reviewer: str, *, path: str, base_hash: str, action: str, comment: str = "") -> dict[str, Any]:
+        """사람이 초안을 승인(verified)하거나 의견을 남긴다. 에이전트 도구에는 열지 않는다."""
+        who = Agent(reviewer, "full")
+        with self._write_lock():
+            rel = self.locate(path)
+            self._writable(rel)
+            _, full = self._resolve(rel)
+            data = full.read_bytes()
+            if version_hash(data) != base_hash:
+                raise NoteError("conflict", "검토하는 사이 노트가 바뀌었습니다. 다시 열어 주세요.")
+            note = _parse(data, rel)
+            if note.properties.get("status") != "draft":
+                raise NoteError("not_draft", "초안(draft)만 검토할 수 있습니다.")
+            now = self._now().isoformat(timespec="seconds")
+            if action == "approve":
+                note.properties["status"] = "verified"
+                msg = f"승인: {rel}"
+            elif action == "comment":
+                text = comment.strip()
+                if not text:
+                    raise NoteError("empty_comment", "의견을 적어 주세요.")
+                line = f"- {now[:16].replace('T', ' ')} {reviewer}: {text}"
+                sec = next((x for x in note.sections if x.name == "검토 의견"), None)
+                if sec:
+                    sec.content = (sec.content.rstrip() + "\n" + line).strip()
+                else:
+                    note.sections.append(Section("검토 의견", line))
+                msg = f"검토 의견: {rel}"
+            else:
+                raise NoteError("bad_action", "approve 또는 comment만 됩니다.")
+            note.properties["updated"] = now
+            version = self._write(rel, full, note.render(), who, msg)
+        return {"ok": True, "path": rel, "version": version, "status": note.properties["status"]}
 

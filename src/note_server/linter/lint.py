@@ -21,6 +21,7 @@ from ..core.note import Note, body_links, link_targets, version_hash
 from ..core.schema import CONCEPTS, HUBS, INBOX, META, PRIVATE
 from ..core.vault import Vault
 from .autolink import Term, link_first
+from .bases import ensure_bases
 
 AUTHOR = "linter"
 REPORT_PATH = f"{META}/린터 보고.md"
@@ -152,6 +153,7 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
     opts = opts or LintOptions()
     now = now if now is not None else time.time()
     res = LintResult()
+    ensure_bases(vault, AUTHOR)
     docs = _load(vault)
 
     # --- 그래프 계산 (정규화 전 상태 기준) ---

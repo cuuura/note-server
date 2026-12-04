@@ -109,12 +109,15 @@ def _section_headings(body: str) -> list[re.Match]:
     return [m for m in _SECTION_RE.finditer(body) if not any(a <= m.start() < b for a, b in spans)]
 
 
+_FILE_EXT = re.compile(r"\.(base|canvas|png|jpe?g|gif|webp|svg|pdf|mp3|mp4|m4a|wav)$", re.IGNORECASE)
+
+
 def body_links(text: str) -> list[str]:
-    """본문의 위키링크 대상. 코드 블록 안은 뺀다."""
+    """본문의 노트 위키링크 대상. 코드 블록 안과 파일 임베드(.base, 그림 등)는 뺀다."""
     spans = code_spans(text)
     return [
         m.group(1).strip() for m in WIKILINK_RE.finditer(text)
-        if not any(a <= m.start() < b for a, b in spans)
+        if not any(a <= m.start() < b for a, b in spans) and not _FILE_EXT.search(m.group(1).strip())
     ]
 
 

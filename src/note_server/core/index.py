@@ -105,6 +105,8 @@ class Index:
             return changed
 
     def update(self, rel: str) -> None:
+        if not rel.endswith(".md"):
+            return
         p = self.vault / rel
         with self._lock:
             if p.exists():

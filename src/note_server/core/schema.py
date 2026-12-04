@@ -87,7 +87,7 @@ TYPES: dict[str, TypeSpec] = {
     ),
     "hub": TypeSpec(
         HUBS, (), (),
-        description="기술 영역 허브. 사람이 만든다. 목록은 손으로 쓰지 않고 Bases 뷰로 만든다.",
+        description="기술 영역 허브. 사용자가 정한 영역만 만든다. 목록은 서버가 붙이는 Bases 뷰가 보여 준다.",
     ),
     "person": TypeSpec(
         CONCEPTS, (), (),
@@ -109,3 +109,13 @@ AGENT_PROPS = {
 ALL_PROPS = SERVER_PROPS | AGENT_PROPS
 # 날짜·작성자·상태는 링크로 만들지 않는다
 NO_LINK_PROPS = {"date", "period", "state", "credentials", "tags", "aliases"}
+
+
+# 서버가 노트 맨 앞에 넣는 Bases 뷰 (90-meta/*.base). 목록은 손으로 쓰지 않는다.
+EMBEDS = {
+    "hub": "![[허브 노트.base]]",
+    "customer": "![[관련 노트.base]]",
+    "project": "![[관련 노트.base]]",
+    "concept": "![[관련 노트.base]]",
+    "entity": "![[관련 노트.base]]",
+}

@@ -15,6 +15,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("rest", nargs="*", help="user: add|passwd|grade|del|list 이름 [등급]")
     parser.add_argument("--every", type=float, default=0, help="lint: 초 단위 반복 간격 (0이면 한 번)")
     parser.add_argument("--agent", default=None, help="user add: 커밋에 남을 에이전트 이름 (기본: 계정 이름)")
+    parser.add_argument("--reviewer", action="store_true", help="user add: 승인 화면(/review)에 들어갈 사람 계정")
     args = parser.parse_args(argv)
     settings = from_env()
 
@@ -99,9 +100,10 @@ def _user(settings, args) -> int:
     try:
         if sub == "list":
             for u in acc.list_users():
-                print(f"{u.username}\t{u.grade}\t에이전트={u.agent}" + ("\t꺼짐" if u.disabled else ""))
+                print(f"{u.username}\t{u.grade}\t에이전트={u.agent}" + ("\t검토자" if u.reviewer else "")
+                      + ("\t꺼짐" if u.disabled else ""))
         elif sub == "add" and len(rest) == 2:
-            acc.add_user(rest[0], _password(), rest[1], args.agent)
+            acc.add_user(rest[0], _password(), rest[1], args.agent, reviewer=args.reviewer)
             print(f"추가함: {rest[0]} ({rest[1]})")
         elif sub == "passwd" and len(rest) == 1:
             acc.set_password(rest[0], _password())
@@ -109,11 +111,15 @@ def _user(settings, args) -> int:
         elif sub == "grade" and len(rest) == 2:
             acc.set_grade(rest[0], rest[1])
             print(f"등급 변경: {rest[0]} -> {rest[1]}")
+        elif sub == "reviewer" and len(rest) == 2 and rest[1] in ("on", "off"):
+            acc.set_reviewer(rest[0], rest[1] == "on")
+            print(f"검토 권한 {'부여' if rest[1] == 'on' else '해제'}: {rest[0]}")
         elif sub == "del" and len(rest) == 1:
             acc.delete_user(rest[0])
             print(f"삭제함: {rest[0]}")
         else:
-            print("사용법: note-server user list | add 이름 등급 | passwd 이름 | grade 이름 등급 | del 이름",
+            print("사용법: note-server user list | add 이름 등급 [--reviewer] | passwd 이름 | grade 이름 등급 "
+                  "| reviewer 이름 on|off | del 이름",
                   file=sys.stderr)
             return 2
     except ValueError as e:

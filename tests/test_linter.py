@@ -116,3 +116,17 @@ def test_big_hub_and_too_common(vault, full, vault_dir):
     rep = run(vault, LintOptions(hub_max=1, common_min=3, common_hubs=2), now=LATER).report
     assert rep["big_hubs"] == {"데이터베이스": 2}
     assert "Oracle" in rep["too_common"]
+
+
+def test_bases_created_and_hub_embed(vault, full, vault_dir):
+    run(vault, LintOptions(), now=LATER)
+    assert (vault_dir / "90-meta" / "대시보드.base").exists()
+    assert (vault_dir / "90-meta" / "허브 노트.base").exists()
+    (vault_dir / "90-meta" / "대시보드.base").write_text("filters: {}\n", encoding="utf-8")
+    run(vault, LintOptions(), now=LATER)  # 사람이 고친 것은 덮지 않는다
+    assert (vault_dir / "90-meta" / "대시보드.base").read_text(encoding="utf-8") == "filters: {}\n"
+    r = vault.create(full, type="hub", title="네트워크·보안", sections={})
+    text = (vault_dir / r["path"]).read_text(encoding="utf-8")
+    assert "![[허브 노트.base]]" in text
+    rep = run(vault, LintOptions(), now=LATER).report
+    assert "허브 노트.base" not in rep["ghosts"]

@@ -102,6 +102,7 @@ class User:
     grade: str
     agent: str
     disabled: bool
+    reviewer: bool = False  # 승인 화면에 들어갈 수 있는 사람 계정
 
 
 class Accounts:
@@ -112,6 +113,9 @@ class Accounts:
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.execute("pragma foreign_keys = on")
         self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("pragma table_info(users)")}
+        if "reviewer" not in cols:  # 이전 버전 파일 이전
+            self.db.execute("alter table users add column reviewer integer not null default 0")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -122,15 +126,23 @@ class Accounts:
             return self.db.execute(sql, args).fetchall()
 
     # --- 계정 ---
-    def add_user(self, username: str, password: str, grade: str, agent: str | None = None) -> None:
+    def add_user(self, username: str, password: str, grade: str, agent: str | None = None,
+                 reviewer: bool = False) -> None:
         if grade not in GRADES:
             raise ValueError(f"등급은 {', '.join(GRADES)} 중 하나입니다.")
         if len(password) < 12:
             raise ValueError("비밀번호는 12자 이상이어야 합니다.")
         if self.get_user(username):
             raise ValueError(f"이미 있는 계정입니다: {username}")
-        self._x("insert into users values (?,?,?,?,?,0)",
-                (username, hash_password(password), grade, agent or username, time.time()))
+        self._x("insert into users (username, pw_hash, grade, agent, created, disabled, reviewer) "
+                "values (?,?,?,?,?,0,?)",
+                (username, hash_password(password), grade, agent or username, time.time(), int(reviewer)))
+
+    def set_reviewer(self, username: str, on: bool) -> None:
+        self._require(username)
+        self._x("update users set reviewer=? where username=?", (int(on), username))
+        if not on:
+            self._x("delete from tokens where username=? and kind='session'", (username,))
 
     def set_password(self, username: str, password: str) -> None:
         if len(password) < 12:
@@ -151,12 +163,12 @@ class Accounts:
         self._x("delete from users where username=?", (username,))
 
     def get_user(self, username: str) -> User | None:
-        r = self._x("select username, grade, agent, disabled from users where username=?", (username,))
-        return User(r[0][0], r[0][1], r[0][2], bool(r[0][3])) if r else None
+        r = self._x("select username, grade, agent, disabled, reviewer from users where username=?", (username,))
+        return User(r[0][0], r[0][1], r[0][2], bool(r[0][3]), bool(r[0][4])) if r else None
 
     def list_users(self) -> list[User]:
-        return [User(a, b, c, bool(d)) for a, b, c, d in
-                self._x("select username, grade, agent, disabled from users order by username")]
+        return [User(a, b, c, bool(d), bool(e)) for a, b, c, d, e in
+                self._x("select username, grade, agent, disabled, reviewer from users order by username")]
 
     def _require(self, username: str) -> None:
         if not self.get_user(username):
@@ -176,6 +188,17 @@ class Accounts:
             return None, "invalid"
         self._x("delete from login_failures where username=?", (username,))
         return self.get_user(username), ""
+
+    # --- 승인 화면 세션 ---
+    def new_session(self, username: str, ttl: int = 12 * 3600) -> str:
+        sid = secrets.token_urlsafe(32)
+        self.save_token(sid, "session", "review", username, [], None, time.time() + ttl, None)
+        return sid
+
+    def session_user(self, sid: str) -> User | None:
+        d = self.load_token(sid, "session") if sid else None
+        u = self.get_user(d["username"]) if d else None
+        return u if u and u.reviewer and not u.disabled else None
 
     # --- 외부 계정 연결 (authentik 등, 추후) ---
     def link_identity(self, provider: str, subject: str, username: str) -> None:
