@@ -18,6 +18,7 @@ services:
       NOTE_TZ: ${NOTE_TZ:-Asia/Seoul}
       NOTE_MASK_ALLOW: ${NOTE_MASK_ALLOW:-}
       NOTE_GIT: ${NOTE_GIT:-true}
+      NOTE_SECRET_HASHES: /data/secret-hashes.txt
     volumes:
       - ${WORK_VAULT_PATH}:/vault
       - note-data:/data
@@ -61,6 +62,33 @@ services:
       - ${WORK_VAULT_PATH}:/srv/${WEBDAV_FOLDER:-work}:${WEBDAV_MOUNT:-ro}
     ports:
       - "${WEBDAV_PORT:-12096}:${WEBDAV_PORT:-12096}"
+    restart: unless-stopped
+
+  note-intake:
+    image: ghcr.io/cuuura/note-server:latest
+    user: "${NOTE_UID:-568}:${NOTE_GID:-568}"
+    command: ["note-server", "intake"]
+    environment:
+      NOTE_VAULT: /vault
+      NOTE_INDEX: /data/intake-index.sqlite3
+      NOTE_AUTH_DB: /data/auth.sqlite3
+      NOTE_SECRET_HASHES: /data/secret-hashes.txt
+      NOTE_PRIVATE_DIR: /private
+      NOTE_RAW_DIR: /raw
+      NOTE_INTAKE_PORT: "${INTAKE_PORT:-12097}"
+      NOTE_PUBLIC_URL: ${NOTE_PUBLIC_URL}
+      NOTE_TZ: ${NOTE_TZ:-Asia/Seoul}
+      NOTE_MASK_ALLOW: ${NOTE_MASK_ALLOW:-}
+      NOTE_GIT: ${NOTE_GIT:-true}
+    volumes:
+      - ${WORK_VAULT_PATH}:/vault
+      - ${PRIVATE_PATH}:/private
+      - ${RAW_PATH}:/raw
+      - note-data:/data
+    ports:
+      - "${INTAKE_PORT:-12097}:${INTAKE_PORT:-12097}"
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
 volumes:

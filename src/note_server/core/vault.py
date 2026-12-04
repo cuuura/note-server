@@ -20,7 +20,7 @@ from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
 from .schema import (
-    AGENT_PROPS, EMBEDS, READ_ONLY_FOLDERS, SEALED_FOLDERS, SERVER_PROPS, TYPES,
+    AGENT_PROPS, EMBEDS, INBOX, READ_ONLY_FOLDERS, SEALED_FOLDERS, SERVER_PROPS, TYPES,
 )
 
 GRADES = ("read", "draft", "full")
@@ -55,9 +55,12 @@ class Vault:
         tz: str = "Asia/Seoul",
         mask_allow: frozenset[str] = frozenset(),
         sync_interval: float = 30.0,
+        secret_hashes: Path | None = None,
     ):
         self.root = root.resolve()
         self.index = Index(self.root, index_path)
+        self.secret_hashes_path = secret_hashes
+        self._hashes: tuple[float, frozenset[str]] = (-1.0, frozenset())
         self.git = git and (self.root / ".git").exists()
         self.tz = ZoneInfo(tz)
         self.mask_allow = mask_allow
@@ -119,8 +122,27 @@ class Vault:
     def _folder_titles(self, folder: str) -> set[str]:
         return {r["title"].lower() for r in self.index.list(folder=folder)}
 
+    def _known_hashes(self) -> frozenset[str]:
+        p = self.secret_hashes_path
+        if not p or not p.exists():
+            return frozenset()
+        m = p.stat().st_mtime
+        if m != self._hashes[0]:
+            self._hashes = (m, frozenset(x.strip() for x in p.read_text().splitlines() if x.strip()))
+        return self._hashes[1]
+
     def _validate(self, note: Note) -> None:
         errs = check_note(note, folder_titles=self._folder_titles, mask_allow=self.mask_allow)
+        known = self._known_hashes()
+        if known:
+            from ..masking.mask import tokens, value_hash
+
+            if any(value_hash(t) in known for t in tokens(note.render())):
+                errs.append(NoteError(
+                    "known_secret",
+                    "비밀 노트에 등록된 값(IP·호스트명·계정명·경로)이 들어 있습니다. 값은 알려 주지 않습니다.",
+                    fix="사용자가 준 원문을 그대로 옮기지 말고 수집함의 가려진 사본(<IP-1>, [[비밀 노트]] 링크)을 쓰세요.",
+                ))
         if errs:
             raise Problems(errs)
 
@@ -304,7 +326,32 @@ class Vault:
             if full.exists():
                 raise NoteError("duplicate", f"파일이 이미 있습니다: {rel}")
             version = self._write(rel, full, note.render(), agent, f"create_note: {rel}")
+            done = self._mark_inbox_done(props.get("source"), title)
+            if done:
+                filled["inbox_done"] = done
         return {"ok": True, "path": rel, "version": version, "filled_by_server": filled, "status": "draft"}
+
+    def _mark_inbox_done(self, source: Any, made: str) -> list[str]:
+        """source가 수집함 노트를 가리키면 그 수집함 노트를 처리됨(done)으로 바꾼다. 잠금 안에서 부른다."""
+        out = []
+        for t in link_targets(source):
+            rel = self.index.path_of(t)
+            if not rel or not rel.startswith(INBOX + "/"):
+                continue
+            _, full = self._resolve(rel)
+            try:
+                n = Note.parse(full.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            made_link = f"[[{made}]]"
+            outs = n.properties.get("notes") or []
+            if made_link not in outs:
+                outs = [*outs, made_link]
+            n.properties["notes"] = outs
+            n.properties["status"] = "done"
+            self._write(rel, full, n.render(), Agent("note-server", "full"), f"수집함 처리됨: {rel}")
+            out.append(rel)
+        return out
 
     def _load_for_edit(self, ref: str, base_hash: str, agent: Agent) -> tuple[str, Path, Note]:
         rel = self.locate(ref)

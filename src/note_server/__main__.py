@@ -11,7 +11,7 @@ from .config import from_env
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="note-server")
-    parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint", "user"])
+    parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint", "user", "intake"])
     parser.add_argument("rest", nargs="*", help="user: add|passwd|grade|del|list 이름 [등급]")
     parser.add_argument("--every", type=float, default=0, help="lint: 초 단위 반복 간격 (0이면 한 번)")
     parser.add_argument("--agent", default=None, help="user add: 커밋에 남을 에이전트 이름 (기본: 계정 이름)")
@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
             common_min=int(e.get("NOTE_LINT_COMMON_MIN", "30")),
         )
         vault = Vault(settings.vault, settings.index_path, git=settings.git, tz=settings.tz,
-                      mask_allow=settings.mask_allow)
+                      mask_allow=settings.mask_allow, secret_hashes=settings.secret_hashes)
         while True:
             r = run(vault, opts)
             print(json.dumps({"normalized": len(r.normalized), "autolink_candidates": len(r.linked),
@@ -53,6 +53,18 @@ def main(argv: list[str] | None = None) -> int:
             if args.every <= 0:
                 return 0
             time.sleep(args.every)
+
+    if args.command == "intake":
+        import os
+
+        import uvicorn
+
+        from .intake.app import IntakeApp
+
+        port = int(os.environ.get("NOTE_INTAKE_PORT", "12097"))
+        uvicorn.run(IntakeApp(settings).app(), host=settings.host, port=port, proxy_headers=True,
+                    forwarded_allow_ips="*")
+        return 0
 
     from .gateway.mcp_app import build
 

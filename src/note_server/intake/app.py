@@ -1,0 +1,247 @@
+"""수집 페이지. 노트 서버 창구와 따로 도는 컨테이너다(`note-server intake`).
+
+- 원본은 NOTE_RAW_DIR에만 남는다. 볼트에도, AI에게도 가지 않는다.
+- 비밀 노트(NOTE_PRIVATE_DIR = 80-private)를 마스킹 사전으로 쓰고, 새로 본 IP는 '미분류'에,
+  비밀번호는 위치만 '등록 대기'에 남긴다. 창구는 이 폴더를 마운트하지 않는다.
+- 가린 사본을 00-inbox에 쓴다. 에이전트는 이 사본만 읽는다.
+- 로그인은 노트 서버 계정 중 검토자(reviewer) 계정. 계정 파일을 창구와 같이 본다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import html
+import re
+import secrets
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import yaml
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.routing import Route
+
+from ..config import Settings
+from ..core.schema import INBOX
+from ..core.vault import Vault
+from ..gateway.accounts import Accounts
+from ..masking.mask import mask
+from ..masking.private import PrivateStore
+
+COOKIE = "note_collect"
+MAX_FILE = 5 * 1024 * 1024
+MAX_FILES = 10
+TEXT_EXT = {".txt", ".log", ".md", ".conf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".xml", ".properties",
+            ".sql", ".sh", ".csv", ".java", ".js", ".py", ".out", ".err"}
+
+
+def _csrf(sid: str) -> str:
+    return hashlib.sha256(("collect:" + sid).encode()).hexdigest()[:32]
+
+
+def _safe_name(name: str) -> str:
+    name = Path(name or "file").name
+    name = re.sub(r"[^\w.\-가-힣 ]+", "_", name).strip(" .") or "file"
+    return name[:80]
+
+
+def _fence(text: str) -> str:
+    n = max([3] + [len(m) + 1 for m in re.findall(r"~{3,}", text)])
+    return f"{'~' * n}text\n{text.rstrip()}\n{'~' * n}"
+
+
+def _decode(data: bytes) -> str | None:
+    for enc in ("utf-8", "cp949"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+class IntakeApp:
+    def __init__(self, settings: Settings, vault: Vault | None = None, accounts: Accounts | None = None):
+        if not (settings.raw_dir and settings.private_dir):
+            raise ValueError("intake에는 NOTE_RAW_DIR과 NOTE_PRIVATE_DIR이 필요합니다.")
+        self.settings = settings
+        self.tz = ZoneInfo(settings.tz)
+        self.vault = vault or Vault(settings.vault, settings.index_path, git=settings.git, tz=settings.tz,
+                                    mask_allow=settings.mask_allow)
+        self.accounts = accounts or Accounts(settings.auth_db)
+        self.private = PrivateStore(settings.private_dir, settings.secret_hashes)
+        self.raw = settings.raw_dir
+        self.secure = settings.public_url.startswith("https://")
+        self.private.export_hashes()
+
+    # --- 화면 ---
+    def _page(self, body: str, status: int = 200) -> HTMLResponse:
+        return HTMLResponse(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>수집</title>
+<style>
+:root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1d1d1b;--mut:#6b6b66;--line:#d9d9d4;--acc:#2f5d50;--err:#a33}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#161615;--card:#20201e;--fg:#ececea;--mut:#a3a39d;--line:#3a3a37;--acc:#7fb8a6;--err:#e88}}}}
+*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,sans-serif}}
+main{{max-width:640px;margin:0 auto;padding:16px}}.card{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:12px 0}}
+label{{display:block;margin:12px 0 4px;font-size:14px}}input,textarea,select{{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font:inherit}}
+button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color:var(--card);font:inherit;cursor:pointer;margin-top:12px}}
+.meta{{color:var(--mut);font-size:14px}}.err{{color:var(--err)}}a{{color:var(--acc)}}
+</style></head><body><main>{body}</main></body></html>""", status_code=status, headers={
+            "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+        })
+
+    def _login(self, error: str = "", status: int = 200) -> HTMLResponse:
+        err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+        return self._page(f"""<div class="card" style="max-width:360px;margin:15vh auto"><h1 style="font-size:20px;margin-top:0">수집</h1>{err}
+<form method="post" action="/collect/login"><label>아이디<input name="username" autocomplete="username" required autofocus></label>
+<label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+<button>로그인</button></form></div>""", status)
+
+    def _user(self, request: Request):
+        return self.accounts.session_user(request.cookies.get(COOKIE, ""))
+
+    def _form(self, sid: str, notice: str = "") -> HTMLResponse:
+        projects = [p["title"] for p in self.vault.index.list(type="project")]
+        opts = '<option value="">(고르지 않음)</option>' + "".join(
+            f'<option>{html.escape(t)}</option>' for t in projects)
+        return self._page(f"""<h1>수집함에 넣기</h1>{notice}
+<p class="meta">원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봅니다. 무엇을 남길지 한 줄 적어 주면 그대로 처리됩니다.</p>
+<form class="card" method="post" action="/collect" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{_csrf(sid)}">
+<label>메모와 지시 (예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로)</label><textarea name="memo" rows="6"></textarea>
+<label>프로젝트</label><select name="project">{opts}</select>
+<label>파일 (로그·설정·텍스트, 사진. 최대 {MAX_FILES}개, 각 5MB)</label><input type="file" name="files" multiple>
+<button>넣기</button></form>
+<form method="post" action="/collect/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}"><button style="background:none;color:var(--acc);padding:0">로그아웃</button></form>""")
+
+    # --- 라우트 ---
+    async def index(self, request: Request) -> Response:
+        if not self._user(request):
+            return self._login()
+        return self._form(request.cookies.get(COOKIE, ""))
+
+    async def login(self, request: Request) -> Response:
+        form = await request.form()
+        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")))
+        if not user or not user.reviewer:
+            return self._login("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
+                               else "아이디나 비밀번호가 맞지 않거나, 수집 권한이 없는 계정입니다.", 401)
+        sid = self.accounts.new_session(user.username)
+        r = RedirectResponse("/collect", status_code=303)
+        r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/collect", httponly=True, secure=self.secure,
+                     samesite="strict")
+        return r
+
+    async def logout(self, request: Request) -> Response:
+        sid = request.cookies.get(COOKIE, "")
+        form = await request.form()
+        if sid and hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+            self.accounts.drop_token(sid)
+        r = RedirectResponse("/collect", status_code=303)
+        r.delete_cookie(COOKIE, path="/collect")
+        return r
+
+    async def submit(self, request: Request) -> Response:
+        user = self._user(request)
+        if not user:
+            return RedirectResponse("/collect", status_code=303)
+        sid = request.cookies.get(COOKIE, "")
+        form = await request.form(max_files=MAX_FILES, max_part_size=MAX_FILE)
+        if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+            return self._form(sid, '<p class="err">요청이 만료됐습니다. 다시 넣어 주세요.</p>')
+        memo = str(form.get("memo", "")).strip()
+        project = str(form.get("project", "")).strip()
+        uploads = [f for f in form.getlist("files") if getattr(f, "filename", "")]
+        if not memo and not uploads:
+            return self._form(sid, '<p class="err">메모나 파일을 넣어 주세요.</p>')
+        files = []
+        for f in uploads:
+            data = await f.read()
+            if len(data) > MAX_FILE:
+                return self._form(sid, f'<p class="err">{html.escape(f.filename)}: 5MB를 넘습니다.</p>')
+            files.append((_safe_name(f.filename), data))
+        res = self.process(user.username, memo, project if project in {
+            p["title"] for p in self.vault.index.list(type="project")} else "", files)
+        return self._form(sid, f'<div class="card">넣었습니다: <b>{html.escape(res["title"])}</b><br>'
+                               f'<span class="meta">가린 값 {res["masked"]}개'
+                               + (f', 비밀번호 {res["passwords"]}건은 등록 대기에 위치만 남김' if res["passwords"] else "")
+                               + "</span></div>")
+
+    async def health(self, request: Request) -> Response:
+        return PlainTextResponse("ok")
+
+    # --- 처리 ---
+    def process(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]]) -> dict:
+        now = datetime.now(self.tz)
+        rid = now.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+        raw = self.raw / now.strftime("%Y/%m") / rid
+        raw.mkdir(parents=True, exist_ok=True)
+        if memo:
+            (raw / "memo.txt").write_text(memo, encoding="utf-8")
+        used = set()
+        for i, (name, data) in enumerate(files):
+            n = name if name not in used else f"{i}-{name}"
+            used.add(n)
+            (raw / n).write_bytes(data)
+
+        secrets_ = self.private.secrets()
+        allow = self.settings.mask_allow
+        parts, total, linked, new_vals, pw_total = [], 0, set(), [], 0
+        sources = [("memo.txt", memo)] if memo else []
+        attachments = []
+        for name, data in files:
+            ext = Path(name).suffix.lower()
+            text = _decode(data) if (ext in TEXT_EXT or not ext) and b"\x00" not in data[:4096] else None
+            if text is None:
+                attachments.append(name)
+            else:
+                sources.append((name, text))
+        for name, text in sources:
+            m = mask(text, secrets_, allow)
+            total += sum(m.counts.values())
+            linked |= m.linked
+            new_vals += [v for v in m.new_values if v not in new_vals]
+            if m.passwords:
+                pw_total += len(m.passwords)
+                self.private.record([], m.passwords, f"{rid}/{name}", now.strftime("%Y-%m-%d %H:%M"))
+            if name == "memo.txt":
+                parts.append(("지시", m.text.strip()))
+            else:
+                parts.append((f"첨부: {mask(name, secrets_, allow).text}", _fence(m.text)))
+        if new_vals:
+            self.private.record(new_vals, [], rid, now.strftime("%Y-%m-%d %H:%M"))
+        if attachments:
+            parts.append(("본문을 읽지 못한 첨부", "\n".join(
+                f"- {mask(a, secrets_, allow).text} (원본은 서버에만 있음. 사진의 글자 인식은 아직 지원하지 않음)"
+                for a in attachments)))
+
+        first = (memo.splitlines()[0] if memo else (files[0][0] if files else "수집"))
+        short = mask(first, secrets_, allow).text
+        short = re.sub(r"[\[\]|#^\\/:*?\"<>]", " ", short)
+        short = re.sub(r"\s+", " ", short).strip()[:40] or "수집"
+        title = f"{now.strftime('%Y-%m-%d %H%M')} {short}"
+        props = {"type": "inbox", "status": "new", "source": "수집 페이지", "raw": rid, "author": username,
+                 "created": now.isoformat(timespec="seconds")}
+        if project:
+            props["project"] = f"[[{project}]]"
+        if linked:
+            props["secrets"] = [f"[[{t}]]" for t in sorted(linked)]
+        props["masked"] = total
+        fm = yaml.safe_dump(props, allow_unicode=True, sort_keys=False).strip()
+        body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
+        text = f"---\n{fm}\n---\n\n{body}\n"
+        rel = f"{INBOX}/{title}.md"
+        self.vault.system_write(rel, text, username, f"수집: {rel}", expect=None)
+        return {"path": rel, "title": title, "raw": rid, "masked": total, "passwords": pw_total}
+
+    def app(self) -> Starlette:
+        return Starlette(routes=[
+            Route("/collect", self.index, methods=["GET"]),
+            Route("/collect", self.submit, methods=["POST"]),
+            Route("/collect/login", self.login, methods=["POST"]),
+            Route("/collect/logout", self.logout, methods=["POST"]),
+            Route("/collect/health", self.health, methods=["GET"]),
+        ])

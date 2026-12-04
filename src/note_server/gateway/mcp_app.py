@@ -27,6 +27,7 @@ INSTRUCTIONS = """\
 def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
     vault = vault or Vault(
         settings.vault, settings.index_path, git=settings.git, tz=settings.tz, mask_allow=settings.mask_allow,
+        secret_hashes=settings.secret_hashes,
     )
     kwargs: dict[str, Any] = {}
     provider = None

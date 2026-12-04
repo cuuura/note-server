@@ -39,6 +39,10 @@ class Settings:
     tokens: dict[str, tuple[str, str]] = field(default_factory=dict)
     # auth_mode=local 일 때: 계정·토큰 저장 파일
     auth_db: Path = Path("./data/auth.sqlite3")
+    # 입력 처리기(수집)
+    secret_hashes: Path | None = None  # 비밀 값 해시 목록 (입력 처리기가 쓰고 창구가 읽는다)
+    private_dir: Path | None = None  # 80-private. 입력 처리기에만 마운트
+    raw_dir: Path | None = None  # 수집 원본. 입력 처리기에만 마운트
 
     @property
     def resource_url(self) -> str:
@@ -102,6 +106,9 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         local_agent=e.get("NOTE_LOCAL_AGENT", "local"),
         local_grade=e.get("NOTE_LOCAL_GRADE", "read"),
         auth_db=Path(e.get("NOTE_AUTH_DB") or Path(e.get("NOTE_INDEX", "./data/index.sqlite3")).parent / "auth.sqlite3"),
+        secret_hashes=Path(e["NOTE_SECRET_HASHES"]) if e.get("NOTE_SECRET_HASHES") else None,
+        private_dir=Path(e["NOTE_PRIVATE_DIR"]) if e.get("NOTE_PRIVATE_DIR") else None,
+        raw_dir=Path(e["NOTE_RAW_DIR"]) if e.get("NOTE_RAW_DIR") else None,
         tokens=parse_tokens(e.get("NOTE_TOKENS", "")),
         agents=load_agents(Path(agents_file) if agents_file else None, e.get("NOTE_AGENTS")),
     )
