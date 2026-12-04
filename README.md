@@ -77,4 +77,4 @@ note-server user list
 
 쓰기가 꼭 필요하면 `WEBDAV_PERM=rw`, `WEBDAV_ALLOW_WRITE=true`, `WEBDAV_MOUNT=rw`를 함께 바꾼다. 이때 노트 서버의 git 이력과 충돌할 수 있으니 권하지 않는다.
 
-HTTPS는 리버스 프록시에서 처리한다. 프록시에서 업로드 크기 제한을 풀고(`client_max_body_size 0;`), 이 경로에는 authentik 사전 인증을 걸지 않는다(동기화 플러그인은 로그인 화면을 따라가지 못한다).
+WebDAV는 노트 서버와 같은 도메인의 `/dav/` 경로로 연다(`DUFS_PATH_PREFIX=/dav`). 프록시에서 `/dav`를 이 컨테이너로 보내는 위치 규칙을 더한다. HTTPS는 리버스 프록시에서 처리한다. 프록시에서 업로드 크기 제한을 풀고(`client_max_body_size 0;`), 이 경로에는 authentik 사전 인증을 걸지 않는다(동기화 플러그인은 로그인 화면을 따라가지 못한다).
