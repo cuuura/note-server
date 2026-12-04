@@ -47,3 +47,5 @@ main에 머지될 때마다 GitHub Actions가 테스트 후 `ghcr.io/cuuura/note
 ## Portainer로 배포
 
 저장소가 SHA-256 형식이라 Portainer의 Git 스택 연동은 `pkt-line 3: no space after hash` 오류로 실패한다. Web editor에 `deploy/portainer-stack.yaml`을 붙여 넣고, 값은 `deploy/portainer.env.example`을 참고해 스택의 Environment variables에 넣는다. 에이전트 목록은 파일 대신 `NOTE_AGENTS`(한 줄 YAML)로 줄 수 있다.
+
+배포 전에 호스트에서 `sudo sh deploy/init-vault.sh <볼트 경로> <uid> <gid>`로 볼트를 한 번 준비한다. 폴더 생성, `.gitignore`, `git init`, 소유자 변경을 한다. 허브 노트(`30-hubs`)는 사람이 먼저 만든다.
