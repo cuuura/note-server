@@ -48,7 +48,7 @@ services:
     image: sigoden/dufs:v0.47.0
     user: "${NOTE_UID:-568}:${NOTE_GID:-568}"
     environment:
-      DUFS_SERVE_PATH: /vault
+      DUFS_SERVE_PATH: /srv
       DUFS_BIND: 0.0.0.0
       DUFS_PORT: "${WEBDAV_PORT:-12096}"
       DUFS_PATH_PREFIX: /dav
@@ -58,7 +58,7 @@ services:
       DUFS_HIDDEN: ".git,.gitignore,.note-server.lock,.tmp-*"
       DUFS_ENABLE_CORS: "true"
     volumes:
-      - ${WORK_VAULT_PATH}:/vault:${WEBDAV_MOUNT:-ro}
+      - ${WORK_VAULT_PATH}:/srv/${WEBDAV_FOLDER:-work}:${WEBDAV_MOUNT:-ro}
     ports:
       - "${WEBDAV_PORT:-12096}:${WEBDAV_PORT:-12096}"
     restart: unless-stopped
