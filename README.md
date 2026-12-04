@@ -77,7 +77,7 @@ note-server user list
 
 쓰기가 꼭 필요하면 `WEBDAV_PERM=rw`, `WEBDAV_ALLOW_WRITE=true`, `WEBDAV_MOUNT=rw`를 함께 바꾼다. 이때 노트 서버의 git 이력과 충돌할 수 있으니 권하지 않는다.
 
-WebDAV는 노트 서버와 같은 도메인의 `/dav/` 경로로 연다(`DUFS_PATH_PREFIX=/dav`). 볼트는 그 아래 `/dav/work/`에 있다. Remotely Save는 주소 아래 '원격 기본 폴더'(기본값: 볼트 이름)에 동기화하고, 그 폴더가 없으면 만들려다 읽기 전용 서버에서 403을 받는다. 그래서 주소는 `/dav/`, 원격 기본 폴더는 `work`로 둔다. Remotely Save의 연결 확인 버튼은 시험 파일을 쓰므로 읽기 전용에서는 항상 실패한다. 동기화 자체는 된다. 프록시에서 `/dav`를 이 컨테이너로 보내는 위치 규칙을 더한다. HTTPS는 리버스 프록시에서 처리한다. 프록시에서 업로드 크기 제한을 풀고(`client_max_body_size 0;`), 이 경로에는 authentik 사전 인증을 걸지 않는다(동기화 플러그인은 로그인 화면을 따라가지 못한다).
+WebDAV는 노트 서버와 같은 도메인의 `/dav/` 경로로 연다(`DUFS_PATH_PREFIX=/dav`). 볼트는 그 아래 `/dav/work/`에 있다. Remotely Save는 주소 아래 '원격 기본 폴더'(기본값: 볼트 이름)에 동기화하고, 그 폴더가 없으면 만들려다 읽기 전용 서버에서 403을 받는다. 그래서 주소는 `/dav/`, 원격 기본 폴더는 `work`로 둔다. Remotely Save의 연결 확인 버튼은 시험 파일을 쓰므로 읽기 전용에서는 항상 실패한다. 동기화 자체는 된다. 프록시에서 `/dav`를 이 컨테이너로 보내는 위치 규칙(경로 메뉴가 없으면 고급 설정의 `location /dav { ... }` 블록)을 더한다. HTTPS는 리버스 프록시에서 처리한다. 프록시에서 업로드 크기 제한을 풀고(`client_max_body_size 0;`), 이 경로에는 authentik 사전 인증을 걸지 않는다(동기화 플러그인은 로그인 화면을 따라가지 못한다).
 
 ## 승인 화면과 수집 페이지 (2단계)
 
@@ -89,5 +89,15 @@ WebDAV는 노트 서버와 같은 도메인의 `/dav/` 경로로 연다(`DUFS_PA
   - 가린 사본이 `00-inbox`에 생긴다. 에이전트가 노트를 만들며 source에 수집함 노트를 링크하면 처리됨(done)이 된다.
   - 비밀 값의 해시가 공유 볼륨(`secret-hashes.txt`)으로 나가고, 창구는 저장 때 이 값이 섞였는지 다시 검사한다.
 - 비밀 노트 형식: 프론트매터에 `ip`, `host`, `account`, `path` 목록.
-- 프록시에서 `/collect`를 `note-intake`(기본 12097)로 보낸다. 창구 컨테이너는 비밀 노트 폴더와 원본 폴더를 마운트하지 않는다.
+- 프록시에서 `/collect`를 `note-intake`(기본 12097)로 보낸다. 창구 컨테이너는 비밀 노트 폴더와 원본 폴더를 마운트하지 않는다. 경로별 위치 규칙 메뉴가 없는 프록시는 호스트의 고급 nginx 설정에 location 블록을 넣는다(`<NAS_IP>`는 실제 값으로 바꾼다):
+
+```nginx
+location /collect {
+    proxy_pass http://<NAS_IP>:12097;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    client_max_body_size 60m;
+}
+```
 - Bases 뷰(`90-meta/대시보드.base`, `허브 노트.base`, `관련 노트.base`)는 린터가 없을 때만 만든다. 허브·고객사·프로젝트·개념·서버 노트에는 서버가 뷰 임베드를 넣는다.
