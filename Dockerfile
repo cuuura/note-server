@@ -11,5 +11,5 @@ RUN useradd -u ${UID} -m app && mkdir -p /data && chmod 0777 /data
 USER app
 ENV PATH="/app/.venv/bin:$PATH" HOME=/tmp
 EXPOSE 8080
-HEALTHCHECK CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:8080/.well-known/oauth-protected-resource/mcp')" || exit 1
+HEALTHCHECK CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/.well-known/oauth-protected-resource/mcp' % os.environ.get('NOTE_PORT','8080'))" || exit 1
 CMD ["note-server", "serve"]

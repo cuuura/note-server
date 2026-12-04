@@ -5,6 +5,7 @@ services:
     command: ["note-server", "serve"]
     environment:
       NOTE_VAULT: /vault
+      NOTE_PORT: "${NOTE_PORT:-12095}"
       NOTE_INDEX: /data/index.sqlite3
       NOTE_AUTH_DB: /data/auth.sqlite3
       NOTE_AUTH: ${NOTE_AUTH:-local}
@@ -21,7 +22,7 @@ services:
       - ${WORK_VAULT_PATH}:/vault
       - note-data:/data
     ports:
-      - "${NOTE_HTTP_BIND:-0.0.0.0:12095}:8080"
+      - "${NOTE_PORT:-12095}:${NOTE_PORT:-12095}"
     restart: unless-stopped
 
   note-linter:
@@ -49,7 +50,7 @@ services:
     environment:
       DUFS_SERVE_PATH: /vault
       DUFS_BIND: 0.0.0.0
-      DUFS_PORT: "5000"
+      DUFS_PORT: "${WEBDAV_PORT:-12096}"
       DUFS_PATH_PREFIX: /dav
       DUFS_AUTH: "${WEBDAV_USER}:${WEBDAV_PASSWORD_HASH}@/:${WEBDAV_PERM:-ro}"
       DUFS_ALLOW_UPLOAD: ${WEBDAV_ALLOW_WRITE:-false}
@@ -59,7 +60,7 @@ services:
     volumes:
       - ${WORK_VAULT_PATH}:/vault:${WEBDAV_MOUNT:-ro}
     ports:
-      - "${WEBDAV_HTTP_BIND:-0.0.0.0:12096}:5000"
+      - "${WEBDAV_PORT:-12096}:${WEBDAV_PORT:-12096}"
     restart: unless-stopped
 
 volumes:
