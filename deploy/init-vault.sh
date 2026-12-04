@@ -1,5 +1,5 @@
 #!/bin/sh
-# 업무 볼트를 처음 한 번 준비한다. 사용법: sudo sh init-vault.sh /mnt/pool/vault-work 1000 1000
+# 업무 볼트를 처음 한 번 준비한다. 사용법: sudo sh init-vault.sh <볼트 경로> <uid> <gid>
 set -eu
 VAULT=${1:?볼트 경로}
 UID_=${2:-1000}
