@@ -7,9 +7,9 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 RUN uv sync --frozen --no-dev
 ARG UID=1000
-RUN useradd -u ${UID} -m app && mkdir -p /data && chown app /data
+RUN useradd -u ${UID} -m app && mkdir -p /data && chmod 0777 /data
 USER app
-ENV PATH="/app/.venv/bin:$PATH"
+ENV PATH="/app/.venv/bin:$PATH" HOME=/tmp
 EXPOSE 8080
 HEALTHCHECK CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:8080/.well-known/oauth-protected-resource/mcp')" || exit 1
 CMD ["note-server", "serve"]

@@ -1,33 +1,32 @@
-# Portainer 스택 (Web editor에 그대로 붙여 넣기). 값은 스택의 Environment variables에 넣는다.
-# 저장소는 SHA-256 형식이라 Portainer의 Git 연동(go-git)으로는 받지 못한다.
 services:
   note-gateway:
     image: ghcr.io/cuuura/note-server:latest
-    user: "${NOTE_UID:-1000}:${NOTE_GID:-1000}"   # 볼트 폴더 소유자와 맞춘다
+    user: "${NOTE_UID:-568}:${NOTE_GID:-568}"
     command: ["note-server", "serve"]
     environment:
       NOTE_VAULT: /vault
       NOTE_INDEX: /data/index.sqlite3
+      NOTE_AUTH_DB: /data/auth.sqlite3
       NOTE_AUTH: ${NOTE_AUTH:-local}
       NOTE_PUBLIC_URL: ${NOTE_PUBLIC_URL}
-      NOTE_OAUTH_ISSUER: ${NOTE_OAUTH_ISSUER}
-      NOTE_OAUTH_JWKS_URL: ${NOTE_OAUTH_JWKS_URL}
-      NOTE_OAUTH_AUDIENCE: ${NOTE_OAUTH_AUDIENCE}
+      NOTE_OAUTH_ISSUER: ${NOTE_OAUTH_ISSUER:-}
+      NOTE_OAUTH_JWKS_URL: ${NOTE_OAUTH_JWKS_URL:-}
+      NOTE_OAUTH_AUDIENCE: ${NOTE_OAUTH_AUDIENCE:-}
       NOTE_AGENTS: ${NOTE_AGENTS:-}
       NOTE_TOKENS: ${NOTE_TOKENS:-}
       NOTE_TZ: ${NOTE_TZ:-Asia/Seoul}
       NOTE_MASK_ALLOW: ${NOTE_MASK_ALLOW:-}
       NOTE_GIT: ${NOTE_GIT:-true}
     volumes:
-      - ${WORK_VAULT_PATH}:/vault            # 80-private는 이 볼트 밖에 둔다
-      - note-index:/data
+      - ${WORK_VAULT_PATH}:/vault
+      - note-data:/data
     ports:
-      - "${NOTE_HTTP_BIND:-127.0.0.1:8080}:8080"   # 리버스 프록시만 접근하게
+      - "${NOTE_HTTP_BIND:-0.0.0.0:12095}:8080"
     restart: unless-stopped
 
   note-linter:
     image: ghcr.io/cuuura/note-server:latest
-    user: "${NOTE_UID:-1000}:${NOTE_GID:-1000}"
+    user: "${NOTE_UID:-568}:${NOTE_GID:-568}"
     command: ["note-server", "lint", "--every", "600"]
     environment:
       NOTE_VAULT: /vault
@@ -39,11 +38,11 @@ services:
       NOTE_LINT_QUIET_MINUTES: ${NOTE_LINT_QUIET_MINUTES:-10}
     volumes:
       - ${WORK_VAULT_PATH}:/vault
-      - note-linter-index:/data
+      - note-linter-data:/data
     healthcheck:
-      disable: true                          # 린터는 HTTP를 띄우지 않는다
+      disable: true
     restart: unless-stopped
 
 volumes:
-  note-index:
-  note-linter-index:
+  note-data:
+  note-linter-data:
