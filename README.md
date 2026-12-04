@@ -70,3 +70,11 @@ note-server user list
 - 5번 연속 틀리면 그 아이디는 10분 잠긴다. access 토큰 1시간, refresh 토큰 30일(쓸 때마다 교체).
 - 리버스 프록시에서 `/authorize`, `/token`, `/register`, `/revoke`, `/login`, `/.well-known/`, `/mcp`는 authentik 사전 인증을 거치지 않게 둔다.
 - 나중에 authentik을 붙일 자리: 계정 저장소의 `identities` 표가 외부 계정(공급자, subject)을 내 계정에 연결한다. 로그인 화면에 외부 로그인 버튼을 더하고, 돌아온 계정을 이 표로 찾아 같은 계정으로 로그인시킨다.
+
+## WebDAV (옵시디언 동기화)
+
+스택의 `note-webdav`(dufs)가 업무 볼트를 WebDAV로 연다. 기본은 읽기 전용이다: 볼트를 `:ro`로 마운트하고 업로드·삭제를 끈다. 설계상 기기는 서버에서 받아 가기만 하고 쓰기는 노트 서버 창구로만 한다. `.git`과 잠금 파일은 목록에서 숨긴다(숨김일 뿐 읽기는 막지 않는다).
+
+쓰기가 꼭 필요하면 `WEBDAV_PERM=rw`, `WEBDAV_ALLOW_WRITE=true`, `WEBDAV_MOUNT=rw`를 함께 바꾼다. 이때 노트 서버의 git 이력과 충돌할 수 있으니 권하지 않는다.
+
+HTTPS는 리버스 프록시에서 처리한다. 프록시에서 업로드 크기 제한을 풀고(`client_max_body_size 0;`), 이 경로에는 authentik 사전 인증을 걸지 않는다(동기화 플러그인은 로그인 화면을 따라가지 못한다).

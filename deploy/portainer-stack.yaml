@@ -43,6 +43,24 @@ services:
       disable: true
     restart: unless-stopped
 
+  note-webdav:
+    image: sigoden/dufs:v0.47.0
+    user: "${NOTE_UID:-568}:${NOTE_GID:-568}"
+    environment:
+      DUFS_SERVE_PATH: /vault
+      DUFS_BIND: 0.0.0.0
+      DUFS_PORT: "5000"
+      DUFS_AUTH: "${WEBDAV_USER}:${WEBDAV_PASSWORD_HASH}@/:${WEBDAV_PERM:-ro}"
+      DUFS_ALLOW_UPLOAD: ${WEBDAV_ALLOW_WRITE:-false}
+      DUFS_ALLOW_DELETE: ${WEBDAV_ALLOW_WRITE:-false}
+      DUFS_HIDDEN: ".git,.gitignore,.note-server.lock,.tmp-*"
+      DUFS_ENABLE_CORS: "true"
+    volumes:
+      - ${WORK_VAULT_PATH}:/vault:${WEBDAV_MOUNT:-ro}
+    ports:
+      - "${WEBDAV_HTTP_BIND:-0.0.0.0:12096}:5000"
+    restart: unless-stopped
+
 volumes:
   note-data:
   note-linter-data:
