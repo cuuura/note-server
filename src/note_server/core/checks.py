@@ -7,7 +7,7 @@ from typing import Callable
 
 from ..masking import detect
 from .errors import NoteError
-from .note import WIKILINK_RE, Note, link_targets
+from .note import Note, body_links, link_targets
 from .schema import (
     ALL_PROPS, NO_LINK_PROPS, PROJECT_STATES, STATUS_VALUES, TYPES,
 )
@@ -123,14 +123,14 @@ def check_note(
         if k in ("related",):
             continue
         prop_links.update(t.lower() for t in link_targets(v))
-    body_links = {m.group(1).strip().lower() for m in WIKILINK_RE.finditer(note.body)}
-    repeated = sorted(prop_links & body_links)
+    linked = {t.lower() for t in body_links(note.body)}
+    repeated = sorted(prop_links & linked)
     if repeated:
         errs.append(NoteError(
             "repeated_link", "속성에 넣은 링크를 본문에 다시 썼습니다.",
             fix="본문에서는 링크 없이 이름만 쓰세요.", details={"links": repeated},
         ))
-    date_links = sorted(t for t in body_links if _DATE_LIKE.match(t))
+    date_links = sorted(t for t in linked if _DATE_LIKE.match(t))
     if date_links:
         errs.append(NoteError("link_not_allowed", "날짜는 링크로 만들지 않습니다.", details={"links": date_links}))
 

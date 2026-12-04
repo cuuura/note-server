@@ -38,6 +38,13 @@ class Agent:
             )
 
 
+def _parse(data: bytes, rel: str) -> Note:
+    try:
+        return Note.parse(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        raise NoteError("broken_note", f"노트 형식이 깨져 읽을 수 없습니다: {rel}", details={"reason": str(e)[:200]}) from e
+
+
 class Vault:
     def __init__(
         self,
@@ -141,6 +148,19 @@ class Vault:
             check=True, env=env, capture_output=True,
         )
 
+    def system_write(self, rel: str, text: str, author: str, message: str, *, expect: str | None) -> bool:
+        """린터 같은 서버 내부 작업용 쓰기. expect(쓰기 전 버전)가 다르면 건너뛴다.
+        잠금 안에서 처리하므로 창구의 쓰기와 겹치지 않는다. 썼으면 True."""
+        rel, full = self._resolve(rel)
+        with self._write_lock():
+            if expect is not None:
+                if not full.exists() or version_hash(full.read_bytes()) != expect:
+                    return False
+            if full.exists() and full.read_text(encoding="utf-8") == text:
+                return False
+            self._write(rel, full, text, Agent(author, "full"), message)
+            return True
+
     # --- 읽기 ---
     def read(self, ref: str) -> dict[str, Any]:
         rel = self.locate(ref)
@@ -151,7 +171,7 @@ class Vault:
             }
         _, full = self._resolve(rel)
         data = full.read_bytes()
-        note = Note.parse(data.decode("utf-8"))
+        note = _parse(data, rel)
         backlinks = self._backlinks(PurePosixPath(rel).stem)
         return {
             "ok": True, "path": rel, "title": full.stem, "version": version_hash(data),
@@ -292,7 +312,7 @@ class Vault:
                 "conflict", "읽은 뒤에 노트가 바뀌었습니다.",
                 fix="read_note로 다시 읽고 새 version으로 시도하세요.", details={"current_version": current},
             )
-        note = Note.parse(data.decode("utf-8"))
+        note = _parse(data, rel)
         self._check_editable(note, agent)
         return rel, full, note
 

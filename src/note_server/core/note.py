@@ -40,12 +40,15 @@ class Note:
         body = text
         m = _FM_RE.match(text)
         if m:
-            loaded = yaml.safe_load(m.group(1)) or {}
+            try:
+                loaded = yaml.safe_load(m.group(1)) or {}
+            except yaml.YAMLError as e:
+                raise ValueError(f"프론트매터를 읽을 수 없습니다: {str(e).splitlines()[0]}") from e
             if not isinstance(loaded, dict):
                 raise ValueError("프론트매터가 키-값 형식이 아닙니다.")
             props = loaded
             body = text[m.end():]
-        matches = list(_SECTION_RE.finditer(body))
+        matches = _section_headings(body)
         if not matches:
             return cls(props, body.strip("\n"), [])
         lead = body[: matches[0].start()].strip("\n")
@@ -79,6 +82,40 @@ class Note:
             self.properties, allow_unicode=True, sort_keys=False, default_flow_style=False
         ).strip()
         return f"---\n{fm}\n---\n\n{self.body}\n"
+
+
+_FENCE_RE = re.compile(r"^(```|~~~)")
+
+
+def code_spans(text: str) -> list[tuple[int, int]]:
+    """펜스 코드 블록의 (시작, 끝) 위치들. 그 안의 ## 와 [[ ]] 는 노트 구조가 아니다."""
+    spans, start, fence, pos = [], None, None, 0
+    for line in text.splitlines(keepends=True):
+        m = _FENCE_RE.match(line.lstrip())
+        if m:
+            if start is None:
+                start, fence = pos, m.group(1)
+            elif m.group(1) == fence:
+                spans.append((start, pos + len(line)))
+                start = None
+        pos += len(line)
+    if start is not None:
+        spans.append((start, len(text)))
+    return spans
+
+
+def _section_headings(body: str) -> list[re.Match]:
+    spans = code_spans(body)
+    return [m for m in _SECTION_RE.finditer(body) if not any(a <= m.start() < b for a, b in spans)]
+
+
+def body_links(text: str) -> list[str]:
+    """본문의 위키링크 대상. 코드 블록 안은 뺀다."""
+    spans = code_spans(text)
+    return [
+        m.group(1).strip() for m in WIKILINK_RE.finditer(text)
+        if not any(a <= m.start() < b for a, b in spans)
+    ]
 
 
 def link_targets(value: Any) -> list[str]:
