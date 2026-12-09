@@ -145,4 +145,72 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         replaced_by에 대체 노트 링크를 넣는다. verified 확정은 할 수 없다."""
         return vault.set_properties(agent("draft"), path=note, base_hash=base_hash, properties=properties)
 
+    @tool
+    def create_task(
+        title: str,
+        date: str | None = None,
+        end: str | None = None,
+        due: str | None = None,
+        state: str = "todo",
+        owner: str | None = None,
+        project: str | None = None,
+        customer: str | None = None,
+        details: str = "",
+        source: str | None = None,
+    ) -> dict:
+        """일정·할 일을 만든다(50-schedule). 약속·작업일은 date(시작, 여러 날이면 end까지), 기한이 있는 할 일은 due.
+        둘 중 하나는 꼭 준다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM.
+        state는 todo·doing·done·hold. project·customer는 노트 이름(링크 괄호 없이 써도 된다).
+        만들기 전에 list_schedule(query=...)로 같은 일정이 있는지 본다."""
+        props: dict[str, Any] = {"state": state}
+        for k, v in (("date", date), ("end", end), ("due", due), ("owner", owner)):
+            if v:
+                props[k] = v
+        for k, v in (("project", project), ("customer", customer), ("source", source)):
+            if v:
+                props[k] = v if v.startswith("[[") else f"[[{v}]]"
+        return vault.create(
+            agent("draft"), type="task", title=title, properties=props,
+            sections={"내용": details.strip() or title},
+        )
+
+    @tool
+    def update_task(
+        task: str,
+        state: str | None = None,
+        date: str | None = None,
+        end: str | None = None,
+        due: str | None = None,
+        owner: str | None = None,
+        memo: str = "",
+    ) -> dict:
+        """일정의 상태·날짜·담당을 바꾼다. "A사 점검 끝났어"면 list_schedule이나 search(type="task")로 찾아
+        state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
+        바뀐 내용은 일정 노트의 '진행 기록'에 남는다. 후보가 여럿이면 사용자에게 묻는다."""
+        return vault.update_task(
+            agent("draft"), task=task, state=state, date=date, end=end, due=due, owner=owner, memo=memo,
+        )
+
+    @tool
+    def list_schedule(
+        range: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        state: str | None = None,
+        customer: str | None = None,
+        project: str | None = None,
+        owner: str | None = None,
+        query: str | None = None,
+        include_done: bool = False,
+    ) -> dict:
+        """기간으로 일정을 찾는다. range는 today·tomorrow·this_week·next_week·this_month·next_month·overdue
+        (주는 월요일 시작), 아니면 start·end(YYYY-MM-DD)를 준다. 둘 다 없으면 이번 주.
+        끝난(done) 일정은 include_done이나 state="done"일 때만 나온다. 결과의 today로 오늘 날짜를 안다.
+        기간 안에 기한이 지난 일이 있으면 overdue로 따로 준다."""
+        agent("read")
+        return vault.schedule(
+            range=range, start=start, end=end, state=state, customer=customer, project=project,
+            owner=owner, query=query, include_done=include_done,
+        )
+
     return server

@@ -15,6 +15,7 @@ PROJECTS = "20-projects"
 CUSTOMERS = "25-customers"
 HUBS = "30-hubs"
 LOGS = "40-logs"
+SCHEDULE = "50-schedule"
 PRIVATE = "80-private"
 META = "90-meta"
 
@@ -69,8 +70,22 @@ TYPES: dict[str, TypeSpec] = {
     ),
     "meeting": TypeSpec(
         LOGS, ("date", "source"), ("참석자", "논의 요약", "결정 사항", "할 일"), dated_name=True,
-        description="회의록. 이름은 서버가 '날짜 + 제목'으로 만든다. 할 일에는 담당과 기한을 붙인다.",
+        description=(
+            "회의록. 이름은 서버가 '날짜 + 제목'으로 만든다. 할 일은 한 줄에 하나씩 "
+            "'- [ ] 내용 (담당: 이름, 기한: YYYY-MM-DD)'로 쓴다. 담당과 기한이 다 있는 줄은 서버가 "
+            "일정 노트(50-schedule)로 만들고 줄 끝에 링크를 단다."
+        ),
         link_props={"project": PROJECTS},
+    ),
+    "task": TypeSpec(
+        SCHEDULE, ("state",), (),
+        description=(
+            "일정·할 일. 약속처럼 때가 정해진 일정은 date(시작)와 end(끝), 기한이 있는 할 일은 due. "
+            "둘 중 하나는 꼭 있어야 한다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM. "
+            "state는 todo·doing·done·hold. 담당은 owner. 이름: 할 일 내용 (예: A사 정기 점검). "
+            "만들기·상태 변경·기간 조회는 create_task·update_task·list_schedule 도구를 쓴다."
+        ),
+        link_props={"project": PROJECTS, "customer": CUSTOMERS},
     ),
     "entity": TypeSpec(
         CONCEPTS, ("customer", "credentials"), ("역할", "OS·버전", "주요 서비스", "접속 정보 출처"),
@@ -98,17 +113,20 @@ TYPES: dict[str, TypeSpec] = {
 
 STATUS_VALUES = ("draft", "verified", "outdated")
 PROJECT_STATES = ("active", "done", "hold")
+TASK_STATES = ("todo", "doing", "done", "hold")
+# 날짜 값을 담는 속성 (task)
+DATE_PROPS = ("date", "end", "due")
 
 # 서버만 쓰는 속성
 SERVER_PROPS = {"type", "status", "created", "updated", "author"}
 # 에이전트가 쓸 수 있는 속성 (종류와 무관)
 AGENT_PROPS = {
     "aliases", "tags", "hubs", "applies_to", "related", "source",
-    "project", "customer", "state", "period", "date", "credentials", "replaced_by",
+    "project", "customer", "state", "period", "date", "end", "due", "owner", "credentials", "replaced_by",
 }
 ALL_PROPS = SERVER_PROPS | AGENT_PROPS
 # 날짜·작성자·상태는 링크로 만들지 않는다
-NO_LINK_PROPS = {"date", "period", "state", "credentials", "tags", "aliases"}
+NO_LINK_PROPS = {"date", "end", "due", "period", "state", "credentials", "tags", "aliases"}
 
 
 # 서버가 노트 맨 앞에 넣는 Bases 뷰 (90-meta/*.base). 목록은 손으로 쓰지 않는다.

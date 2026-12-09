@@ -31,7 +31,8 @@ def test_tools_end_to_end(vault_dir, tmp_path):
     async def run():
         async with Client(server) as c:
             names = {t.name for t in (await c.list_tools()).tools}
-            assert names == {"get_guidelines", "search", "read_note", "create_note", "append_section", "set_properties"}
+            assert names == {"get_guidelines", "search", "read_note", "create_note", "append_section", "set_properties",
+                             "create_task", "update_task", "list_schedule"}
             g = _payload(await c.call_tool("get_guidelines", {"type": "howto"}))
             assert g["types"]["howto"]["required_sections"][0] == "사전 조건"
             r = _payload(await c.call_tool("create_note", {
@@ -44,6 +45,17 @@ def test_tools_end_to_end(vault_dir, tmp_path):
             assert bad["ok"] is False and bad["problems"][0]["error"] == "duplicate"
             s = _payload(await c.call_tool("search", {"query": "이관"}))
             assert s["results"][0]["title"] == "DB 이관 절차"
+            t = _payload(await c.call_tool("create_task", {
+                "title": "A사 정기 점검", "date": "2026-12-10", "customer": "A사",
+            }))
+            assert t["ok"] and t["path"] == "50-schedule/A사 정기 점검.md"
+            n = _payload(await c.call_tool("read_note", {"note": "A사 정기 점검"}))
+            assert str(n["properties"]["date"]).startswith("2026-12-10")
+            u = _payload(await c.call_tool("update_task", {"task": "A사 정기 점검", "state": "done"}))
+            assert u["properties"]["state"] == "done"
+            ls = _payload(await c.call_tool("list_schedule", {"start": "2026-12-01", "end": "2026-12-31",
+                                                              "include_done": True}))
+            assert [i["title"] for i in ls["items"]] == ["A사 정기 점검"]
 
     asyncio.run(run())
 

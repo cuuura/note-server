@@ -13,6 +13,21 @@
 | `append_section` | draft | 섹션 끝에 덧붙이기 |
 | `set_properties` | draft | 속성 변경, outdated 표시 |
 
+### 일정
+
+| 도구 | 등급 | 하는 일 |
+| --- | --- | --- |
+| `create_task` | draft | 일정·할 일을 `50-schedule`에 만든다 |
+| `update_task` | draft | 상태(todo·doing·done·hold)·날짜·담당 변경, '진행 기록'에 남김 |
+| `list_schedule` | read | 기간(오늘·이번 주·다음 주·이번 달·기한 지남, 또는 시작~끝)으로 조회 |
+
+- 일정 노트(`type: task`) 속성: `date`(시작), `end`(끝), `due`(기한), `state`, `owner`(담당), `project`, `customer`, `source`. `date`와 `due` 중 하나는 꼭 있다. 날짜는 `YYYY-MM-DD`, 시각이 있으면 `YYYY-MM-DDTHH:MM`.
+- 같은 이름의 일정이 또 생기면(정기 점검 등) 서버가 이름 뒤에 ` (날짜)`를 붙인다.
+- 일정은 진행 상황이라 `update_task`는 작성자·verified 여부와 상관없이 draft 등급이면 바꿀 수 있다.
+- 회의록 `## 할 일`의 `- [ ] 내용 (담당: 이름, 기한: YYYY-MM-DD)` 줄은 회의록을 만들거나 그 섹션에 덧붙일 때 서버가 일정 노트로 만들고, 줄 끝에 `→ [[일정 이름]]`을 단다. 기한은 `12/15`, `12월 15일`, `12/15까지`, 담당은 `@이름`도 알아본다. 일정을 done으로 바꾸면 회의록의 체크박스도 맞춘다.
+- 린터가 `90-meta/일정.base`를 만든다: 오늘, 이번 주, 기한 지남, 칸반(state별), 달력, 전체. 달력 보기는 [Calendar Bases](https://github.com/edrickleong/obsidian-calendar-bases) 플러그인이 있는 기기에서만 보인다.
+- 기기는 받아 오기만 하므로(읽기 전용 WebDAV) 기기에서 체크하거나 달력에서 끌어 옮긴 것은 서버에 반영되지 않는다. 변경은 에이전트에게 말해서 한다.
+
 쓰기는 모두 같은 잠금 안에서 검사 → 원자적 저장 → git 커밋(작성자 = 에이전트) → 색인 갱신 순으로 처리합니다. `80-private`는 이름만 알고 본문은 돌려주지 않으며, 컨테이너에 마운트하지 않는 것이 전제입니다.
 
 ## 린터

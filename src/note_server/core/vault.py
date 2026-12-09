@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import subprocess
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date as date_type
+from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -19,8 +21,26 @@ from .checks import check_note, check_title
 from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
+from .schedule import (
+    DONE_MARK,
+    RANGES,
+    day_of,
+    parse_action_items,
+    parse_when,
+    resolve_range,
+    task_span,
+    task_title,
+)
 from .schema import (
-    AGENT_PROPS, EMBEDS, INBOX, READ_ONLY_FOLDERS, SEALED_FOLDERS, SERVER_PROPS, TYPES,
+    AGENT_PROPS,
+    DATE_PROPS,
+    EMBEDS,
+    INBOX,
+    READ_ONLY_FOLDERS,
+    SEALED_FOLDERS,
+    SERVER_PROPS,
+    TASK_STATES,
+    TYPES,
 )
 
 GRADES = ("read", "draft", "full")
@@ -38,11 +58,28 @@ class Agent:
             )
 
 
+def _fmt(v: Any) -> Any:
+    return v.isoformat() if hasattr(v, "isoformat") else v
+
+
 def _parse(data: bytes, rel: str) -> Note:
     try:
         return Note.parse(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as e:
         raise NoteError("broken_note", f"노트 형식이 깨져 읽을 수 없습니다: {rel}", details={"reason": str(e)[:200]}) from e
+
+
+def _normalize_dates(props: dict[str, Any]) -> None:
+    """일정 날짜 속성을 저장 형식으로 바꾼다. 못 읽는 값은 그대로 두어 검사에서 걸리게 한다."""
+    for k in DATE_PROPS:
+        v = props.get(k)
+        if v in (None, ""):
+            props.pop(k, None)
+            continue
+        try:
+            props[k] = parse_when(v)
+        except ValueError:
+            pass
 
 
 class Vault:
@@ -246,6 +283,30 @@ class Vault:
         lead: str = "",
     ) -> dict[str, Any]:
         agent.require("draft")
+        with self._write_lock():
+            self.index.sync()
+            out = self._create_locked(agent, type, title, properties, sections, lead)
+            if type == "meeting":
+                rel = out["path"]
+                _, full = self._resolve(rel)
+                tasks = self._extract_tasks(rel, full, agent)
+                if tasks:
+                    out["tasks"] = tasks
+                    out["version"] = version_hash(full.read_bytes())
+        return out
+
+    def _create_locked(
+        self,
+        agent: Agent,
+        type: str,
+        title: str,
+        properties: dict[str, Any] | None,
+        sections: dict[str, str] | None,
+        lead: str,
+        *,
+        message: str = "create_note",
+    ) -> dict[str, Any]:
+        """잠금 안에서 부른다."""
         spec = TYPES.get(type)
         if spec is None:
             raise NoteError("unknown_type", f"알 수 없는 종류입니다: {type}", details={"types": sorted(TYPES)})
@@ -269,67 +330,77 @@ class Vault:
             if not title.startswith(day):
                 title = f"{day} {base}".strip()
             filled["title"] = title
+        if type == "task":
+            _normalize_dates(props)
+            if not props.get("state"):
+                props["state"] = "todo"
+                filled["state"] = "todo"
 
-        with self._write_lock():
-            self.index.sync()
-            errs = check_title(title, dated=spec.dated_name)
-            existing = self.index.titles()
-            clash = existing.get(title.lower())
-            if clash:
+        errs = check_title(title, dated=spec.dated_name)
+        existing = self.index.titles()
+        clash = existing.get(title.lower())
+        if clash and type == "task":
+            # 같은 이름의 일정이 또 있을 수 있다 (정기 점검 등): 날짜를 붙여 구분한다
+            day = day_of(props.get("date")) or day_of(props.get("due"))
+            if day:
+                title = f"{title} ({day.isoformat()})"
+                filled["title"] = title
+                clash = existing.get(title.lower())
+        if clash:
+            errs.append(NoteError(
+                "duplicate", f"같은 이름의 노트가 있습니다: {clash}",
+                fix="새로 만들지 말고 기존 노트를 갱신하세요 (append_section, set_properties, update_task).",
+                details={"path": clash},
+            ))
+        for a in props.get("aliases") or []:
+            if str(a).lower() in existing:
                 errs.append(NoteError(
-                    "duplicate", f"같은 이름의 노트가 있습니다: {clash}",
-                    fix="새로 만들지 말고 기존 노트를 갱신하세요 (append_section, set_properties).",
-                    details={"path": clash},
+                    "duplicate_alias", f"별칭 '{a}'이 다른 노트에 이미 있습니다.",
+                    details={"path": existing[str(a).lower()]},
                 ))
-            for a in props.get("aliases") or []:
-                if str(a).lower() in existing:
-                    errs.append(NoteError(
-                        "duplicate_alias", f"별칭 '{a}'이 다른 노트에 이미 있습니다.",
-                        details={"path": existing[str(a).lower()]},
-                    ))
-            # 프로젝트에 딸린 기록은 고객사를 프로젝트에서 복사한다
-            proj = link_targets(props.get("project"))
-            if proj and "customer" not in props and type in ("log", "meeting", "decision", "troubleshooting"):
-                ppath = self.index.path_of(proj[0])
-                if ppath:
-                    pnote = Note.parse((self.root / ppath).read_text(encoding="utf-8"))
-                    cust = pnote.properties.get("customer")
-                    if cust:
-                        props["customer"] = cust
-                        filled["customer"] = cust
+        # 프로젝트에 딸린 기록은 고객사를 프로젝트에서 복사한다
+        proj = link_targets(props.get("project"))
+        if proj and "customer" not in props and type in ("log", "meeting", "decision", "troubleshooting", "task"):
+            ppath = self.index.path_of(proj[0])
+            if ppath:
+                pnote = Note.parse((self.root / ppath).read_text(encoding="utf-8"))
+                cust = pnote.properties.get("customer")
+                if cust:
+                    props["customer"] = cust
+                    filled["customer"] = cust
 
-            ordered: dict[str, Any] = {"type": type}
-            ordered.update(props)
-            ordered.update({
-                "status": "draft", "author": agent.name,
-                "created": now.date().isoformat(), "updated": now.isoformat(timespec="seconds"),
-            })
-            secs = dict(sections or {})
-            sec_list = [Section(n, secs.pop(n)) for n in spec.required_sections if n in secs]
-            sec_list += [Section(n, c) for n, c in secs.items()]
-            lead = lead.strip()
-            embed = EMBEDS.get(type)
-            if embed and embed not in lead:
-                lead = (embed + "\n\n" + lead).strip()
-                filled["lead"] = embed
-            note = Note(ordered, lead, sec_list)
-            try:
-                self._validate(note)
-            except Problems as p:
-                errs.extend(p.items)
-            if errs:
-                raise Problems(errs)
+        ordered: dict[str, Any] = {"type": type}
+        ordered.update(props)
+        ordered.update({
+            "status": "draft", "author": agent.name,
+            "created": now.date().isoformat(), "updated": now.isoformat(timespec="seconds"),
+        })
+        secs = dict(sections or {})
+        sec_list = [Section(n, secs.pop(n)) for n in spec.required_sections if n in secs]
+        sec_list += [Section(n, c) for n, c in secs.items()]
+        lead = lead.strip()
+        embed = EMBEDS.get(type)
+        if embed and embed not in lead:
+            lead = (embed + "\n\n" + lead).strip()
+            filled["lead"] = embed
+        note = Note(ordered, lead, sec_list)
+        try:
+            self._validate(note)
+        except Problems as p:
+            errs.extend(p.items)
+        if errs:
+            raise Problems(errs)
 
-            rel = f"{spec.folder}/{title}.md"
-            rel, full = self._resolve(rel)
-            self._writable(rel)
-            if full.exists():
-                raise NoteError("duplicate", f"파일이 이미 있습니다: {rel}")
-            version = self._write(rel, full, note.render(), agent, f"create_note: {rel}")
-            done = self._mark_inbox_done(props.get("source"), title)
-            if done:
-                filled["inbox_done"] = done
-        return {"ok": True, "path": rel, "version": version, "filled_by_server": filled, "status": "draft"}
+        rel = f"{spec.folder}/{title}.md"
+        rel, full = self._resolve(rel)
+        self._writable(rel)
+        if full.exists():
+            raise NoteError("duplicate", f"파일이 이미 있습니다: {rel}")
+        version = self._write(rel, full, note.render(), agent, f"{message}: {rel}")
+        done = self._mark_inbox_done(props.get("source"), title)
+        if done:
+            filled["inbox_done"] = done
+        return {"ok": True, "path": rel, "title": title, "version": version, "filled_by_server": filled, "status": "draft"}
 
     def _mark_inbox_done(self, source: Any, made: str) -> list[str]:
         """source가 수집함 노트를 가리키면 그 수집함 노트를 처리됨(done)으로 바꾼다. 잠금 안에서 부른다."""
@@ -388,7 +459,13 @@ class Vault:
                 sec.content = (sec.content.rstrip("\n") + "\n\n" + content.strip("\n")).strip("\n")
             else:
                 note.sections.append(Section(section, content.strip("\n")))
-            return self._save_edit(rel, full, note, agent, "append_section")
+            out = self._save_edit(rel, full, note, agent, "append_section")
+            if note.properties.get("type") == "meeting" and section == "할 일":
+                tasks = self._extract_tasks(rel, full, agent)
+                if tasks:
+                    out["tasks"] = tasks
+                    out["version"] = version_hash(full.read_bytes())
+            return out
 
     def set_properties(self, agent: Agent, *, path: str, base_hash: str, properties: dict[str, Any]) -> dict[str, Any]:
         agent.require("draft")
@@ -412,6 +489,216 @@ class Vault:
                 else:
                     note.properties[k] = v
             return self._save_edit(rel, full, note, agent, "set_properties")
+
+    # --- 일정 ---
+    def _extract_tasks(self, rel: str, full: Path, agent: Agent) -> dict[str, Any]:
+        """회의록 '할 일'에서 담당·기한이 있는 줄마다 일정 노트를 만들고 그 줄 끝에 링크를 단다.
+        잠금 안에서 부른다. 만든 것과 건너뛴 것을 돌려준다."""
+        note = _parse(full.read_bytes(), rel)
+        sec = note.section("할 일")
+        if sec is None:
+            return {}
+        pr = note.properties
+        base = day_of(pr.get("date")) or self._now().date()
+        meeting = PurePosixPath(rel).stem
+        lines = sec.content.splitlines()
+        made, skipped = [], []
+        for item in parse_action_items(sec.content, base):
+            title = task_title(item.text)
+            props: dict[str, Any] = {"due": item.due, "owner": item.owner, "source": f"[[{meeting}]]"}
+            for k in ("project", "customer"):
+                if pr.get(k):
+                    props[k] = pr[k]
+            try:
+                r = self._create_locked(
+                    agent, "task", title, props, {"내용": f"회의록 할 일: {item.text}"}, "",
+                    message="회의록 할 일 → 일정",
+                )
+            except Problems as p:
+                skipped.append({"line": item.text, "problems": [e.code for e in p.items]})
+                continue
+            except NoteError as e:
+                skipped.append({"line": item.text, "problems": [e.code]})
+                continue
+            lines[item.line_no] = f"{lines[item.line_no].rstrip()} {DONE_MARK}{r['title']}]]"
+            made.append(r["path"])
+        if made:
+            sec.content = "\n".join(lines)
+            note.properties["updated"] = self._now().isoformat(timespec="seconds")
+            self._write(rel, full, note.render(), agent, f"회의록 할 일에 일정 링크: {rel}")
+        out: dict[str, Any] = {}
+        if made:
+            out["created"] = made
+        if skipped:
+            out["skipped"] = skipped
+        return out
+
+    def update_task(
+        self,
+        agent: Agent,
+        *,
+        task: str,
+        state: str | None = None,
+        date: str | None = None,
+        end: str | None = None,
+        due: str | None = None,
+        owner: str | None = None,
+        memo: str = "",
+    ) -> dict[str, Any]:
+        """일정의 상태·날짜·담당을 바꾼다. 일정은 진행 상황이라 작성자·검증 여부와 상관없이
+        draft 등급이면 바꿀 수 있다. 값을 ""로 주면 지운다(end, due, owner, date)."""
+        agent.require("draft")
+        changes = {k: v for k, v in (("state", state), ("date", date), ("end", end), ("due", due), ("owner", owner))
+                   if v is not None}
+        if not changes and not memo.strip():
+            raise NoteError("bad_request", "바꿀 값이 없습니다.")
+        if state is not None and state not in TASK_STATES:
+            raise NoteError("bad_property", f"state는 {', '.join(TASK_STATES)} 중 하나입니다.")
+        with self._write_lock():
+            rel = self.locate(task)
+            self._writable(rel)
+            _, full = self._resolve(rel)
+            note = _parse(full.read_bytes(), rel)
+            if note.properties.get("type") != "task":
+                raise NoteError("not_task", "일정(task) 노트가 아닙니다.", fix="search(type='task')나 list_schedule로 찾으세요.")
+            before = {k: note.properties.get(k) for k in changes}
+            for k, v in changes.items():
+                if v == "":
+                    note.properties.pop(k, None)
+                else:
+                    note.properties[k] = v
+            _normalize_dates(note.properties)
+            now = self._now()
+            desc = ", ".join(f"{k}: {_fmt(before[k])} → {_fmt(note.properties.get(k))}" for k in changes)
+            line = f"- {now.strftime('%Y-%m-%d %H:%M')} {agent.name}: " + "; ".join(x for x in (desc, memo.strip()) if x)
+            sec = note.section("진행 기록")
+            if sec:
+                sec.content = (sec.content.rstrip() + "\n" + line).strip()
+            else:
+                note.sections.append(Section("진행 기록", line))
+            note.properties["updated"] = now.isoformat(timespec="seconds")
+            self._validate(note)
+            version = self._write(rel, full, note.render(), agent, f"update_task: {rel}")
+            out = {"ok": True, "path": rel, "version": version,
+                   "properties": {k: _fmt(note.properties.get(k)) for k in ("state", "date", "end", "due", "owner")}}
+            if "state" in changes:
+                checked = self._sync_meeting_checkbox(note, PurePosixPath(rel).stem, note.properties.get("state") == "done")
+                if checked:
+                    out["meeting_updated"] = checked
+        return out
+
+    def _sync_meeting_checkbox(self, task: Note, title: str, done: bool) -> str | None:
+        """일정을 뽑아낸 회의록 줄이 체크박스면 완료 여부를 맞춘다. 잠금 안에서 부른다."""
+        for m in link_targets(task.properties.get("source")):
+            mrel = self.index.path_of(m)
+            if not mrel:
+                continue
+            _, mfull = self._resolve(mrel)
+            try:
+                mnote = _parse(mfull.read_bytes(), mrel)
+            except NoteError:
+                continue
+            sec = mnote.section("할 일")
+            if mnote.properties.get("type") != "meeting" or sec is None:
+                continue
+            mark = f"{DONE_MARK}{title}]]"
+            lines = sec.content.splitlines()
+            changed = False
+            for i, ln in enumerate(lines):
+                if mark not in ln:
+                    continue
+                new = re.sub(r"^(\s*[-*+]\s+)\[[ xX]\]", lambda x: x.group(1) + ("[x]" if done else "[ ]"), ln, count=1)
+                if new != ln:
+                    lines[i], changed = new, True
+            if changed:
+                sec.content = "\n".join(lines)
+                self._write(mrel, mfull, mnote.render(), Agent("note-server", "full"), f"일정 완료 표시: {mrel}")
+                return mrel
+        return None
+
+    def schedule(
+        self,
+        *,
+        range: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        state: str | None = None,
+        customer: str | None = None,
+        project: str | None = None,
+        owner: str | None = None,
+        query: str | None = None,
+        include_done: bool = False,
+    ) -> dict[str, Any]:
+        """기간에 걸친 일정. 기간을 안 주면 이번 주. range='overdue'면 기한이 지났는데 안 끝난 일."""
+        self.maybe_sync()
+        today = self._now().date()
+        overdue_only = range == "overdue"
+        if overdue_only:
+            lo, hi = date_type.min, today - timedelta(days=1)
+        elif start or end:
+            try:
+                lo = day_of(parse_when(start)) if start else today
+                hi = day_of(parse_when(end)) if end else lo
+            except ValueError as e:
+                raise NoteError("bad_date", str(e), fix="YYYY-MM-DD로 주세요.") from e
+        else:
+            name = range or "this_week"
+            if name not in RANGES:
+                raise NoteError("bad_range", f"range는 {', '.join((*RANGES, 'overdue'))} 중 하나입니다.")
+            lo, hi = resolve_range(name, today)
+        if hi < lo:
+            raise NoteError("bad_date", "끝이 시작보다 앞섭니다.")
+        items, overdue = [], []
+        for m in self.index.list(type="task"):
+            _, full = self._resolve(m["path"])
+            try:
+                pr = _parse(full.read_bytes(), m["path"]).properties
+            except (NoteError, OSError):
+                continue
+            st = pr.get("state") or "todo"
+            if state and st != state:
+                continue
+            if customer and customer.lower() not in [x.lower() for x in link_targets(pr.get("customer"))]:
+                continue
+            if project and project.lower() not in [x.lower() for x in link_targets(pr.get("project"))]:
+                continue
+            if owner and owner not in str(pr.get("owner") or ""):
+                continue
+            if query and not all(q.lower() in m["title"].lower() for q in query.split()):
+                continue
+            span = task_span(pr)
+            if not span:
+                continue
+            row = {
+                "title": m["title"], "path": m["path"], "state": st,
+                **{k: _fmt(pr.get(k)) for k in ("date", "end", "due", "owner") if pr.get(k) not in (None, "")},
+                **{k: link_targets(pr.get(k))[0] for k in ("customer", "project") if link_targets(pr.get(k))},
+                "status": pr.get("status"),
+            }
+            due = day_of(pr.get("due"))
+            late = st != "done" and due is not None and due < today
+            if late:
+                row["overdue"] = True
+            if overdue_only:
+                if late:
+                    overdue.append(row)
+                continue
+            if st == "done" and not (include_done or state == "done"):
+                continue
+            if span[0] <= hi and span[1] >= lo:
+                items.append((span[0], row))
+            elif late and lo <= today <= hi:
+                overdue.append(row)
+        items.sort(key=lambda x: (x[0], x[1]["title"]))
+        out: dict[str, Any] = {
+            "ok": True, "today": today.isoformat(), "weekday": "월화수목금토일"[today.weekday()],
+            "from": None if overdue_only else lo.isoformat(), "to": hi.isoformat(),
+            "count": len(overdue) if overdue_only else len(items),
+            "items": overdue if overdue_only else [r for _, r in items],
+        }
+        if not overdue_only and overdue:
+            out["overdue"] = overdue
+        return out
 
     # --- 사람의 검토 (승인 화면) ---
     def drafts(self) -> list[dict]:

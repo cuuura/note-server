@@ -29,7 +29,7 @@ EXCLUDE_PATH = f"{META}/자동 링크 제외어.md"
 
 PROP_ORDER = (
     "type", "aliases", "tags", "hubs", "applies_to", "related", "project", "customer",
-    "state", "period", "date", "source", "credentials", "replaced_by",
+    "state", "period", "date", "end", "due", "owner", "source", "credentials", "replaced_by",
     "status", "author", "created", "updated",
 )
 LIST_PROPS = ("aliases", "tags", "hubs", "applies_to", "related")

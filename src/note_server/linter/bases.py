@@ -3,6 +3,9 @@
 - 대시보드.base: 승인 대기, 최근 바뀐 노트, 프로젝트, 서버·시스템, 낡은 노트
 - 허브 노트.base: 허브 노트에 임베드. 그 허브를 hubs에 가진 노트
 - 관련 노트.base: 고객사·프로젝트·개념·서버 노트에 임베드. 그 노트를 링크하는 노트를 종류별로
+- 일정.base: 일정(task) 노트의 오늘·이번 주·기한 지남·칸반·달력·전체 보기.
+  달력 보기(type: calendar)는 Calendar Bases 플러그인이 있는 기기에서만 보이고, 나머지는 기본 기능이다.
+  date·end·due 속성 유형이 날짜여야 날짜 비교와 달력이 된다.
 """
 
 from __future__ import annotations
@@ -103,6 +106,112 @@ views:
       - updated
     groupBy:
       property: type
+      direction: ASC
+""",
+    "일정.base": """filters:
+  and:
+    - 'type == "task"'
+    - '!file.inFolder("90-meta")'
+formulas:
+  일자: if(note.date, note.date, note.due)
+  주차: formula.일자.format("GGGG-WW")
+properties:
+  formula.일자:
+    displayName: 일자
+  state:
+    displayName: 상태
+  owner:
+    displayName: 담당
+views:
+  - type: table
+    name: 오늘
+    filters:
+      and:
+        - 'state != "done"'
+        - or:
+            - formula.일자.date() == today()
+            - note.due == today()
+            - note.date.date() <= today() && note.end.date() >= today()
+    order:
+      - file.name
+      - state
+      - formula.일자
+      - due
+      - owner
+      - customer
+    sort:
+      - property: formula.일자
+        direction: ASC
+  - type: table
+    name: 이번 주
+    filters:
+      and:
+        - 'state != "done"'
+        - formula.주차 == today().format("GGGG-WW")
+    order:
+      - file.name
+      - state
+      - formula.일자
+      - due
+      - owner
+      - customer
+    sort:
+      - property: formula.일자
+        direction: ASC
+  - type: table
+    name: 기한 지남
+    filters:
+      and:
+        - 'state != "done"'
+        - note.due < today()
+    order:
+      - file.name
+      - state
+      - due
+      - owner
+      - customer
+      - project
+    sort:
+      - property: due
+        direction: ASC
+  - type: kanban
+    name: 칸반
+    filters:
+      or:
+        - 'state != "done"'
+        - formula.일자 >= today() - "14d"
+    order:
+      - file.name
+      - formula.일자
+      - owner
+      - customer
+    groupBy:
+      property: state
+      direction: ASC
+  - type: calendar
+    name: 달력
+    startDate: formula.일자
+    endDate: note.end
+    weekStartDay: monday
+    order:
+      - file.name
+      - state
+  - type: table
+    name: 전체
+    order:
+      - file.name
+      - state
+      - formula.일자
+      - end
+      - due
+      - owner
+      - customer
+      - project
+    sort:
+      - property: formula.일자
+        direction: DESC
+    groupBy:
+      property: state
       direction: ASC
 """,
 }

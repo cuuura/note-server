@@ -8,8 +8,15 @@ from typing import Callable
 from ..masking import detect
 from .errors import NoteError
 from .note import Note, body_links, link_targets
+from .schedule import day_of, parse_when
 from .schema import (
-    ALL_PROPS, NO_LINK_PROPS, PROJECT_STATES, STATUS_VALUES, TYPES,
+    ALL_PROPS,
+    DATE_PROPS,
+    NO_LINK_PROPS,
+    PROJECT_STATES,
+    STATUS_VALUES,
+    TASK_STATES,
+    TYPES,
 )
 
 _DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}")
@@ -38,6 +45,37 @@ def check_title(title: str, *, dated: bool) -> list[NoteError]:
             "bad_title", "제목에 날짜나 ID 접두어를 붙이지 않습니다. 그래프의 노드 이름이 제목입니다.",
             fix="사람이 읽는 짧은 제목만 쓰세요. 날짜는 created 속성에 서버가 넣습니다.",
         ))
+    return errs
+
+
+def _check_task(pr: dict) -> list[NoteError]:
+    errs = []
+    if pr.get("state") not in (None, *TASK_STATES):
+        errs.append(NoteError(
+            "bad_property", f"일정의 state는 {', '.join(TASK_STATES)} 중 하나입니다.", details={"property": "state"},
+        ))
+    for k in DATE_PROPS:
+        v = pr.get(k)
+        if v in (None, ""):
+            continue
+        try:
+            parse_when(v)
+        except ValueError:
+            errs.append(NoteError(
+                "bad_date", f"'{k}' 값을 날짜로 읽을 수 없습니다.",
+                fix="YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM으로 쓰세요.", details={"property": k},
+            ))
+    if pr.get("date") in (None, "") and pr.get("due") in (None, ""):
+        errs.append(NoteError(
+            "missing_property", "일정에는 date(시작) 또는 due(기한) 중 하나가 필요합니다.",
+            details={"property": "date"},
+        ))
+    if pr.get("end") not in (None, ""):
+        start, end = day_of(pr.get("date")), day_of(pr.get("end"))
+        if not start:
+            errs.append(NoteError("bad_date", "end는 date(시작)가 있을 때만 씁니다.", details={"property": "end"}))
+        elif end and end < start:
+            errs.append(NoteError("bad_date", "end가 date보다 앞섭니다.", details={"property": "end"}))
     return errs
 
 
@@ -76,6 +114,8 @@ def check_note(
         errs.append(NoteError("bad_status", f"status는 {', '.join(STATUS_VALUES)} 중 하나여야 합니다."))
     if ntype == "project" and pr.get("state") not in (None, *PROJECT_STATES):
         errs.append(NoteError("bad_property", f"state는 {', '.join(PROJECT_STATES)} 중 하나입니다."))
+    if ntype == "task":
+        errs.extend(_check_task(pr))
 
     # 링크 속성
     for prop, folder in spec.link_props.items():
