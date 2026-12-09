@@ -23,6 +23,7 @@ views:
     filters:
       and:
         - 'status == "draft"'
+        - 'type != "task"'
     order:
       - file.name
       - type

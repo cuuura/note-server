@@ -143,3 +143,8 @@ def test_resolve_range_and_span():
 def test_schedule_base_is_valid_yaml():
     d = yaml.safe_load(BASES["일정.base"])
     assert {v["type"] for v in d["views"]} == {"table", "kanban", "calendar"}
+
+
+def test_tasks_are_not_in_review_queue(vault, full):
+    vault.create(full, type="task", title="A사 점검", properties={"date": "2026-12-10"}, sections={"내용": "x"})
+    assert "A사 점검" not in [d["title"] for d in vault.drafts()]

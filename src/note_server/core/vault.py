@@ -702,11 +702,11 @@ class Vault:
 
     # --- 사람의 검토 (승인 화면) ---
     def drafts(self) -> list[dict]:
-        """승인 대기 목록: status가 draft인 노트, 최근 수정순."""
+        """승인 대기 목록: status가 draft인 노트(일정 제외), 최근 수정순."""
         self.maybe_sync()
         out = []
         for m in self.index.list():
-            if m["status"] != "draft":
+            if m["status"] != "draft" or m["type"] == "task":  # 일정은 진행 상황이라 승인 대상이 아니다
                 continue
             meta = self.index.get_meta(m["path"]) or {}
             out.append({**m, "updated": meta.get("updated") or "", "summary": meta.get("summary") or ""})
