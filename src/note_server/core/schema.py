@@ -82,7 +82,8 @@ TYPES: dict[str, TypeSpec] = {
         description=(
             "일정·할 일. 약속처럼 때가 정해진 일정은 date(시작)와 end(끝), 기한이 있는 할 일은 due. "
             "둘 중 하나는 꼭 있어야 한다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM. "
-            "state는 todo·doing·done·hold. 담당은 owner. 이름: 할 일 내용 (예: A사 정기 점검). "
+            "state는 todo·doing·done·hold. 담당은 owner(본인은 \"나\"). 이름: 고객사 + 대상 + 할 일 명사형 (예: A사 정기 점검). "
+            "자료에서 일정을 뽑는 규칙은 get_guidelines의 일정 항목. "
             "만들기·상태 변경·기간 조회는 create_task·update_task·list_schedule 도구를 쓴다."
         ),
         link_props={"project": PROJECTS, "customer": CUSTOMERS},
