@@ -62,6 +62,37 @@ def task_span(props: dict) -> tuple[date, date] | None:
     return None
 
 
+_OFFSET_RE = re.compile(r"^(\d{1,4})\s*(m|h|d|분|시간|일)$")
+
+
+def parse_offset(value: str) -> timedelta:
+    m = _OFFSET_RE.match(value.strip().lower())
+    if not m:
+        raise ValueError(f"알림 간격 형식이 아닙니다: {value!r}")
+    n, unit = int(m.group(1)), m.group(2)
+    if unit in ("m", "분"):
+        return timedelta(minutes=n)
+    if unit in ("h", "시간"):
+        return timedelta(hours=n)
+    return timedelta(days=n)
+
+
+def parse_remind(value: Any) -> list[timedelta] | None:
+    """일정의 remind 속성. 없으면 None(기본 알림), 'none'이면 [](알림 끔), 아니면 간격 목록.
+    값은 '30m', '2h', '1d' 또는 쉼표로 여럿('1d, 2h')."""
+    if value is False:  # YAML의 off
+        return []
+    if value in (None, ""):
+        return None
+    items = value if isinstance(value, list) else str(value).split(",")
+    items = [str(x).strip() for x in items if str(x).strip()]
+    if not items:
+        return None
+    if [x.lower() for x in items] in (["none"], ["off"], ["없음"]):
+        return []
+    return [parse_offset(x) for x in items]
+
+
 RANGES = ("today", "tomorrow", "this_week", "next_week", "this_month", "next_month")
 
 

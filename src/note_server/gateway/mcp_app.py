@@ -72,7 +72,11 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         from .review import ReviewApp
 
         server.custom_route("/login", methods=["GET", "POST"], include_in_schema=False)(provider.login)
-        ReviewApp(vault, accounts, settings.public_url).mount(server)
+        from .schedule_page import SchedulePage
+
+        review = ReviewApp(vault, accounts, settings.public_url)
+        review.mount(server)
+        SchedulePage(review).mount(server)
 
     def tool(fn: Callable[..., dict]) -> Callable[..., dict]:
         @functools.wraps(fn)
@@ -187,13 +191,16 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         customer: str | None = None,
         details: str = "",
         source: str | None = None,
+        remind: str | None = None,
     ) -> dict:
         """일정·할 일을 만든다(50-schedule). 약속·작업일은 date(시작, 여러 날이면 end까지), 기한이 있는 할 일은 due.
         둘 중 하나는 꼭 준다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM.
         state는 todo·doing·done·hold. project·customer는 노트 이름(링크 괄호 없이 써도 된다).
-        만들기 전에 list_schedule(query=...)로 같은 일정이 있는지 본다."""
+        만들기 전에 list_schedule(query=...)로 같은 일정이 있는지 본다.
+        remind는 텔레그램 알림 시점: 비우면 기본(시각 있는 일정은 30분 전, 기한은 전날 저녁),
+        '2h'·'1d'처럼 기준 시각 전 간격(쉼표로 여럿), 'none'이면 알림 안 함. 사용자가 말할 때만 준다."""
         props: dict[str, Any] = {"state": state}
-        for k, v in (("date", date), ("end", end), ("due", due), ("owner", owner)):
+        for k, v in (("date", date), ("end", end), ("due", due), ("owner", owner), ("remind", remind)):
             if v:
                 props[k] = v
         for k, v in (("project", project), ("customer", customer), ("source", source)):
@@ -212,13 +219,16 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         end: str | None = None,
         due: str | None = None,
         owner: str | None = None,
+        remind: str | None = None,
         memo: str = "",
     ) -> dict:
         """일정의 상태·날짜·담당을 바꾼다. "A사 점검 끝났어"면 list_schedule이나 search(type="task")로 찾아
         state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
-        바뀐 내용은 일정 노트의 '진행 기록'에 남는다. 후보가 여럿이면 사용자에게 묻는다."""
+        remind는 알림 시점(create_task 설명과 같음). 바뀐 내용은 일정 노트의 '진행 기록'에 남는다.
+        후보가 여럿이면 사용자에게 묻는다."""
         return vault.update_task(
-            agent("draft"), task=task, state=state, date=date, end=end, due=due, owner=owner, memo=memo,
+            agent("draft"), task=task, state=state, date=date, end=end, due=due, owner=owner, remind=remind,
+            memo=memo,
         )
 
     @tool

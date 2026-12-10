@@ -23,6 +23,7 @@ from ..core.vault import Vault
 from .accounts import Accounts
 
 COOKIE = "note_review"
+NEXT_PAGES = ("/review", "/schedule")  # 로그인 뒤 돌아갈 수 있는 곳
 _MD = MarkdownIt("commonmark", {"html": False}).enable("table")
 _WIKI = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 TYPE_KO = {
@@ -57,7 +58,7 @@ class ReviewApp:
     def _page(self, title: str, body: str, status: int = 200, user=None, sid: str = "") -> HTMLResponse:
         top = ""
         if user:
-            top = (f'<nav><a href="/review">승인 대기</a><form method="post" action="/review/logout">'
+            top = (f'<nav><span><a href="/review">승인 대기</a> · <a href="/schedule">일정</a></span><form method="post" action="/review/logout">'
                    f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
                    f'<span>{html.escape(user.username)}</span><button class="link">로그아웃</button></form></nav>')
         return HTMLResponse(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
@@ -85,11 +86,12 @@ button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line
             "Referrer-Policy": "no-referrer",
         })
 
-    def _login_page(self, error: str = "", status: int = 200) -> HTMLResponse:
+    def _login_page(self, error: str = "", status: int = 200, next_: str = "/review") -> HTMLResponse:
         err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+        nxt = next_ if next_ in NEXT_PAGES else "/review"
         return self._page("노트 검토 로그인", f"""<div class="card" style="max-width:360px;margin:15vh auto">
 <h1 style="font-size:20px;margin-top:0">노트 검토</h1>{err}
-<form method="post" action="/review/login">
+<form method="post" action="/review/login"><input type="hidden" name="next" value="{nxt}">
 <label>아이디<input name="username" autocomplete="username" required autofocus></label><br><br>
 <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label><br><br>
 <button>로그인</button></form></div>""", status)
@@ -120,15 +122,18 @@ button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line
 
     async def login(self, request: Request) -> Response:
         form = await request.form()
+        nxt = str(form.get("next", "/review"))
+        nxt = nxt if nxt in NEXT_PAGES else "/review"
         user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")))
         if not user or not user.reviewer:
             msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
                    else "아이디나 비밀번호가 맞지 않거나, 검토 권한이 없는 계정입니다.")
-            return self._login_page(msg, 401)
+            return self._login_page(msg, 401, nxt)
         sid = self.accounts.new_session(user.username)
-        r = RedirectResponse("/review", status_code=303)
-        r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/review", httponly=True, secure=self.secure,
-                     samesite="strict")
+        r = RedirectResponse(nxt, status_code=303)
+        # 승인 화면과 일정 페이지가 같은 로그인을 쓴다
+        r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure,
+                     samesite="lax")
         return r
 
     async def logout(self, request: Request) -> Response:
@@ -137,6 +142,7 @@ button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line
         if sid and self._check_csrf(sid, form):
             self.accounts.drop_token(sid)
         r = RedirectResponse("/review", status_code=303)
+        r.delete_cookie(COOKIE, path="/")
         r.delete_cookie(COOKIE, path="/review")
         return r
 

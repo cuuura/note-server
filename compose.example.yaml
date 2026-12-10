@@ -27,3 +27,17 @@ services:
       NOTE_INDEX: /data/index.sqlite3
       NOTE_LINT_AUTOLINK: report           # 오탐을 확인한 뒤 apply로 바꾼다
     restart: unless-stopped
+
+  note-reminder:
+    image: ghcr.io/cuuura/note-server:latest
+    command: ["note-server", "remind", "--every", "60"]
+    env_file: .env                         # NOTE_TELEGRAM_TOKEN, NOTE_TELEGRAM_CHAT_ID, NOTE_PUBLIC_URL
+    volumes:
+      - ${WORK_VAULT_PATH}:/vault:ro
+      - ./data-reminder:/data              # 보낸 알림 기록 (볼트 밖)
+    environment:
+      NOTE_VAULT: /vault
+      NOTE_INDEX: /data/index.sqlite3
+    healthcheck:
+      disable: true
+    restart: unless-stopped

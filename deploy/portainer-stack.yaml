@@ -45,6 +45,30 @@ services:
       disable: true
     restart: unless-stopped
 
+  note-reminder:
+    image: ghcr.io/cuuura/note-server:latest
+    user: "${NOTE_UID:-568}:${NOTE_GID:-568}"
+    command: ["note-server", "remind", "--every", "60"]
+    environment:
+      NOTE_VAULT: /vault
+      NOTE_INDEX: /data/index.sqlite3
+      NOTE_PUBLIC_URL: ${NOTE_PUBLIC_URL}
+      NOTE_TZ: ${NOTE_TZ:-Asia/Seoul}
+      NOTE_TELEGRAM_TOKEN: ${NOTE_TELEGRAM_TOKEN:-}
+      NOTE_TELEGRAM_CHAT_ID: ${NOTE_TELEGRAM_CHAT_ID:-}
+      NOTE_REMIND_DAILY: ${NOTE_REMIND_DAILY:-08:30}
+      NOTE_REMIND_START_BEFORE: ${NOTE_REMIND_START_BEFORE:-30m}
+      NOTE_REMIND_DUE_BEFORE: ${NOTE_REMIND_DUE_BEFORE:-1d}
+      NOTE_REMIND_DUE_AT: ${NOTE_REMIND_DUE_AT:-18:00}
+      NOTE_REMIND_TITLES: ${NOTE_REMIND_TITLES:-true}
+    volumes:
+      # 알림은 읽기만 한다. 보낸 기록은 볼트 밖 /data에 둔다.
+      - ${WORK_VAULT_PATH}:/vault:ro
+      - note-reminder-data:/data
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
   note-webdav:
     image: sigoden/dufs:v0.47.0
     user: "${NOTE_UID:-568}:${NOTE_GID:-568}"
@@ -102,3 +126,4 @@ services:
 volumes:
   note-data:
   note-linter-data:
+  note-reminder-data:

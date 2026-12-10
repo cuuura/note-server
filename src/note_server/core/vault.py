@@ -547,12 +547,14 @@ class Vault:
         end: str | None = None,
         due: str | None = None,
         owner: str | None = None,
+        remind: str | None = None,
         memo: str = "",
     ) -> dict[str, Any]:
-        """일정의 상태·날짜·담당을 바꾼다. 일정은 진행 상황이라 작성자·검증 여부와 상관없이
+        """일정의 상태·날짜·담당·알림을 바꾼다. 일정은 진행 상황이라 작성자·검증 여부와 상관없이
         draft 등급이면 바꿀 수 있다. 값을 ""로 주면 지운다(end, due, owner, date)."""
         agent.require("draft")
-        changes = {k: v for k, v in (("state", state), ("date", date), ("end", end), ("due", due), ("owner", owner))
+        changes = {k: v for k, v in (("state", state), ("date", date), ("end", end), ("due", due), ("owner", owner),
+                                           ("remind", remind))
                    if v is not None}
         if not changes and not memo.strip():
             raise NoteError("bad_request", "바꿀 값이 없습니다.")
@@ -584,12 +586,41 @@ class Vault:
             self._validate(note)
             version = self._write(rel, full, note.render(), agent, f"update_task: {rel}")
             out = {"ok": True, "path": rel, "version": version,
-                   "properties": {k: _fmt(note.properties.get(k)) for k in ("state", "date", "end", "due", "owner")}}
+                   "properties": {k: _fmt(note.properties.get(k))
+                                  for k in ("state", "date", "end", "due", "owner", "remind")}}
             if "state" in changes:
                 checked = self._sync_meeting_checkbox(note, PurePosixPath(rel).stem, note.properties.get("state") == "done")
                 if checked:
                     out["meeting_updated"] = checked
         return out
+
+    def postpone_task(self, agent: Agent, *, task: str, days: int, memo: str = "") -> dict[str, Any]:
+        """일정을 미룬다. 기준(기한, 없으면 시작)이 이미 지났으면 오늘부터 센다.
+        시작·끝·기한을 같은 만큼 옮기고 시각은 그대로 둔다."""
+        if not 1 <= days <= 366:
+            raise NoteError("bad_request", "미룰 날 수는 1~366입니다.")
+        rel = self.locate(task)
+        _, full = self._resolve(rel)
+        pr = _parse(full.read_bytes(), rel).properties
+        if pr.get("type") != "task":
+            raise NoteError("not_task", "일정(task) 노트가 아닙니다.")
+        anchor = day_of(pr.get("due")) or day_of(pr.get("date"))
+        if anchor is None:
+            raise NoteError("bad_date", "미룰 날짜가 없습니다.")
+        today = self._now().date()
+        shift = timedelta(days=(max(anchor, today) + timedelta(days=days) - anchor).days)
+        moved: dict[str, str] = {}
+        for k in DATE_PROPS:
+            v = pr.get(k)
+            if v in (None, ""):
+                continue
+            w = parse_when(v)
+            if isinstance(w, str):
+                moved[k] = (datetime.fromisoformat(w) + shift).strftime("%Y-%m-%dT%H:%M")
+            else:
+                moved[k] = (w + shift).isoformat()
+        note = memo.strip() or f"{days}일 미룸"
+        return self.update_task(agent, task=rel, memo=note, **moved)
 
     def _sync_meeting_checkbox(self, task: Note, title: str, done: bool) -> str | None:
         """일정을 뽑아낸 회의록 줄이 체크박스면 완료 여부를 맞춘다. 잠금 안에서 부른다."""

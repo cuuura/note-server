@@ -8,7 +8,7 @@ from typing import Callable
 from ..masking import detect
 from .errors import NoteError
 from .note import Note, body_links, link_targets
-from .schedule import day_of, parse_when
+from .schedule import day_of, parse_remind, parse_when
 from .schema import (
     ALL_PROPS,
     DATE_PROPS,
@@ -76,6 +76,14 @@ def _check_task(pr: dict) -> list[NoteError]:
             errs.append(NoteError("bad_date", "end는 date(시작)가 있을 때만 씁니다.", details={"property": "end"}))
         elif end and end < start:
             errs.append(NoteError("bad_date", "end가 date보다 앞섭니다.", details={"property": "end"}))
+    if pr.get("remind") not in (None, ""):
+        try:
+            parse_remind(pr.get("remind"))
+        except ValueError:
+            errs.append(NoteError(
+                "bad_property", "remind는 none, 또는 30m·2h·1d처럼 '숫자+m/h/d'(쉼표로 여럿)입니다.",
+                details={"property": "remind"},
+            ))
     return errs
 
 

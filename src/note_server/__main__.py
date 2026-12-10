@@ -1,5 +1,6 @@
 """실행: `note-server serve` (HTTP), `note-server stdio` (로컬 에이전트), `note-server reindex`,
-`note-server lint`, `note-server user ...` (NOTE_AUTH=local 계정 관리)."""
+`note-server lint`, `note-server user ...` (NOTE_AUTH=local 계정 관리),
+`note-server remind [test|chats|once]` (텔레그램 일정 알림)."""
 
 from __future__ import annotations
 
@@ -11,9 +12,9 @@ from .config import from_env
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="note-server")
-    parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint", "user", "intake"])
+    parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint", "user", "intake", "remind"])
     parser.add_argument("rest", nargs="*", help="user: add|passwd|grade|del|list 이름 [등급]")
-    parser.add_argument("--every", type=float, default=0, help="lint: 초 단위 반복 간격 (0이면 한 번)")
+    parser.add_argument("--every", type=float, default=0, help="lint·remind: 초 단위 반복 간격 (0이면 한 번)")
     parser.add_argument("--agent", default=None, help="user add: 커밋에 남을 에이전트 이름 (기본: 계정 이름)")
     parser.add_argument("--reviewer", action="store_true", help="user add: 승인 화면(/review)에 들어갈 사람 계정")
     args = parser.parse_args(argv)
@@ -53,6 +54,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.every <= 0:
                 return 0
             time.sleep(args.every)
+
+    if args.command == "remind":
+        return _remind(settings, args)
 
     if args.command == "intake":
         import os
@@ -140,6 +144,46 @@ def _user(settings, args) -> int:
     except ValueError as e:
         print(e, file=sys.stderr)
         return 1
+    return 0
+
+
+def _remind(settings, args) -> int:
+    from .core.vault import Vault
+    from .reminder import TelegramError, chats, config_from_env, loop, run_once, telegram_sender
+
+    cfg = config_from_env()
+    sub = args.rest[0] if args.rest else ""
+    if sub == "chats":
+        if not cfg.token:
+            print("NOTE_TELEGRAM_TOKEN이 없습니다.", file=sys.stderr)
+            return 2
+        try:
+            found = chats(cfg.token)
+        except TelegramError as e:
+            print(e, file=sys.stderr)
+            return 1
+        if not found:
+            print("봇에게 온 메시지가 없습니다. 텔레그램에서 봇에게 아무 말이나 보낸 뒤 다시 실행하세요.")
+        for c in found:
+            print(f"{c['chat_id']}\t{c['type']}\t{c['name']}")
+        return 0
+    if not cfg.ready:
+        print("NOTE_TELEGRAM_TOKEN과 NOTE_TELEGRAM_CHAT_ID가 필요합니다.", file=sys.stderr)
+        if args.every <= 0:
+            return 2
+    if sub == "test":
+        try:
+            telegram_sender(cfg)("✅ 노트 서버 일정 알림 연결 시험입니다." + (f"\n\n일정 페이지: {cfg.link}" if cfg.link else ""))
+        except TelegramError as e:
+            print(e, file=sys.stderr)
+            return 1
+        print("보냈습니다.")
+        return 0
+    vault = Vault(settings.vault, settings.index_path, git=False, tz=settings.tz)
+    if sub == "once" or args.every <= 0:
+        print(run_once(vault, cfg, telegram_sender(cfg)))
+        return 0
+    loop(vault, cfg, args.every)
     return 0
 
 
