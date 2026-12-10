@@ -1,0 +1,389 @@
+"""비밀값 흐름: 새 값 분류·기록, 링크 다시 맞추기, 로컬 AI 재검사, 예전 노트 되살리기.
+
+- 수집할 때: 가린 자리 중 사전에 없던 값은 로컬 AI가 고른 비밀 노트에 바로 적는다(없으면 만든다).
+  AI가 응답하지 않으면 '미분류'에 적는다. 자리표시자와 원래 값의 대응은 원본 폴더에만 남긴다.
+- 재검사(PC가 켜져 있을 때 주기적으로): 사전 값 중 비밀이 아닌 것을 빼고(제외 목록), 미분류를 맞는 노트로 옮긴 뒤
+  볼트의 링크를 다시 맞춘다. 뺀 값은 노트에서 원래 글자로 되살아난다.
+- 한 번만: 예전 규칙으로 가린 서버명·경로(<HOST-n>, <PATH-n>)를 원본과 맞대어 되살리고,
+  예전 자리표시자도 비밀 노트 링크로 바꾼다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+from ..core.note import link_targets, version_hash
+from ..core.schema import INBOX, META, PRIVATE
+from ..core.vault import Vault
+from ..masking.detect import detect
+from ..masking.llm import CheckFailed, LocalChecker
+from ..masking.mask import LABEL_KIND, RESTORE_KINDS, TOKEN, Masker, align, legend, norm
+from ..masking.private import UNSORTED, PrivateStore
+
+AUTHOR = "note-intake"
+LEGEND = "가린 값"
+MIGRATION_MARK = ".secret-migration-v2"
+_FENCE = re.compile(r"^(~{3,}|`{3,})[^\n]*\n(.*?)\n\1[ \t]*$", re.S | re.M)
+_ORDER = re.compile(r"^## 지시\n\n(.*?)(?=\n## |\Z)", re.S | re.M)
+_LEGEND_SECTION = re.compile(r"\n*## " + LEGEND + r"\n.*?(?=\n## |\Z)", re.S)
+
+Mapping = dict[str, "tuple[str, str] | None"]
+
+
+def _split(text: str) -> tuple[str, dict, str]:
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end > 0:
+            fm = text[4:end]
+            try:
+                props = yaml.safe_load(fm) or {}
+            except yaml.YAMLError:
+                props = {}
+            return fm, props if isinstance(props, dict) else {}, text[end + 4:].lstrip("\n")
+    return "", {}, text
+
+
+def _dump(props: dict) -> str:
+    return yaml.safe_dump(props, allow_unicode=True, sort_keys=False, width=1000).strip()
+
+
+def _atomic_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def _decode(data: bytes) -> str | None:
+    for enc in ("utf-8", "cp949"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+class SecretFlow:
+    def __init__(self, store: PrivateStore, vault: Vault, raw_root: Path, checker: LocalChecker | None,
+                 allow: frozenset[str], tz):
+        self.store = store
+        self.vault = vault
+        self.raw = raw_root
+        self.checker = checker
+        self.allow = allow
+        self.tz = tz
+
+    def _when(self) -> str:
+        return datetime.now(self.tz).strftime("%Y-%m-%d %H:%M")
+
+    def masker(self) -> Masker:
+        return Masker(self.store.secrets(), self.allow, frozenset(self.store.excluded()))
+
+    # --- 새 값 기록 ---
+    def resolve(self, new: dict[str, tuple[str, str]], context: str, source: str, use_ai: bool
+                ) -> tuple[dict[str, str], bool]:
+        """사전에 없던 값(자리표시자 -> (종류, 값))을 비밀 노트에 적고 자리표시자 -> 노트 이름을 돌려준다.
+        두 번째 값은 AI가 응답하지 않았는지."""
+        notes: dict[str, str] = {}
+        todo: dict[str, tuple[str, str]] = {}
+        for ph, (kind, value) in new.items():
+            found = self.store.find(value)
+            if found:
+                notes[ph] = found
+            else:
+                todo[ph] = (kind, value)
+        if not todo:
+            return notes, False
+        picked: dict[str, tuple[str, str]] = {}
+        failed = False
+        if use_ai and self.checker:
+            try:
+                picked = self.checker.classify(context, [(ph, k) for ph, (k, _) in todo.items()], self.store.notes())
+            except CheckFailed:
+                failed = True
+        entries = []
+        for ph, (kind, value) in todo.items():
+            note, label = picked.get(ph, ("", ""))
+            note = self.store.safe_title(note) if note else None
+            if label and (detect(label) or norm(value) in label.lower()):
+                label = ""
+            notes[ph] = note or UNSORTED
+            entries.append((notes[ph], kind, value, label))
+        self.store.add(entries, source, self._when())
+        return notes, failed
+
+    # --- 대응표 ---
+    def mapping_path(self, raw: str) -> Path | None:
+        if raw.startswith("import/"):
+            parts = raw.split("/", 2)
+            if len(parts) < 3 or ".." in raw:
+                return None
+            return self.raw / "import" / parts[1] / "mask" / (parts[2] + ".json")
+        if re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]+", raw):
+            return self.raw / raw[:4] / raw[4:6] / raw / ".mask.json"
+        return None
+
+    def save_mapping(self, raw: str, mapping: Mapping) -> None:
+        p = self.mapping_path(raw)
+        if p:
+            _atomic_json(p, {ph: list(kv) if kv else None for ph, kv in mapping.items()})
+
+    def load_mapping(self, raw: str) -> Mapping | None:
+        p = self.mapping_path(raw)
+        if not p or not p.exists():
+            return None
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return {ph: tuple(kv) if kv else None for ph, kv in data.items()}
+
+    def raw_texts(self, raw: str) -> list[str]:
+        if raw.startswith("import/"):
+            parts = raw.split("/", 2)
+            files = [self.raw / "import" / parts[1] / "files" / parts[2]] if len(parts) == 3 else []
+        else:
+            d = self.raw / raw[:4] / raw[4:6] / raw
+            files = [p for p in sorted(d.iterdir()) if not p.name.startswith(".")] if d.is_dir() else []
+        out = []
+        for p in files:
+            if p.is_file() and p.stat().st_size <= 5 * 1024 * 1024:
+                t = _decode(p.read_bytes())
+                if t is not None:
+                    out.append(t)
+        return out
+
+    # --- 링크 다시 맞추기 ---
+    def relink(self, text: str, mapping: Mapping, link: bool = True) -> str:
+        excluded = self.store.excluded()
+        cache: dict[str, str | None] = {}
+
+        def sub(m: re.Match) -> str:
+            ph = m.group(2) or m.group(3)
+            kv = mapping.get(ph)
+            if not kv:
+                return m.group(0)
+            kind, value = kv
+            if "\n" not in value and (
+                    (kind in RESTORE_KINDS and not detect(value)) or (kind != "logic" and norm(value) in excluded)):
+                return value
+            if kind == "logic":
+                note = value
+            else:
+                if value not in cache:
+                    cache[value] = self.store.find(value)
+                note = cache[value]
+            if not note or not link:
+                return m.group(0)
+            return f"[[{note}|<{ph}>]]"
+
+        return TOKEN.sub(sub, text)
+
+    def render(self, text: str, mapping: Mapping, inbox: bool) -> str:
+        fm, props, body = _split(text)
+        new_body = self.relink(body, mapping)
+        new_fm = self.relink(fm, mapping, link=False) if fm else ""
+        if new_fm != fm:
+            try:
+                p2 = yaml.safe_load(new_fm)
+            except yaml.YAMLError:
+                p2 = None
+            if isinstance(p2, dict):
+                props = p2
+            else:
+                new_fm = fm
+        if inbox:
+            new_body = _LEGEND_SECTION.sub("", new_body).rstrip()
+            leg = legend(new_body, {})
+            if leg:
+                new_body += f"\n\n## {LEGEND}\n\n{leg}"
+            new_body += "\n"
+            linked = sorted({m.group(1) for m in TOKEN.finditer(new_body) if m.group(1)})
+            if linked:
+                props["secrets"] = [f"[[{t}]]" for t in linked]
+            else:
+                props.pop("secrets", None)
+            return f"---\n{_dump(props)}\n---\n\n{new_body}"
+        return (f"---\n{new_fm}\n---\n\n" if fm else "") + new_body
+
+    def _write(self, rel: str, old: str, new: str, msg: str) -> bool:
+        if new == old:
+            return False
+        return self.vault.system_write(rel, new, AUTHOR, f"{msg}: {rel}", expect=version_hash(old.encode("utf-8")))
+
+    def _inbox_notes(self) -> list[tuple[str, str, dict]]:
+        d = self.vault.root / INBOX
+        out = []
+        for p in sorted(d.glob("*.md")) if d.exists() else []:
+            text = p.read_text(encoding="utf-8")
+            _, props, _ = _split(text)
+            if props.get("raw"):
+                out.append((f"{INBOX}/{p.name}", text, props))
+        return out
+
+    # --- 예전 노트 되살리기 ---
+    def migrate_note(self, rel: str, text: str, props: dict, use_ai: bool = True) -> Mapping:
+        """대응표가 없는 예전 수집함 노트: 원본과 맞대어 값을 찾고, 서버명·경로는 되살리고 나머지는 링크로."""
+        raw = str(props["raw"])
+        texts = self.raw_texts(raw)
+        fm, _, body = _split(text)
+        blocks = [m.span(1) for m in _ORDER.finditer(body)] + [m.span(2) for m in _FENCE.finditer(body)]
+        union: Mapping = {}
+        per_block: list[tuple[int, int, Mapping]] = []
+        for start, stop in sorted(blocks):
+            chunk = body[start:stop]
+            if not TOKEN.search(chunk):
+                continue
+            best: dict[str, str] = {}
+            for t in texts:
+                got = align(chunk, t)
+                if len(got) > len(best):
+                    best = got
+            mp: Mapping = {}
+            for ph, value in best.items():
+                kind = LABEL_KIND.get(ph.split("-")[0])
+                if kind:
+                    mp[ph] = (kind, value)
+            per_block.append((start, stop, mp))
+            for ph, kv in mp.items():
+                if ph in union and union[ph] and kv and norm(union[ph][1]) != norm(kv[1]):
+                    union[ph] = None
+                else:
+                    union.setdefault(ph, kv)
+        if raw.startswith("import/") and "original" in props:
+            got = align(str(props["original"]), raw.split("/", 2)[2])
+            fm_map: Mapping = {ph: (LABEL_KIND[ph.split("-")[0]], v) for ph, v in got.items()
+                               if LABEL_KIND.get(ph.split("-")[0]) in RESTORE_KINDS}
+        else:
+            fm_map = {}
+
+        # 사전에 없던 값은 비밀 노트에 적는다(덩어리마다 번호가 따로라서 덩어리별로)
+        excluded = self.store.excluded()
+        title = Path(rel).stem
+        for start, stop, mp in per_block:
+            new = {ph: kv for ph, kv in mp.items() if kv[0] not in RESTORE_KINDS
+                   and norm(kv[1]) not in excluded and not self.store.find(kv[1])}
+            if new:
+                _, failed = self.resolve(new, body[start:stop], f"[[{title}]]", use_ai=use_ai)
+                use_ai = use_ai and not failed
+
+        out, pos = [], 0
+        for start, stop, mp in per_block:
+            out.append(body[pos:start])
+            out.append(self.relink(body[start:stop], mp))
+            pos = stop
+        out.append(body[pos:])
+        new_text = (f"---\n{self.relink(fm, fm_map, link=False)}\n---\n\n" if fm else "") + "".join(out)
+        new_text = self.render(new_text, union, inbox=True)
+        self._write(rel, text, new_text, "비밀값 정리")
+        self.save_mapping(raw, union)
+        return union
+
+    def migrate(self) -> int:
+        """한 번만 돈다. 끝나면 원본 폴더에 표시를 남긴다."""
+        mark = self.raw / MIGRATION_MARK
+        if mark.exists():
+            return 0
+        n = 0
+        use_ai = bool(self.checker and self.checker.ping())
+        for rel, text, props in self._inbox_notes():
+            if self.load_mapping(str(props["raw"])) is None:
+                self.migrate_note(rel, text, props, use_ai)
+                n += 1
+        self.reconcile()
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(self._when() + "\n", encoding="utf-8")
+        return n
+
+    # --- 볼트 전체 ---
+    def reconcile(self) -> int:
+        """비밀 노트가 바뀐 뒤 볼트의 자리표시자를 다시 맞춘다. 고친 노트 수."""
+        inbox_maps: dict[str, Mapping] = {}
+        changed = 0
+        for rel, text, props in self._inbox_notes():
+            mp = self.load_mapping(str(props["raw"]))
+            if mp is None:
+                continue
+            inbox_maps[Path(rel).stem] = mp
+            if TOKEN.search(text) and self._write(rel, text, self.render(text, mp, inbox=True), "비밀값 링크 갱신"):
+                changed += 1
+        if not inbox_maps:
+            return changed
+        for root, dirs, files in os.walk(self.vault.root):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            top = Path(root).relative_to(self.vault.root).parts
+            if top and top[0] in (INBOX, PRIVATE, META):
+                dirs[:] = []
+                continue
+            for f in files:
+                if not f.endswith(".md") or f.startswith("."):
+                    continue
+                p = Path(root) / f
+                text = p.read_text(encoding="utf-8")
+                if not TOKEN.search(text):
+                    continue
+                _, props, _ = _split(text)
+                srcs = [t for t in link_targets(props.get("source")) if t in inbox_maps]
+                if not srcs:
+                    continue
+                mp: Mapping = {}
+                for s in srcs:
+                    for ph, kv in inbox_maps[s].items():
+                        if ph in mp and (mp[ph] is None or kv is None or norm(mp[ph][1]) != norm(kv[1])):
+                            mp[ph] = None
+                        else:
+                            mp.setdefault(ph, kv)
+                rel = p.relative_to(self.vault.root).as_posix()
+                if self._write(rel, text, self.render(text, mp, inbox=False), "비밀값 링크 갱신"):
+                    changed += 1
+        return changed
+
+    def _value_index(self) -> dict[str, tuple[str, str]]:
+        """값(norm) -> (수집함 노트 경로, 자리표시자)."""
+        out: dict[str, tuple[str, str]] = {}
+        for rel, _, props in self._inbox_notes():
+            for ph, kv in (self.load_mapping(str(props["raw"])) or {}).items():
+                if kv:
+                    out.setdefault(norm(kv[1]), (rel, ph))
+        return out
+
+    def recheck(self) -> dict:
+        """로컬 AI 재검사. PC가 꺼져 있으면 아무것도 하지 않는다."""
+        if not self.checker or not self.checker.ping():
+            return {"ai": "off"}
+        when = self._when()
+        excluded = moved = 0
+        try:
+            entries = self.store.unreviewed()
+            if entries:
+                res = self.checker.review([(s.kind, s.value, self.store.label_of(s.value)) for s in entries])
+                for i, reason in res.items():
+                    self.store.exclude(entries[i].value, reason or "AI 재검사", when)
+                    excluded += 1
+                self.store.mark_reviewed([s.value for s in entries])
+            uns = self.store.unsorted()
+            if uns:
+                idx = self._value_index()
+                groups: dict[str, list[tuple[str, str, str]]] = {}
+                for s in uns:
+                    hit = idx.get(norm(s.value))
+                    if hit:
+                        groups.setdefault(hit[0], []).append((hit[1], s.kind, s.value))
+                for rel, items in groups.items():
+                    full = self.vault.root / rel
+                    context = _split(full.read_text(encoding="utf-8"))[2] if full.exists() else ""
+                    picked = self.checker.classify(context, [(ph, k) for ph, k, _ in items], self.store.notes())
+                    for ph, _, value in items:
+                        note, label = picked.get(ph, ("", ""))
+                        note = self.store.safe_title(note) if note else None
+                        if note and self.store.move(value, note, "" if detect(label) else label, when):
+                            moved += 1
+        except CheckFailed:
+            return {"ai": "failed", "excluded": excluded, "moved": moved}
+        relinked = self.reconcile() if excluded or moved else 0
+        return {"ai": "ok", "excluded": excluded, "moved": moved, "relinked": relinked}

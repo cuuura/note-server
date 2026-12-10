@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         port = int(os.environ.get("NOTE_INTAKE_PORT", "12097"))
         intake = IntakeApp(settings)
         intake.start_worker()
+        intake.start_maintenance(float(os.environ.get("NOTE_RECHECK_MINUTES", "30")) * 60)
         uvicorn.run(intake.app(), host=settings.host, port=port, proxy_headers=True,
                     forwarded_allow_ips="*")
         return 0

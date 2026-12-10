@@ -1,9 +1,13 @@
-"""로컬 AI 보강 검사. 규칙 마스킹을 거친 텍스트를 로컬 모델(Ollama 호환 API)에 보내
-규칙이 놓친 비밀번호·인프라 정보를 찾아 한 번 더 가린다.
+"""로컬 AI(Ollama 호환 API). 집 안 PC에서 돈다. 세 가지 일을 한다.
 
-- 원본이 아니라 이미 가린 텍스트만 보낸다. 모델은 집 안(NAS나 PC)에서 돈다.
-- 모델이 찾은 값이 텍스트에 글자 그대로 있을 때만 가린다(모델이 지어낸 값은 버린다).
-- 모델이 응답하지 않으면 CheckFailed를 낸다. 이관은 이때 볼트에 넣지 않고 보류한다.
+1. find: 규칙 마스킹을 거친 텍스트에서 규칙이 놓친 비밀번호·IP·계정·고유식별정보를 찾는다.
+   모델이 찾은 값이 텍스트에 글자 그대로 있을 때만 쓴다(지어낸 값은 버린다).
+2. classify: 가린 자리(<IP-1> 등)가 어느 고객사·시스템의 값인지 문맥으로 판단해 비밀 노트 이름을 정한다.
+   값은 보내지 않고 자리표시자가 든 텍스트만 보낸다.
+3. review: 마스킹 사전의 값 중 비밀이 아닌 것(일반 단어, 제품 이름, 버전 번호)을 골라낸다.
+   값을 직접 봐야 하므로 사전 값을 보낸다. 모델은 집 안에서만 돈다.
+
+모델이 응답하지 않으면 CheckFailed를 낸다.
 """
 
 from __future__ import annotations
@@ -12,37 +16,83 @@ import json
 import re
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
 
-from .mask import LABEL
+from .mask import PLACEHOLDER
 
-KINDS = ("password", "ip", "host", "account", "path", "key", "other")
-_LABEL = {**LABEL, "key": "KEY", "other": "SECRET"}
-_PLACEHOLDER = re.compile(r"<[A-Z]+-\d+>")
+FIND_KINDS = ("password", "ip", "account", "id", "key")
 _CHUNK = 3000
 
-PROMPT = """너는 사내 기술 노트에서 외부로 나가면 안 되는 값을 찾는 검사기다.
+FIND_PROMPT = """너는 사내 기술 노트에서 외부로 나가면 안 되는 값을 찾는 검사기다.
 아래 텍스트에서 다음에 해당하는 값을 글자 그대로 뽑아라.
-- password: 비밀번호, 암호, 토큰, API 키, 시크릿 값
+- password: 비밀번호, 암호, 토큰, API 키, 시크릿 값, 그 밖에 접속에 쓰는 비밀 값
 - ip: IP 주소
-- host: 내부 서버 호스트명, 도메인, DB 이름(SID 포함)
-- account: 시스템 계정명, DB 사용자명
-- path: 서버의 설치·데이터 경로
+- account: 시스템 계정명, DB 사용자명, 로그인 ID
+- id: 주민등록번호, 사번, 학번, 고객 번호처럼 사람을 가려낼 수 있는 고유 번호
 - key: 개인키, 인증서 내용
-- other: 그 밖에 접속에 쓰이는 값(포트와 함께 쓴 접속 주소 등)
+다음은 뽑지 마라: 서버 호스트명, 도메인, DB 이름(SID), 설치·데이터 경로, 포트 번호,
+일반 단어, 제품 이름(Oracle, Tomcat 등), 명령어, 설명 문장, 버전 번호.
 <IP-1> 같은 꺾쇠 자리표시자는 이미 가린 값이니 뽑지 마라.
-일반 단어, 제품 이름(Oracle, Tomcat 등), 명령어, 설명 문장은 뽑지 마라.
 없으면 빈 목록을 돌려라.
 
 텍스트:
 """
 
-SCHEMA = {
+FIND_SCHEMA = {
     "type": "object",
     "properties": {"items": {"type": "array", "items": {
         "type": "object",
-        "properties": {"value": {"type": "string"}, "kind": {"type": "string", "enum": list(KINDS)}},
+        "properties": {"value": {"type": "string"}, "kind": {"type": "string", "enum": list(FIND_KINDS)}},
         "required": ["value", "kind"]}}},
+    "required": ["items"],
+}
+
+CLASSIFY_PROMPT = """너는 사내 기술 노트의 비밀값을 정리하는 분류기다.
+아래 텍스트의 꺾쇠 자리표시자(<IP-1>, <ACCOUNT-2> 등)는 가려 둔 비밀값이다.
+'분류할 자리'에 적힌 각 자리표시자가 어느 고객사·시스템의 값인지 문맥으로 판단해서
+그 값을 적어 둘 비밀 노트 이름(note)과 무슨 값인지 짧은 설명(label)을 정하라.
+- 기존 비밀 노트 중 맞는 것이 있으면 그 이름을 글자 그대로 쓴다.
+- 없으면 "고객사 + 시스템" 꼴로 새 이름을 짓는다. 예: A사 운영 WAS, A사 학사 DB, B사 VPN.
+- 이름과 설명에 IP, 계정명, 비밀번호 같은 값이나 자리표시자를 넣지 마라.
+- 어느 고객사·시스템인지 알 수 없으면 note를 빈 문자열로 둔다.
+- label 예: WAS 1 IP, DB 관리자 계정, DB 관리자 비밀번호.
+
+기존 비밀 노트:
+{notes}
+
+분류할 자리:
+{items}
+
+텍스트:
+{text}
+"""
+
+CLASSIFY_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"placeholder": {"type": "string"}, "note": {"type": "string"},
+                       "label": {"type": "string"}},
+        "required": ["placeholder", "note", "label"]}}},
+    "required": ["items"],
+}
+
+REVIEW_PROMPT = """아래는 사내 노트에서 비밀값으로 가려 둔 값 목록이다(번호, 종류, 값, 설명).
+이 중 비밀값이 아닌 것이 확실한 것만 골라라.
+- 비밀이 아닌 것: 일반 단어, 제품·명령어·옵션 이름, 버전 번호, 예시 값(example.com 등),
+  서버 호스트명, 도메인, 경로, DB 이름(SID).
+- 남길 것: 실제 IP 주소, 계정명, 비밀번호, 개인키, 주민번호·사번 같은 고유 번호.
+- 애매하면 남긴다. 고를 것이 없으면 빈 목록을 돌려라.
+
+목록:
+{items}
+"""
+
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"id": {"type": "integer"}, "reason": {"type": "string"}},
+        "required": ["id", "reason"]}}},
     "required": ["items"],
 }
 
@@ -51,18 +101,10 @@ class CheckFailed(Exception):
     pass
 
 
-@dataclass
-class CheckResult:
-    text: str
-    found: list[tuple[str, str]] = field(default_factory=list)  # (종류, 값) 비밀번호 제외
-    passwords: list[int] = field(default_factory=list)  # 비밀번호가 나온 줄 번호
-    count: int = 0
-
-
-def _chunks(text: str) -> list[str]:
+def _chunks(text: str, size: int = _CHUNK) -> list[str]:
     out, cur = [], ""
     for line in text.splitlines(keepends=True):
-        if cur and len(cur) + len(line) > _CHUNK:
+        if cur and len(cur) + len(line) > size:
             out.append(cur)
             cur = ""
         cur += line
@@ -78,24 +120,20 @@ class LocalChecker:
         self.timeout = timeout
         self._open = opener or urllib.request.urlopen
 
-    def _ask(self, chunk: str) -> list[tuple[str, str]]:
+    def _chat(self, prompt: str, schema: dict) -> list:
         body = json.dumps({
-            "model": self.model, "stream": False, "think": False, "format": SCHEMA,
+            "model": self.model, "stream": False, "think": False, "format": schema,
             "options": {"temperature": 0},
-            "messages": [{"role": "user", "content": PROMPT + chunk}],
+            "messages": [{"role": "user", "content": prompt}],
         }).encode()
         req = urllib.request.Request(self.url + "/api/chat", data=body, headers={"Content-Type": "application/json"})
         try:
             with self._open(req, timeout=self.timeout) as r:
                 data = json.loads(r.read().decode())
             items = json.loads(data["message"]["content"]).get("items", [])
-        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as e:
+        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError, AttributeError) as e:
             raise CheckFailed(f"로컬 AI 응답 없음: {e}") from e
-        out = []
-        for it in items if isinstance(items, list) else []:
-            if isinstance(it, dict) and isinstance(it.get("value"), str) and it.get("kind") in KINDS:
-                out.append((it["kind"], it["value"].strip()))
-        return out
+        return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
 
     def ping(self) -> bool:
         try:
@@ -104,35 +142,54 @@ class LocalChecker:
         except (urllib.error.URLError, TimeoutError, OSError):
             return False
 
-    def check(self, text: str, allow: set[str] | frozenset[str] = frozenset()) -> CheckResult:
+    def find(self, text: str, allow: set[str] | frozenset[str] = frozenset()) -> dict[str, str]:
+        """규칙이 놓친 값 -> 종류."""
         found: dict[str, str] = {}
         for chunk in _chunks(text):
-            for kind, value in self._ask(chunk):
-                if (len(value) < 4 or value in allow or _PLACEHOLDER.search(value)
-                        or value not in text or "\n" in value and kind != "key"):
+            for it in self._chat(FIND_PROMPT + chunk, FIND_SCHEMA):
+                value, kind = it.get("value"), it.get("kind")
+                if not isinstance(value, str) or kind not in FIND_KINDS:
+                    continue
+                value = value.strip()
+                if (len(value) < 4 or value in allow or PLACEHOLDER.search(value)
+                        or value not in text or ("\n" in value and kind != "key")):
                     continue
                 found.setdefault(value, kind)
-        return apply(text, found)
+        return found
 
+    def classify(self, text: str, items: list[tuple[str, str]], notes: list[str]) -> dict[str, tuple[str, str]]:
+        """items: (자리표시자 "IP-1", 종류). 돌려줌: 자리표시자 -> (비밀 노트 이름, 설명). 모르면 빠진다."""
+        if not items:
+            return {}
+        wanted = {ph for ph, _ in items}
+        # 자리표시자가 나오는 곳 둘레만 보낸다
+        lines = text.splitlines()
+        keep = set()
+        for i, line in enumerate(lines):
+            if any(f"<{ph}>" in line for ph in wanted):
+                keep.update(range(max(0, i - 3), min(len(lines), i + 4)))
+        ctx = "\n".join(lines[i] for i in sorted(keep))[:6000] or text[:6000]
+        prompt = CLASSIFY_PROMPT.format(
+            notes="\n".join(f"- {n}" for n in notes) or "(없음)",
+            items="\n".join(f"- <{ph}> ({kind})" for ph, kind in items),
+            text=ctx,
+        )
+        out = {}
+        for it in self._chat(prompt, CLASSIFY_SCHEMA):
+            ph = str(it.get("placeholder", "")).strip().strip("<>")
+            note, label = it.get("note"), it.get("label")
+            if ph in wanted and isinstance(note, str) and note.strip():
+                out[ph] = (note.strip(), label.strip() if isinstance(label, str) else "")
+        return out
 
-def apply(text: str, found: dict[str, str]) -> CheckResult:
-    """찾은 값을 긴 것부터 자리표시자로 바꾼다. 이미 쓰인 번호 다음부터 매긴다."""
-    res = CheckResult(text)
-    used: dict[str, int] = {}
-    for m in re.finditer(r"<([A-Z]+)-(\d+)>", text):
-        used[m.group(1)] = max(used.get(m.group(1), 0), int(m.group(2)))
-    for value in sorted(found, key=len, reverse=True):
-        kind = found[value]
-        if value not in res.text:
-            continue
-        label = _LABEL[kind]
-        used[label] = used.get(label, 0) + 1
-        ph = f"<{label}-{used[label]}>"
-        if kind == "password":
-            pos = res.text.find(value)
-            res.passwords.append(res.text.count("\n", 0, pos) + 1)
-        elif kind in ("ip", "host", "account", "path"):
-            res.found.append((kind, value))
-        res.count += res.text.count(value)
-        res.text = res.text.replace(value, ph)
-    return res
+    def review(self, entries: list[tuple[str, str, str]]) -> dict[int, str]:
+        """entries: (종류, 값, 설명). 돌려줌: 비밀이 아닌 항목 번호 -> 이유."""
+        out: dict[int, str] = {}
+        for start in range(0, len(entries), 40):
+            batch = entries[start:start + 40]
+            items = "\n".join(f"{start + i}. {k} | {v} | {lbl}" for i, (k, v, lbl) in enumerate(batch))
+            for it in self._chat(REVIEW_PROMPT.format(items=items), REVIEW_SCHEMA):
+                n = it.get("id")
+                if isinstance(n, int) and start <= n < start + len(batch):
+                    out[n] = str(it.get("reason", ""))[:100]
+        return out

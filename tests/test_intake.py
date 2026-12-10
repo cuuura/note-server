@@ -6,7 +6,7 @@ from note_server.config import Settings
 from note_server.core.errors import Problems
 from note_server.gateway.accounts import Accounts
 from note_server.intake.app import IntakeApp
-from note_server.masking.mask import Secret, mask
+from note_server.masking.mask import Masker, Secret, link
 
 from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
 
@@ -15,12 +15,16 @@ PW = "correct horse battery"
 
 def test_mask_dictionary_and_formats():
     secrets = [Secret("10.20.3.15", "ip", "A사 WAS 1 접속정보"), Secret("appadmin", "account", "A사 WAS 1 접속정보")]
-    text = "10.20.3.15 에 appadmin 으로 접속. 10.9.9.9 도 봄. password=Abc123! 메일 a@b.co 다시 10.9.9.9"
-    m = mask(text, secrets)
-    assert "[[A사 WAS 1 접속정보|<IP-1>]]" in m.text and "[[A사 WAS 1 접속정보|<ACCOUNT-1>]]" in m.text
-    assert m.text.count("<IP-2>") == 2  # 같은 값은 같은 번호
-    assert "Abc123" not in m.text and "<PASSWORD-1>" in m.text and "<EMAIL-1>" in m.text
-    assert m.new_values == [("ip", "10.9.9.9")] and m.passwords == [1]
+    text = ("10.20.3.15 에 appadmin 으로 접속. 10.9.9.9 도 봄. password=Abc123! 메일 a@b.co 다시 10.9.9.9 "
+            "호스트 was1.internal 경로 /u01/app")
+    m = Masker(secrets)
+    t = link(m.mask(text), {**m.notes(), "IP-2": "새 노트", "PASSWORD-1": "새 노트", "ID-1": "새 노트"})
+    assert "[[A사 WAS 1 접속정보|<IP-1>]]" in t and "[[A사 WAS 1 접속정보|<ACCOUNT-1>]]" in t
+    assert t.count("[[새 노트|<IP-2>]]") == 2  # 같은 값은 같은 번호
+    assert "Abc123" not in t and "[[새 노트|<PASSWORD-1>]]" in t and "[[새 노트|<ID-1>]]" in t
+    assert "was1.internal" in t and "/u01/app" in t  # 서버명·경로는 가리지 않는다
+    assert m.new_values() == {"IP-2": ("ip", "10.9.9.9"), "PASSWORD-1": ("password", "Abc123!"),
+                              "ID-1": ("id", "a@b.co")}
 
 
 def _app(vault, tmp_path):
@@ -52,10 +56,12 @@ def test_collect_flow_and_gateway_rejects_secret(vault, full, vault_dir, tmp_pat
     assert "[[A사 WAS 1 접속정보|<IP-1>]]" in text and "shot.png" in text and "project: '[[A사 차세대 시스템 구축]]'" in text
     raws = list((tmp_path / "raw").rglob("app.log"))
     assert raws and b"s3cret" in raws[0].read_bytes()  # 원본은 raw에만
+    # AI가 없으면 새 값은 비밀번호까지 값으로 '미분류'에 적고, 수집함에는 링크로 들어간다
     unsorted = (tmp_path / "private" / "미분류.md").read_text(encoding="utf-8")
-    assert "10.1.1.1" in unsorted
-    pending = (tmp_path / "private" / "등록 대기.md").read_text(encoding="utf-8")
-    assert "s3cret" not in pending and "3번째 줄" in pending
+    assert "10.1.1.1" in unsorted and "s3cret" in unsorted and "[[" + inbox[0].stem + "]]" in unsorted
+    assert "[[미분류|<IP-2>]]" in text and "[[미분류|<PASSWORD-1>]]" in text
+    assert "## 가린 값" in text and "- [[미분류]]:" in text
+    assert not (tmp_path / "private" / "등록 대기.md").exists()
     # 창구: 해시 목록에 있는 값을 쓰면 거부
     vault.secret_hashes_path = s.secret_hashes
     secs = {**HOWTO_SECTIONS, "절차": "appadmin 계정으로 접속"}

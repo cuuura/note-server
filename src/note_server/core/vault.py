@@ -165,20 +165,24 @@ class Vault:
             return frozenset()
         m = p.stat().st_mtime
         if m != self._hashes[0]:
-            self._hashes = (m, frozenset(x.strip() for x in p.read_text().splitlines() if x.strip()))
+            self._hashes = (m, frozenset(x.strip() for x in p.read_text(encoding="utf-8").splitlines() if x.strip()))
         return self._hashes[1]
 
     def _validate(self, note: Note) -> None:
-        errs = check_note(note, folder_titles=self._folder_titles, mask_allow=self.mask_allow)
         known = self._known_hashes()
+        # 입력 처리기가 비밀이 아니라고 뺀 값(제외 목록)은 형식 검사에서도 통과시킨다
+        allow = self.mask_allow | {x[6:] for x in known if x.startswith("allow:")}
+        errs = check_note(note, folder_titles=self._folder_titles, mask_allow=frozenset(allow))
         if known:
-            from ..masking.mask import tokens, value_hash
+            from ..masking.mask import line_hash, tokens, value_hash
 
-            if any(value_hash(t) in known for t in tokens(note.render())):
+            text = note.render()
+            logic_hits = sum(1 for ln in text.splitlines() if len(ln.strip()) >= 8 and line_hash(ln) in known)
+            if any(value_hash(t) in known for t in tokens(text)) or logic_hits >= 2:
                 errs.append(NoteError(
                     "known_secret",
-                    "비밀 노트에 등록된 값(IP·호스트명·계정명·경로)이 들어 있습니다. 값은 알려 주지 않습니다.",
-                    fix="사용자가 준 원문을 그대로 옮기지 말고 수집함의 가려진 사본(<IP-1>, [[비밀 노트]] 링크)을 쓰세요.",
+                    "비밀 노트에 등록된 값(IP·계정·비밀번호·고유식별정보·핵심 로직)이 들어 있습니다. 값은 알려 주지 않습니다.",
+                    fix="사용자가 준 원문을 그대로 옮기지 말고 수집함의 가려진 사본([[비밀 노트|<IP-1>]] 링크)을 쓰세요.",
                 ))
         if errs:
             raise Problems(errs)
@@ -228,7 +232,7 @@ class Vault:
         if rel.split("/", 1)[0] in SEALED_FOLDERS:
             return {
                 "ok": True, "path": rel, "title": PurePosixPath(rel).stem, "sealed": True,
-                "message": "비밀 노트입니다. 본문은 열람할 수 없습니다. 값은 사람이 Vaultwarden이나 PC에서 확인합니다.",
+                "message": "비밀 노트입니다. 본문은 열람할 수 없습니다. 값은 사람이 옵시디언에서 확인합니다.",
             }
         _, full = self._resolve(rel)
         data = full.read_bytes()

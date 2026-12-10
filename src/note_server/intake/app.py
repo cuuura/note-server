@@ -1,9 +1,11 @@
 """수집 페이지. 노트 서버 창구와 따로 도는 컨테이너다(`note-server intake`).
 
 - 원본은 NOTE_RAW_DIR에만 남는다. 볼트에도, AI에게도 가지 않는다.
-- 비밀 노트(NOTE_PRIVATE_DIR = 80-private)를 마스킹 사전으로 쓰고, 새로 본 IP는 '미분류'에,
-  비밀번호는 위치만 '등록 대기'에 남긴다. 창구는 이 폴더를 마운트하지 않는다.
-- 가린 사본을 00-inbox에 쓴다. 에이전트는 이 사본만 읽는다.
+- 비밀 노트(NOTE_PRIVATE_DIR = 80-private)를 마스킹 사전으로 쓴다. 새로 본 값(비밀번호 포함)은 로컬 AI가 고른
+  비밀 노트에 바로 적고, AI가 응답하지 않으면 '미분류'에 적는다. 창구는 이 폴더를 마운트하지 않는다.
+- 가린 사본을 00-inbox에 쓴다. 가린 자리는 비밀 노트 링크다. 에이전트는 이 사본만 읽는다.
+- 종류를 '핵심 로직'으로 고르면 볼트에 넣지 않고 80-private에 핵심 로직 노트로 둔다.
+  이후 수집물에 그 로직이 다시 나오면 그 부분을 링크로 바꾼다.
 - 로그인은 노트 서버 계정 중 검토자(reviewer) 계정. 계정 파일을 창구와 같이 본다.
 """
 
@@ -18,7 +20,6 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
-import yaml
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
@@ -29,9 +30,10 @@ from ..core.schema import INBOX
 from ..core.vault import Vault
 from ..gateway.accounts import Accounts
 from ..masking.llm import CheckFailed, LocalChecker
-from ..masking.mask import mask
+from ..masking.mask import link
 from ..masking.private import PrivateStore
 from .migrate import ImportQueue, unpack
+from .secrets import SecretFlow, _dump
 
 COOKIE = "note_collect"
 MAX_FILE = 5 * 1024 * 1024
@@ -79,9 +81,25 @@ class IntakeApp:
         self.raw = settings.raw_dir
         self.secure = settings.public_url.startswith("https://")
         self.private.export_hashes()
-        self.checker = (LocalChecker(settings.llm_url, settings.llm_model, settings.llm_timeout)
+        self._checker = (LocalChecker(settings.llm_url, settings.llm_model, settings.llm_timeout)
                         if settings.llm_url and settings.llm_model else None)
         self.queue = ImportQueue(self.raw, self.tz)
+        self.flow = SecretFlow(self.private, self.vault, self.raw, self._checker, settings.mask_allow, self.tz)
+        # WebDAV가 80-private를 볼트 안에 겹쳐 보여 줄 자리. 창구에서는 빈 폴더로 보인다.
+        try:
+            (self.vault.root / "80-private").mkdir(exist_ok=True)
+        except OSError:
+            pass
+
+    @property
+    def checker(self) -> LocalChecker | None:
+        return self._checker
+
+    @checker.setter
+    def checker(self, value: LocalChecker | None) -> None:
+        self._checker = value
+        if hasattr(self, "flow"):
+            self.flow.checker = value
 
     # --- 화면 ---
     def _page(self, body: str, status: int = 200) -> HTMLResponse:
@@ -118,7 +136,10 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
 <p class="meta">원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봅니다. 무엇을 남길지 한 줄 적어 주면 그대로 처리됩니다.</p>
 <form class="card" method="post" action="/collect" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{_csrf(sid)}">
-<label>메모와 지시 (예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로)</label><textarea name="memo" rows="6"></textarea>
+<label>종류</label><select name="kind"><option value="note">일반 자료 (수집함으로)</option>
+<option value="logic">핵심 로직 (비밀 노트로만 보관, AI에게 보이지 않음)</option></select>
+<label>핵심 로직 이름 (핵심 로직일 때만. 예: A사 로그인 로직)</label><input name="logic_title">
+<label>메모와 지시 (예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로. 핵심 로직이면 로직 본문)</label><textarea name="memo" rows="6"></textarea>
 <label>프로젝트</label><select name="project">{opts}</select>
 <label>파일 (로그·설정·텍스트, 사진. 최대 {MAX_FILES}개, 각 5MB)</label><input type="file" name="files" multiple>
 <button>넣기</button></form>
@@ -171,11 +192,19 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
             if len(data) > MAX_FILE:
                 return self._form(sid, f'<p class="err">{html.escape(f.filename)}: 5MB를 넘습니다.</p>')
             files.append((_safe_name(f.filename), data))
+        if str(form.get("kind", "")) == "logic":
+            res = self.add_logic(user.username, str(form.get("logic_title", "")), memo, files)
+            if "error" in res:
+                return self._form(sid, f'<p class="err">{html.escape(res["error"])}</p>')
+            return self._form(sid, f'<div class="card">핵심 로직으로 보관했습니다: <b>{html.escape(res["title"])}</b><br>'
+                                   '<span class="meta">볼트와 AI에는 들어가지 않습니다. 수집물에 다시 나오면 이 노트 링크로 바뀝니다.'
+                                   '</span></div>')
         res = self.process(user.username, memo, project if project in {
             p["title"] for p in self.vault.index.list(type="project")} else "", files)
+        ai = {"failed": " 로컬 AI가 응답하지 않아 새 값은 미분류에 적었습니다(PC가 켜지면 자동 정리).",
+              "off": ""}.get(res["ai"], "")
         return self._form(sid, f'<div class="card">넣었습니다: <b>{html.escape(res["title"])}</b><br>'
-                               f'<span class="meta">가린 값 {res["masked"]}개'
-                               + (f', 비밀번호 {res["passwords"]}건은 등록 대기에 위치만 남김' if res["passwords"] else "")
+                               f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}'
                                + "</span></div>")
 
     async def health(self, request: Request) -> Response:
@@ -195,9 +224,9 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
             used.add(n)
             (raw / n).write_bytes(data)
 
-        secrets_ = self.private.secrets()
+        masker = self.flow.masker()
         allow = self.settings.mask_allow
-        parts, total, linked, new_vals, pw_total = [], 0, set(), [], 0
+        parts = []
         sources = [("memo.txt", memo)] if memo else []
         attachments = []
         for name, data in files:
@@ -209,53 +238,65 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
                 sources.append((name, text))
         ai_state = "off" if not self.checker else "ok"
         for name, text in sources:
-            m = mask(text, secrets_, allow)
-            masked_text, n_masked = m.text, sum(m.counts.values())
-            pw_lines = list(m.passwords)
+            masked_text = masker.mask(text)
             if self.checker and ai_state == "ok":
                 try:
-                    c = self.checker.check(masked_text, allow)
-                    masked_text, n_masked = c.text, n_masked + c.count
-                    pw_lines += c.passwords
-                    self.private.record_ai(c.found, f"{rid}/{name}", now.strftime("%Y-%m-%d %H:%M"))
+                    masked_text = masker.add(masked_text, self.checker.find(masked_text, allow))
                 except CheckFailed:
                     ai_state = "failed"
-            total += n_masked
-            linked |= m.linked
-            new_vals += [v for v in m.new_values if v not in new_vals]
-            if pw_lines:
-                pw_total += len(pw_lines)
-                self.private.record([], sorted(set(pw_lines)), f"{rid}/{name}", now.strftime("%Y-%m-%d %H:%M"))
             if name == "memo.txt":
                 parts.append(("지시", masked_text.strip()))
             else:
-                parts.append((f"첨부: {mask(name, secrets_, allow).text}", _fence(masked_text)))
-        if new_vals:
-            self.private.record(new_vals, [], rid, now.strftime("%Y-%m-%d %H:%M"))
+                parts.append((f"첨부: {masker.mask(name)}", _fence(masked_text)))
         if attachments:
             parts.append(("본문을 읽지 못한 첨부", "\n".join(
-                f"- {mask(a, secrets_, allow).text} (원본은 서버에만 있음. 사진의 글자 인식은 아직 지원하지 않음)"
+                f"- {masker.mask(a)} (원본은 서버에만 있음. 사진의 글자 인식은 아직 지원하지 않음)"
                 for a in attachments)))
 
         first = (memo.splitlines()[0] if memo else (files[0][0] if files else "수집"))
-        short = mask(first, secrets_, allow).text
+        short = masker.mask(first)
         short = re.sub(r"[\[\]|#^\\/:*?\"<>]", " ", short)
         short = re.sub(r"\s+", " ", short).strip()[:40] or "수집"
         title = f"{now.strftime('%Y-%m-%d %H%M')} {short}"
+        body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
+        new_notes, failed = self.flow.resolve(masker.new_values(), body, f"[[{title}]]",
+                                              use_ai=ai_state == "ok")
+        if failed:
+            ai_state = "failed"
+        body = link(body, {**masker.notes(), **new_notes})
         props = {"type": "inbox", "status": "new", "source": "수집 페이지", "raw": rid, "author": username,
                  "created": now.isoformat(timespec="seconds")}
         if project:
             props["project"] = f"[[{project}]]"
-        if linked:
-            props["secrets"] = [f"[[{t}]]" for t in sorted(linked)]
-        props["masked"] = total
+        props["masked"] = masker.total
         props["ai_check"] = ai_state
-        fm = yaml.safe_dump(props, allow_unicode=True, sort_keys=False).strip()
-        body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
-        text = f"---\n{fm}\n---\n\n{body}\n"
         rel = f"{INBOX}/{title}.md"
+        self.flow.save_mapping(rid, masker.mapping)
+        text = self.flow.render(f"---\n{_dump(props)}\n---\n\n{body}\n", masker.mapping, inbox=True)
         self.vault.system_write(rel, text, username, f"수집: {rel}", expect=None)
-        return {"path": rel, "title": title, "raw": rid, "masked": total, "passwords": pw_total, "ai": ai_state}
+        return {"path": rel, "title": title, "raw": rid, "masked": masker.total, "ai": ai_state}
+
+    def add_logic(self, username: str, title: str, memo: str, files: list[tuple[str, bytes]]) -> dict:
+        """핵심 로직: 원본 폴더와 80-private에만 둔다."""
+        texts = [memo] if memo.strip() else []
+        for _, data in files:
+            t = _decode(data)
+            if t is not None and b"\x00" not in data[:4096]:
+                texts.append(t)
+        text = "\n\n".join(x.strip() for x in texts if x.strip())
+        if not text:
+            return {"error": "로직 본문(메모나 텍스트 파일)을 넣어 주세요."}
+        now = datetime.now(self.tz)
+        name = self.private.safe_title(title) if title.strip() else None
+        if title.strip() and not name:
+            return {"error": "이름에 쓸 수 없는 글자나 비밀값이 있습니다. 다른 이름을 적어 주세요."}
+        name = name or f"핵심 로직 {now.strftime('%Y-%m-%d %H%M')}"
+        rid = now.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+        raw = self.raw / now.strftime("%Y/%m") / rid
+        raw.mkdir(parents=True, exist_ok=True)
+        (raw / "logic.txt").write_text(text, encoding="utf-8")
+        self.private.add_logic(name, text, f"{username} 수집 {rid}", now.strftime("%Y-%m-%d %H:%M"))
+        return {"title": name, "raw": rid}
 
     # --- 기존 노트 이관 ---
     def _import_page(self, sid: str, notice: str = "") -> HTMLResponse:
@@ -364,42 +405,62 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
             item["status"], item["note"] = "held", "로컬 AI가 설정되지 않음"
             return item
         allow = self.settings.mask_allow
-        # 첫 줄에 원래 경로를 붙여 경로 속 고객명·호스트명도 같이 가린다
-        m = mask(f"{item['rel']}\n{text}", self.private.secrets(), allow)
+        masker = self.flow.masker()
+        # 첫 줄에 원래 경로를 붙여 경로 속 값도 같이 가린다
+        masked = masker.mask(f"{item['rel']}\n{text}")
         try:
-            c = self.checker.check(m.text, allow)
+            masked = masker.add(masked, self.checker.find(masked, allow))
         except CheckFailed:
             item["status"], item["note"] = "held", "로컬 AI 응답이 없어 보류. PC와 Ollama가 켜져 있는지 확인하세요."
             return item
         source = f"import/{state['id']}/{item['rel']}"
-        if m.new_values:
-            self.private.record(m.new_values, [], source, when)
-        pw = sorted({max(1, n - 1) for n in set(m.passwords) | set(c.passwords)})
-        if pw:
-            self.private.record([], pw, source, when)
-        self.private.record_ai(c.found, source, when)
-
-        original, _, body = c.text.partition("\n")
+        original, _, body = masked.partition("\n")
         short = re.sub(r"[\[\]|#^\\/:*?\"<>]", " ", PurePosixPath(original).stem)
         short = re.sub(r"\s+", " ", short).strip()[:50] or "노트"
-        _, rel = self._unique_inbox(f"이관 {short}")
+        title, rel = self._unique_inbox(f"이관 {short}")
+        md_body = (f"## 지시\n\n기존 노트 이관. 내용을 읽고 맞는 종류의 노트로 다시 정리해 주세요. "
+                   f"원래 위치는 `{original}`입니다.\n\n## 원본 노트 (가린 사본)\n\n{_fence(body)}\n")
+        new_notes, _ = self.flow.resolve(masker.new_values(), md_body, f"[[{title}]]", use_ai=True)
+        md_body = link(md_body, {**masker.notes(), **new_notes})
         props = {"type": "inbox", "status": "new", "source": "기존 노트 이관", "raw": source,
                  "author": state["user"], "created": now.isoformat(timespec="seconds"), "original": original}
         if state.get("project"):
             props["project"] = f"[[{state['project']}]]"
-        if m.linked:
-            props["secrets"] = [f"[[{t}]]" for t in sorted(m.linked)]
-        props["masked"] = sum(m.counts.values()) + c.count
+        props["masked"] = masker.total
         props["ai_check"] = "ok"
-        fm = yaml.safe_dump(props, allow_unicode=True, sort_keys=False).strip()
-        md = (f"---\n{fm}\n---\n\n## 지시\n\n기존 노트 이관. 내용을 읽고 맞는 종류의 노트로 다시 정리해 주세요. "
-              f"원래 위치는 `{original}`입니다.\n\n## 원본 노트 (가린 사본)\n\n{_fence(body)}\n")
+        self.flow.save_mapping(source, masker.mapping)
+        md = self.flow.render(f"---\n{_dump(props)}\n---\n\n{md_body}", masker.mapping, inbox=True)
         self.vault.system_write(rel, md, state["user"], f"이관: {rel}", expect=None)
         item["status"], item["note"], item["inbox"] = "done", "", rel
         return item
 
     def start_worker(self):
         return self.queue.worker(self.handle_import)
+
+    def start_maintenance(self, every: float = 1800):
+        """예전 노트 한 번 정리, 이후 PC(로컬 AI)가 켜져 있을 때마다 사전 재검사."""
+        import threading
+        import time
+
+        def loop():
+            try:
+                n = self.flow.migrate()
+                if n:
+                    print(f"예전 수집함 노트 비밀값 정리: {n}건", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"비밀값 정리 오류: {type(e).__name__}: {e}", flush=True)
+            while every > 0:
+                try:
+                    r = self.flow.recheck()
+                    if r.get("excluded") or r.get("moved"):
+                        print(f"비밀값 재검사: {r}", flush=True)
+                except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
+                    print(f"비밀값 재검사 오류: {type(e).__name__}: {e}", flush=True)
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, name="note-secrets", daemon=True)
+        t.start()
+        return t
 
     def app(self) -> Starlette:
         return Starlette(routes=[

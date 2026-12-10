@@ -1,35 +1,41 @@
-"""80-private 비밀 노트 저장소. 입력 처리기만 마운트한다(노트 서버 창구는 이 폴더를 보지 못한다).
+"""80-private 비밀 노트 저장소. 입력 처리기만 쓴다(노트 서버 창구는 이 폴더를 보지 못한다).
+기기에는 WebDAV로 볼트 안 80-private 폴더에 읽기 전용으로 내려간다.
 
-비밀 노트 형식 (사람이 옵시디언이나 서버에서 직접 쓴다):
+비밀 노트 형식 (입력 처리기가 자동으로 만들고 채운다. NAS 안에서는 평문):
 
     ---
-    ip: [10.0.0.1, 10.0.0.2]
-    host: [was1.internal]
+    type: secret
+    ip: [10.0.0.1]
     account: [appadmin]
-    path: [/u01/app]
+    password: [...]
     ---
-    자유 메모
+    - WAS 1 IP: `10.0.0.1` · 2026-12-10 09:30 · [[수집함 노트]]
 
-- 이 값들이 마스킹 사전이 된다. 수집물에 나오면 이 노트로의 링크로 바뀐다.
-- 사전에 없던 IP가 수집물에서 나오면 '미분류' 노트에 자동으로 쌓인다. 나중에 맞는 노트로 옮긴다.
-- 비밀번호는 값을 어디에도 적지 않는다. '등록 대기' 노트에 원본 위치만 남기고, 사람이 Vaultwarden에 넣는다.
-- 창구가 저장 때 다시 검사하도록 값의 해시만 공유 파일로 내보낸다.
+- 속성 값(ip, account, password, id, key, conn)이 마스킹 사전이다. 수집물에 나오면 이 노트로의 링크로 바뀐다.
+- 노트 이름에는 값을 넣지 않는다. 링크 제목(노트 이름)은 에이전트에게 보인다.
+- 핵심 로직 노트(type: logic)는 본문이 곧 값이다. 수집물에 다시 나오면 그 부분이 이 노트 링크로 바뀐다.
+- '미분류'는 로컬 AI가 응답하지 않을 때만 쓰는 임시함이다. AI가 돌아오면 맞는 노트로 옮긴다.
+- '제외 목록'은 AI가 비밀이 아니라고 뺀 값이다. 다시 사전에 들어오지 않는다.
+- 창구가 저장 때 다시 검사하도록 값의 해시(와 제외 값)만 공유 파일로 내보낸다.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
 
 import yaml
 
-from .mask import SECRET_KINDS, Secret, value_hash
+from .detect import detect
+from .mask import DICT_KINDS, Secret, line_hash, logic_lines, norm, value_hash
 
 UNSORTED = "미분류"
-PENDING = "등록 대기"
-AI_FOUND = "AI 검출"
+EXCLUDE = "제외 목록"
+RESERVED = {UNSORTED, EXCLUDE, "등록 대기", "AI 검출"}
+_BAD_TITLE = re.compile(r"[\[\]|#^\\/:*?\"<>\n\r\t]")
 
 
 def _split(text: str) -> tuple[dict, str]:
@@ -44,6 +50,11 @@ def _split(text: str) -> tuple[dict, str]:
     return {}, text
 
 
+def _join(props: dict, body: str) -> str:
+    fm = yaml.safe_dump(props, allow_unicode=True, sort_keys=False, width=1000).strip() if props else ""
+    return (f"---\n{fm}\n---\n\n" if fm else "") + body.strip() + "\n"
+
+
 def _atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
@@ -52,68 +63,209 @@ def _atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _vals(props: dict, kind: str) -> list[str]:
+    v = props.get(kind) or []
+    return [str(x) for x in (v if isinstance(v, list) else [v]) if x not in (None, "")]
+
+
+def _code(value: str) -> str:
+    return "`` " + value + " ``" if "`" in value else f"`{value}`"
+
+
 class PrivateStore:
     def __init__(self, root: Path, hash_file: Path | None = None):
         self.root = root
         self.hash_file = hash_file
-        self._lock = threading.Lock()
+        self.lock = threading.RLock()
+
+    # --- 읽기 ---
+    def _files(self) -> list[Path]:
+        if not self.root.exists():
+            return []
+        return [p for p in sorted(self.root.rglob("*.md"))
+                if not any(part.startswith(".") for part in p.relative_to(self.root).parts)]
+
+    def _path(self, title: str) -> Path:
+        found = next((p for p in self._files() if p.stem == title), None)
+        return found or self.root / f"{title}.md"
+
+    def _read(self, title: str) -> tuple[dict, str]:
+        p = self._path(title)
+        return _split(p.read_text(encoding="utf-8")) if p.exists() else ({}, "")
+
+    def notes(self) -> list[str]:
+        """값을 담는 비밀 노트 이름(임시함·핵심 로직 제외). AI 분류의 후보."""
+        out = []
+        for p in self._files():
+            props, _ = _split(p.read_text(encoding="utf-8"))
+            if p.stem not in RESERVED and props.get("type") != "logic":
+                out.append(p.stem)
+        return out
 
     def secrets(self) -> list[Secret]:
         out = []
-        if not self.root.exists():
-            return out
-        for p in sorted(self.root.rglob("*.md")):
-            if any(part.startswith(".") for part in p.relative_to(self.root).parts):
+        for p in self._files():
+            if p.stem == EXCLUDE:
                 continue
-            props, _ = _split(p.read_text(encoding="utf-8"))
-            for kind in SECRET_KINDS:
-                vals = props.get(kind) or []
-                for v in vals if isinstance(vals, list) else [vals]:
-                    if v not in (None, ""):
-                        out.append(Secret(str(v), kind, p.stem))
+            props, body = _split(p.read_text(encoding="utf-8"))
+            if props.get("type") == "logic":
+                if body.strip():
+                    out.append(Secret(body.strip(), "logic", p.stem))
+                continue
+            for kind in DICT_KINDS:
+                out.extend(Secret(v, kind, p.stem) for v in _vals(props, kind))
         return out
 
-    def _append(self, title: str, kind: str | None, values: list[str], log: list[str]) -> None:
-        p = self.root / f"{title}.md"
-        props, body = _split(p.read_text(encoding="utf-8")) if p.exists() else ({}, "")
-        if kind:
-            cur = props.get(kind) or []
-            cur = cur if isinstance(cur, list) else [cur]
-            for v in values:
-                if v not in cur:
-                    cur.append(v)
-            props[kind] = cur
-        body = (body.rstrip() + "\n" + "\n".join(log)).strip() + "\n"
-        fm = yaml.safe_dump(props, allow_unicode=True, sort_keys=False).strip() if props else ""
-        _atomic(p, (f"---\n{fm}\n---\n\n" if fm else "") + body)
+    def excluded(self) -> set[str]:
+        props, _ = self._read(EXCLUDE)
+        return {norm(v) for v in _vals(props, "values")}
 
-    def record(self, new_values: list[tuple[str, str]], password_lines: list[int], source: str, when: str) -> None:
-        with self._lock:
-            by_kind: dict[str, list[str]] = {}
-            for kind, v in new_values:
-                by_kind.setdefault(kind, []).append(v)
-            for kind, vals in by_kind.items():
-                self._append(UNSORTED, kind, vals,
-                             [f"- {when} {kind} {len(vals)}개 추가 (출처: {source}). 맞는 비밀 노트로 옮겨 주세요."])
-            if password_lines:
-                lines = ", ".join(map(str, password_lines))
-                self._append(PENDING, None, [],
-                             [f"- {when} 비밀번호로 보이는 값 {len(password_lines)}건: 원본 {source}, {lines}번째 줄. "
-                              "Vaultwarden에 등록한 뒤 이 줄을 지우세요."])
+    def find(self, value: str) -> str | None:
+        n = norm(value)
+        return next((s.note for s in self.secrets() if s.kind != "logic" and norm(s.value) == n), None)
+
+    # --- 이름 ---
+    def safe_title(self, name: str) -> str | None:
+        """AI가 지은 비밀 노트 이름을 다듬는다. 값이 들어 있거나 쓸 수 없으면 None."""
+        t = re.sub(r"\s+", " ", _BAD_TITLE.sub(" ", name or "")).strip(" .")[:40].strip()
+        if len(t) < 2 or t in RESERVED or detect(t):
+            return None
+        low = t.lower()
+        for s in self.secrets():
+            if s.kind != "logic" and len(s.value) >= 3 and norm(s.value) in low:
+                return None
+        return t
+
+    # --- 쓰기 ---
+    def add(self, entries: list[tuple[str, str, str, str]], source: str, when: str) -> None:
+        """entries: (비밀 노트, 종류, 값, 설명). 노트가 없으면 만든다. 바로 마스킹 사전이 된다."""
+        if not entries:
+            return
+        with self.lock:
+            excluded = self.excluded()
+            by_note: dict[str, list[tuple[str, str, str]]] = {}
+            for note, kind, value, label in entries:
+                if norm(value) in excluded:
+                    continue
+                by_note.setdefault(note, []).append((kind, value, label))
+            for note, items in by_note.items():
+                p = self._path(note)
+                props, body = self._read(note)
+                props.setdefault("type", "secret")
+                lines = []
+                for kind, value, label in items:
+                    cur = _vals(props, kind)
+                    if any(norm(v) == norm(value) for v in cur):
+                        continue
+                    props[kind] = cur + [value]
+                    lines.append(f"- {label or kind}: {_code(value)} · {when} · {source}")
+                if lines:
+                    _atomic(p, _join(props, body.rstrip() + "\n" + "\n".join(lines)))
             self.export_hashes()
 
-    def record_ai(self, found: list[tuple[str, str]], source: str, when: str) -> None:
-        """로컬 AI가 찾은 값은 오탐이 섞일 수 있어 사전(속성)에 바로 넣지 않고 본문 목록으로 둔다.
-        사람이 맞는 비밀 노트의 속성으로 옮기면 그때부터 사전이 된다."""
-        if not found:
-            return
-        with self._lock:
-            lines = [f"- {when} 출처 {source}: " + ", ".join(f"{k} `{v}`" for k, v in found)]
-            self._append(AI_FOUND, None, [], lines)
+    def move(self, value: str, to_note: str, label: str, when: str) -> bool:
+        """값을 다른 비밀 노트로 옮긴다(미분류 -> 맞는 노트)."""
+        with self.lock:
+            n = norm(value)
+            for p in self._files():
+                props, body = _split(p.read_text(encoding="utf-8"))
+                for kind in DICT_KINDS:
+                    cur = _vals(props, kind)
+                    if any(norm(v) == n for v in cur):
+                        if p.stem == to_note:
+                            return False
+                        props[kind] = [v for v in cur if norm(v) != n]
+                        if not props[kind]:
+                            del props[kind]
+                        src = re.search(r"·\s*(\[\[[^\]]+\]\]|\S+)\s*$", next(
+                            (ln for ln in body.splitlines() if value in ln), "")) if body else None
+                        body = "\n".join(ln for ln in body.splitlines() if value not in ln)
+                        _atomic(p, _join(props, body))
+                        self.add([(to_note, kind, value, label)], src.group(1) if src else f"{p.stem}에서 옮김",
+                                 when)
+                        return True
+            return False
+
+    def exclude(self, value: str, reason: str, when: str) -> None:
+        """비밀이 아닌 값: 사전에서 빼고 제외 목록에 남긴다. 비밀번호였다면 노트 본문에 참고로 남긴다."""
+        with self.lock:
+            n = norm(value)
+            for p in self._files():
+                if p.stem == EXCLUDE:
+                    continue
+                props, body = _split(p.read_text(encoding="utf-8"))
+                changed = False
+                for kind in DICT_KINDS:
+                    cur = _vals(props, kind)
+                    if any(norm(v) == n for v in cur):
+                        props[kind] = [v for v in cur if norm(v) != n]
+                        if not props[kind]:
+                            del props[kind]
+                        changed = True
+                if changed:
+                    _atomic(p, _join(props, body.rstrip() + f"\n- 사전에서 뺌: {_code(value)} · {when} · {reason}"))
+            props, body = self._read(EXCLUDE)
+            cur = _vals(props, "values")
+            if not any(norm(v) == n for v in cur):
+                props["type"] = "secret-exclude"
+                props["values"] = cur + [value]
+                _atomic(self._path(EXCLUDE), _join(props, body.rstrip() + f"\n- {_code(value)} · {when} · {reason}"))
+            self.export_hashes()
+
+    def add_logic(self, title: str, text: str, source: str, when: str) -> str:
+        with self.lock:
+            props = {"type": "logic", "added": when, "source": source}
+            _atomic(self._path(title), _join(props, text.strip()))
+            self.export_hashes()
+            return title
+
+    # --- 재검사 기록 ---
+    def _reviewed_path(self) -> Path:
+        return self.root / ".reviewed"
+
+    def unreviewed(self) -> list[Secret]:
+        p = self._reviewed_path()
+        done = set(p.read_text().split()) if p.exists() else set()
+        return [s for s in self.secrets() if s.kind in ("ip", "account", "id", "password")
+                and value_hash(s.value) not in done]
+
+    def mark_reviewed(self, values: list[str]) -> None:
+        with self.lock:
+            p = self._reviewed_path()
+            done = set(p.read_text().split()) if p.exists() else set()
+            done.update(value_hash(v) for v in values)
+            _atomic(p, "\n".join(sorted(done)) + "\n")
+
+    def label_of(self, value: str) -> str:
+        for p in self._files():
+            for ln in p.read_text(encoding="utf-8").splitlines():
+                if ln.startswith("- ") and f"`{value}`" in ln:
+                    return ln[2:].split(":", 1)[0]
+        return ""
+
+    def source_of(self, value: str) -> str | None:
+        """미분류 값이 처음 나온 수집함 노트 이름."""
+        for ln in self._read(UNSORTED)[1].splitlines():
+            if f"`{value}`" in ln:
+                m = re.search(r"\[\[([^\]|]+)\]\]", ln)
+                return m.group(1) if m else None
+        return None
+
+    def unsorted(self) -> list[Secret]:
+        props, _ = self._read(UNSORTED)
+        return [Secret(v, k, UNSORTED) for k in DICT_KINDS for v in _vals(props, k)]
 
     def export_hashes(self) -> int:
+        """창구용 공유 파일: 값 해시, 핵심 로직 줄 해시(L...), 제외 값(allow:...)."""
         if not self.hash_file:
             return 0
-        hashes = sorted({value_hash(s.value) for s in self.secrets()})
-        _atomic(self.hash_file, "\n".join(hashes) + ("\n" if hashes else ""))
-        return len(hashes)
+        lines = set()
+        for s in self.secrets():
+            if s.kind == "logic":
+                lines.update(line_hash(x) for x in logic_lines(s.value))
+            else:
+                lines.add(value_hash(s.value))
+        props, _ = self._read(EXCLUDE)
+        allow = sorted("allow:" + v for v in _vals(props, "values") if "\n" not in v)
+        _atomic(self.hash_file, "\n".join(sorted(lines) + allow) + "\n")
+        return len(lines)

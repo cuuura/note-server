@@ -2,16 +2,19 @@ import io
 import json
 import zipfile
 
-from note_server.masking.llm import CheckFailed, LocalChecker, apply
+from note_server.masking.llm import CheckFailed, LocalChecker
 
 from .test_intake import _app
 
 
 class FakeOllama:
-    """/api/chat에 정해진 답을 주는 가짜 로컬 모델."""
+    """/api/chat에 정해진 답을 주는 가짜 로컬 모델.
+    answers: 찾을 값 -> 종류, notes: 종류 -> 비밀 노트 이름(분류), drop: 재검사에서 뺄 값."""
 
-    def __init__(self, answers=None, down=False):
+    def __init__(self, answers=None, down=False, notes=None, drop=()):
         self.answers = answers or {}
+        self.notes = notes or {}
+        self.drop = set(drop)
         self.down = down
         self.seen = []
 
@@ -23,8 +26,23 @@ class FakeOllama:
         body = json.loads(req.data)
         text = body["messages"][0]["content"]
         self.seen.append(text)
-        items = [{"value": v, "kind": k} for v, k in self.answers.items() if v in text]
-        items.append({"value": "지어낸값1234", "kind": "password"})  # 텍스트에 없는 값은 버려야 함
+        fields = body["format"]["properties"]["items"]["items"]["properties"]
+        if "placeholder" in fields:  # 분류
+            import re
+
+            part = text.split("분류할 자리:")[1].split("텍스트:")[0]
+            items = [{"placeholder": ph, "note": self.notes.get(kind, ""), "label": f"{kind} 값"}
+                     for ph, kind in re.findall(r"<([A-Z]+-\d+)> \((\w+)\)", part)]
+        elif "id" in fields:  # 재검사
+            items = []
+            for line in text.split("목록:")[1].splitlines():
+                if "|" in line:
+                    n, rest = line.split(".", 1)
+                    if rest.split("|")[1].strip() in self.drop:
+                        items.append({"id": int(n), "reason": "제품 이름"})
+        else:
+            items = [{"value": v, "kind": k} for v, k in self.answers.items() if v in text]
+            items.append({"value": "지어낸값1234", "kind": "password"})  # 텍스트에 없는 값은 버려야 함
         return _Resp({"message": {"content": json.dumps({"items": items})}})
 
 
@@ -44,16 +62,10 @@ class _Resp:
         return False
 
 
-def test_apply_numbers_after_existing():
-    r = apply("<HOST-1> 와 db-prod-01 과 P@ssw0rd!", {"db-prod-01": "host", "P@ssw0rd!": "password"})
-    assert r.text == "<HOST-1> 와 <HOST-2> 과 <PASSWORD-1>"
-    assert r.found == [("host", "db-prod-01")] and r.passwords == [1]
-
-
 def test_checker_ignores_invented_values():
-    fake = FakeOllama({"orcl19": "host"})
-    r = LocalChecker("http://pc:11434", "m", opener=fake).check("SID는 orcl19 입니다")
-    assert r.text == "SID는 <HOST-1> 입니다" and "지어낸값1234" not in json.dumps(r.found)
+    fake = FakeOllama({"Tiger#2024": "password"})
+    r = LocalChecker("http://pc:11434", "m", opener=fake).find("암호는 Tiger#2024 입니다")
+    assert r == {"Tiger#2024": "password"}
 
 
 def _zip(files):
@@ -66,7 +78,7 @@ def _zip(files):
 
 def test_import_masks_with_ai_and_holds_when_down(vault, vault_dir, tmp_path):
     app, s = _app(vault, tmp_path)
-    fake = FakeOllama({"orcl19": "host", "Tiger#2024": "password"})
+    fake = FakeOllama({"Tiger#2024": "password"}, notes={"password": "A사 학사 DB"})
     app.checker = LocalChecker("http://pc:11434", "m", opener=fake)
     data = _zip({
         "A사/DB 접속.md": "---\ntags: [db]\n---\n# DB\n10.20.3.15 에 appadmin 으로. SID orcl19, 암호 Tiger#2024\n",
@@ -82,12 +94,14 @@ def test_import_masks_with_ai_and_holds_when_down(vault, vault_dir, tmp_path):
     done = [it for it in app.queue.batches()[0]["items"] if it["status"] == "done"]
     assert len(done) == 1
     text = (vault_dir / done[0]["inbox"]).read_text(encoding="utf-8")
-    for leak in ("10.20.3.15", "appadmin", "orcl19", "Tiger#2024"):
+    for leak in ("10.20.3.15", "appadmin", "Tiger#2024"):
         assert leak not in text
+    assert "SID orcl19" in text  # DB 이름은 가리지 않는다
     assert "[[A사 WAS 1 접속정보|<IP-1>]]" in text and "ai_check: ok" in text and "원래 위치는 `A사/DB 접속.md`" in text
-    assert all("10.20.3.15" not in t for t in fake.seen)  # 모델에도 가린 텍스트만 간다
-    ai = (tmp_path / "private" / "AI 검출.md").read_text(encoding="utf-8")
-    assert "orcl19" in ai and "Tiger" not in ai
+    assert "[[A사 학사 DB|<PASSWORD-1>]]" in text
+    assert all("10.20.3.15" not in t and "Tiger#2024" not in t for t in fake.seen[1:])  # 분류에는 값을 안 보낸다
+    db = (tmp_path / "private" / "A사 학사 DB.md").read_text(encoding="utf-8")
+    assert "Tiger#2024" in db and "type: secret" in db
     raw = tmp_path / "raw" / "import" / state["id"] / "files" / "A사" / "DB 접속.md"
     assert b"Tiger#2024" in raw.read_bytes()
 
@@ -108,7 +122,7 @@ def test_import_masks_with_ai_and_holds_when_down(vault, vault_dir, tmp_path):
 
 def test_checker_down_raises():
     try:
-        LocalChecker("http://pc:11434", "m", opener=FakeOllama(down=True)).check("abc")
+        LocalChecker("http://pc:11434", "m", opener=FakeOllama(down=True)).find("abc")
         raise AssertionError
     except CheckFailed:
         pass

@@ -91,7 +91,7 @@ TYPES: dict[str, TypeSpec] = {
     "entity": TypeSpec(
         CONCEPTS, ("customer", "credentials"), ("역할", "OS·버전", "주요 서비스", "접속 정보 출처"),
         description="서버·시스템 대상 노트. 이름: 고객사 + 역할 (예: A사 운영 WAS 1). "
-        "'접속 정보 출처'에는 접속 정보를 받은 날짜·경로·부서를 쓴다(값은 쓰지 않는다). credentials에는 Vaultwarden 항목 이름만 쓴다.",
+        "'접속 정보 출처'에는 접속 정보를 받은 날짜·경로·부서를 쓴다(값은 쓰지 않는다). credentials에는 수집함 사본에 있던 비밀 노트 링크(예: [[A사 운영 WAS]])만 쓴다. 서버명·경로·DB 이름은 본문에 써도 된다.",
         link_props={"customer": CUSTOMERS},
     ),
     "customer": TypeSpec(

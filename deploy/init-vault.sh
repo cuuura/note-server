@@ -7,7 +7,7 @@ GID_=${3:-1000}
 
 mkdir -p "$VAULT"
 cd "$VAULT"
-for d in 00-inbox 10-notes 15-concepts 20-projects 25-customers 30-hubs 40-logs 50-schedule 90-meta; do
+for d in 00-inbox 10-notes 15-concepts 20-projects 25-customers 30-hubs 40-logs 50-schedule 80-private 90-meta; do
   mkdir -p "$d"
 done
 [ -f .gitignore ] || printf '.note-server.lock\n.tmp-*\n.obsidian/workspace*.json\n' > .gitignore

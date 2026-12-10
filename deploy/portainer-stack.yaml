@@ -56,10 +56,14 @@ services:
       DUFS_AUTH: "${WEBDAV_USER}:${WEBDAV_PASSWORD_HASH}@/:${WEBDAV_PERM:-ro}"
       DUFS_ALLOW_UPLOAD: ${WEBDAV_ALLOW_WRITE:-false}
       DUFS_ALLOW_DELETE: ${WEBDAV_ALLOW_WRITE:-false}
-      DUFS_HIDDEN: ".git,.gitignore,.note-server.lock,.tmp-*"
+      DUFS_HIDDEN: ".git,.gitignore,.note-server.lock,.tmp-*,.reviewed"
       DUFS_ENABLE_CORS: "true"
     volumes:
       - ${WORK_VAULT_PATH}:/srv/${WEBDAV_FOLDER:-work}:${WEBDAV_MOUNT:-ro}
+      # 비밀 노트를 볼트 안 80-private 폴더로 겹쳐 보여 준다(기기에서만 열람). 창구는 이 폴더를 못 본다.
+      - ${PRIVATE_PATH}:/srv/${WEBDAV_FOLDER:-work}/80-private:ro
+    depends_on:
+      - note-intake
     ports:
       - "${WEBDAV_PORT:-12096}:${WEBDAV_PORT:-12096}"
     restart: unless-stopped
@@ -83,6 +87,7 @@ services:
       NOTE_LLM_URL: ${NOTE_LLM_URL:-}
       NOTE_LLM_MODEL: ${NOTE_LLM_MODEL:-}
       NOTE_LLM_TIMEOUT: ${NOTE_LLM_TIMEOUT:-180}
+      NOTE_RECHECK_MINUTES: ${NOTE_RECHECK_MINUTES:-30}
     volumes:
       - ${WORK_VAULT_PATH}:/vault
       - ${PRIVATE_PATH}:/private
