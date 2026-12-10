@@ -90,7 +90,8 @@ TYPES: dict[str, TypeSpec] = {
     ),
     "entity": TypeSpec(
         CONCEPTS, ("customer", "credentials"), ("역할", "OS·버전", "주요 서비스", "접속 정보 출처"),
-        description="서버·시스템 대상 노트. 이름: 고객사 + 역할 (예: A사 운영 WAS 1). credentials에는 Vaultwarden 항목 이름만 쓴다.",
+        description="서버·시스템 대상 노트. 이름: 고객사 + 역할 (예: A사 운영 WAS 1). "
+        "'접속 정보 출처'에는 접속 정보를 받은 날짜·경로·부서를 쓴다(값은 쓰지 않는다). credentials에는 Vaultwarden 항목 이름만 쓴다.",
         link_props={"customer": CUSTOMERS},
     ),
     "customer": TypeSpec(
@@ -107,7 +108,7 @@ TYPES: dict[str, TypeSpec] = {
     ),
     "person": TypeSpec(
         CONCEPTS, (), (),
-        description="업무 관계자. 이름은 실명, 전화번호·이메일은 쓰지 않는다.",
+        description="업무 관계자. 이름은 실명, 전화번호·이메일은 쓰지 않는다. 회의록 참석자는 이 노트로 잇는다.",
         link_props={"customer": CUSTOMERS},
     ),
 }
@@ -122,12 +123,12 @@ DATE_PROPS = ("date", "end", "due")
 SERVER_PROPS = {"type", "status", "created", "updated", "author"}
 # 에이전트가 쓸 수 있는 속성 (종류와 무관)
 AGENT_PROPS = {
-    "aliases", "tags", "hubs", "applies_to", "related", "source",
+    "summary", "aliases", "tags", "hubs", "applies_to", "related", "source",
     "project", "customer", "state", "period", "date", "end", "due", "owner", "credentials", "replaced_by",
 }
 ALL_PROPS = SERVER_PROPS | AGENT_PROPS
 # 날짜·작성자·상태는 링크로 만들지 않는다
-NO_LINK_PROPS = {"date", "end", "due", "period", "state", "credentials", "tags", "aliases"}
+NO_LINK_PROPS = {"summary", "date", "end", "due", "period", "state", "credentials", "tags", "aliases"}
 
 
 # 서버가 노트 맨 앞에 넣는 Bases 뷰 (90-meta/*.base). 목록은 손으로 쓰지 않는다.

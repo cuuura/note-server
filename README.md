@@ -6,7 +6,7 @@
 
 | 도구 | 등급 | 하는 일 |
 | --- | --- | --- |
-| `get_guidelines` | read | 작성 규정, 종류별 필수 속성·섹션 |
+| `get_guidelines` | read | 작성 규정, 종류별 필수 속성·섹션, 지금 있는 허브·고객사·프로젝트 이름. 안 읽고 create_note를 부르면 결과에 notice가 붙는다 |
 | `search` | read | 키워드 검색 (속성 필터, 한국어 두 글자 단어 포함) |
 | `read_note` | read | 경로·제목·별칭으로 읽기, 버전 해시와 백링크 |
 | `create_note` | draft | 새 노트를 draft로 생성. 폴더·날짜·작성자는 서버가 정함 |

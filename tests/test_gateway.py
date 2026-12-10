@@ -35,10 +35,19 @@ def test_tools_end_to_end(vault_dir, tmp_path):
                              "create_task", "update_task", "list_schedule"}
             g = _payload(await c.call_tool("get_guidelines", {"type": "howto"}))
             assert g["types"]["howto"]["required_sections"][0] == "사전 조건"
+            early = _payload(await c.call_tool("create_note", {
+                "type": "howto", "title": "규정 안 읽고 쓴 절차", "properties": HOWTO_PROPS, "sections": HOWTO_SECTIONS,
+            }))
+            assert "get_guidelines" in early["notice"]
+            full = _payload(await c.call_tool("get_guidelines", {}))
+            assert "작업별로 남는 노트" in full["rules"]
+            assert set(full["vault"]) == {"hubs", "customers", "projects"}
+            assert full["vault"]["hubs"]
             r = _payload(await c.call_tool("create_note", {
                 "type": "howto", "title": "DB 이관 절차", "properties": HOWTO_PROPS, "sections": HOWTO_SECTIONS,
             }))
             assert r["ok"] and r["path"] == "10-notes/DB 이관 절차.md"
+            assert "notice" not in r
             bad = _payload(await c.call_tool("create_note", {
                 "type": "howto", "title": "DB 이관 절차", "properties": HOWTO_PROPS, "sections": HOWTO_SECTIONS,
             }))

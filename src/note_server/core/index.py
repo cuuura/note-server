@@ -38,6 +38,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
 
 
 def _summary(note: Note) -> str:
+    given = note.properties.get("summary")
+    if isinstance(given, str) and given.strip():
+        return given.strip().splitlines()[0][:120]
     text = note.lead.strip() or next((s.content.strip() for s in note.sections if s.content.strip()), "")
     line = text.splitlines()[0] if text else ""
     return line[:120]
