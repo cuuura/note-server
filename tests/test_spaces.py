@@ -1,0 +1,214 @@
+"""회원 공간: 계정마다 자기 공간의 노트만 보고 쓴다."""
+
+import asyncio
+import json
+import re
+from pathlib import Path
+
+import pytest
+from mcp.client import Client
+from starlette.testclient import TestClient
+
+from note_server.config import Settings, parse_tokens
+from note_server.core.errors import NoteError
+from note_server.core.spaces import Spaces, check_name
+from note_server.core.vault import Agent
+from note_server.gateway import mcp_app
+from note_server.gateway.accounts import Accounts
+from note_server.gateway.mcp_app import build
+from note_server.intake.app import IntakeRouter
+from note_server.reminder import RemindConfig, for_space, parse_chats
+
+from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
+
+PW = "correct horse battery"
+
+
+def _settings(vault_dir: Path, tmp_path: Path, **kw) -> Settings:
+    return Settings(
+        vault=vault_dir, index_path=tmp_path / "data" / "index.sqlite3", auth_db=tmp_path / "data" / "auth.sqlite3",
+        public_url="http://localhost", spaces_dir=tmp_path / "spaces",
+        spaces_private_dir=tmp_path / "private-root", spaces_raw_dir=tmp_path / "raw-root",
+        secret_hashes=tmp_path / "data" / "secret-hashes.txt", **kw,
+    )
+
+
+def _payload(result) -> dict:
+    if getattr(result, "structured_content", None):
+        return result.structured_content
+    return json.loads(result.content[0].text)
+
+
+def test_space_paths_and_create(vault_dir, tmp_path):
+    s = _settings(vault_dir, tmp_path)
+    sp = Spaces(s)
+    assert sp.names() == ["main"]
+    main = sp.paths(None)
+    assert main.vault == vault_dir and main.index == s.index_path
+    p = sp.create("family")
+    assert p.vault == tmp_path / "spaces" / "family"
+    assert (p.vault / "10-notes").is_dir() and (p.vault / "80-private").is_dir() and (p.vault / ".git").is_dir()
+    assert p.index == tmp_path / "data" / "spaces" / "family" / "index.sqlite3"
+    assert p.private == tmp_path / "private-root" / "family"
+    assert p.secret_hashes == tmp_path / "data" / "spaces" / "family" / "secret-hashes.txt"
+    assert sp.names() == ["main", "family"]
+    with pytest.raises(ValueError):
+        sp.create("family")
+    for bad in ("../x", "A", "a/b", "", "x" * 40):
+        with pytest.raises(ValueError):
+            check_name(bad)
+    with pytest.raises(NoteError):
+        sp.vault("nobody")
+
+
+def test_mcp_tools_see_only_own_space(vault_dir, tmp_path, monkeypatch):
+    s = _settings(vault_dir, tmp_path, auth_mode="none", local_grade="full")
+    Spaces(s).create("family")
+    who = {"space": ""}
+    monkeypatch.setattr(mcp_app, "current_identity",
+                        lambda settings, accounts=None: (Agent("bot", "full"), who["space"]))
+    server = build(s)
+
+    async def run():
+        async with Client(server) as c:
+            return await steps(c)
+
+    async def steps(c):
+        who["space"] = "family"
+        g = _payload(await c.call_tool("get_guidelines", {}))
+        assert g["vault"]["hubs"] == []  # 새 공간에는 기본 공간의 허브가 보이지 않는다
+        r = _payload(await c.call_tool("create_note", {
+            "type": "concept", "title": "가족 여행 준비", "sections": {"정의": "여권 확인", "버전별 주의점": "확인 필요"},
+        }))
+        assert r.get("ok"), r
+        found = _payload(await c.call_tool("search", {"query": "여행"}))
+        assert [x["title"] for x in found["results"]] == ["가족 여행 준비"]
+        assert _payload(await c.call_tool("read_note", {"note": "A사"}))["ok"] is False
+
+        who["space"] = ""
+        assert _payload(await c.call_tool("search", {"query": "여행"}))["count"] == 0
+        miss = _payload(await c.call_tool("read_note", {"note": r["path"]}))
+        assert miss["ok"] is False
+        esc = _payload(await c.call_tool("read_note", {"note": "../spaces/family/" + r["path"]}))
+        assert esc["ok"] is False
+        assert _payload(await c.call_tool("read_note", {"note": "A사"}))["ok"]
+
+        who["space"] = "ghost"  # 계정에 적힌 공간이 없으면 아무것도 못 한다
+        assert _payload(await c.call_tool("search", {"query": "A사"}))["ok"] is False
+        return r
+
+    r = asyncio.run(run())
+    assert (tmp_path / "spaces" / "family" / r["path"]).exists()
+    assert not (vault_dir / r["path"]).exists()
+
+
+def _web(vault_dir, tmp_path):
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    sp = Spaces(s)
+    sp.create("family")
+    acc = Accounts(s.auth_db)
+    acc.add_user("me", PW, "full", reviewer=True)
+    acc.add_user("mom", PW, "full", reviewer=True, space="family")
+    fam = sp.vault("family")
+    made = fam.create(Agent("bot", "full"), type="concept", title="김장 순서", sections={"정의": "배추 절이기", "버전별 주의점": "확인 필요"})
+    main = sp.vault(None)
+    mine = main.create(Agent("bot", "full"), type="howto", title="DB 이관 절차", properties=HOWTO_PROPS,
+                       sections=HOWTO_SECTIONS)
+    app = build(s, spaces=sp).streamable_http_app()
+    return s, acc, app, made["path"], mine["path"]
+
+
+def _login(app, user):
+    c = TestClient(app, base_url="http://localhost")
+    assert c.post("/review/login", data={"username": user, "password": PW, "next": "/notes"},
+                  follow_redirects=False).status_code == 303
+    return c
+
+
+def test_web_pages_are_per_space(vault_dir, tmp_path):
+    _, acc, app, fam_path, main_path = _web(vault_dir, tmp_path)
+    mom, me = _login(app, "mom"), _login(app, "me")
+
+    home = mom.get("/notes")
+    assert home.status_code == 200 and "김장 순서" in home.text and "DB 이관 절차" not in home.text
+    assert "manifest.webmanifest" in home.text and home.headers["X-Note-Page"] == "1"
+    assert "script-src 'self'" in home.headers["Content-Security-Policy"]
+    assert "김장 순서" not in me.get("/notes").text
+    assert "김장 순서" in mom.get("/notes", params={"q": "김장"}).text
+    assert me.get("/notes", params={"q": "김장"}).text.count("김장 순서") == 0
+
+    view = mom.get("/notes/view", params={"path": fam_path})
+    assert "배추 절이기" in view.text
+    assert me.get("/notes/view", params={"path": fam_path}).status_code == 404
+    assert mom.get("/notes/view", params={"path": main_path}).status_code == 404
+    assert mom.get("/notes/view", params={"path": "../../" + main_path}).status_code == 404
+    assert mom.get("/notes/open", params={"title": "A사"}).status_code == 404
+
+    # 승인 화면도 자기 공간 초안만
+    assert "김장 순서" in mom.get("/review").text and "DB 이관 절차" not in mom.get("/review").text
+    assert "DB 이관 절차" in me.get("/review").text and "김장 순서" not in me.get("/review").text
+    assert "배추" not in me.get("/review/note", params={"path": fam_path}).text
+
+    # 링크 이동과 비밀 노트
+    assert "비밀 노트는 웹에서 보이지 않습니다" in me.get(
+        "/notes/view", params={"path": "80-private/A사 운영 WAS 1 접속.md"}).text
+    assert me.get("/notes/folder", params={"f": "10-notes"}).text.count("DB 이관 절차") == 1
+    assert me.get("/notes/manifest.webmanifest").json()["start_url"] == "/notes"
+    assert "serviceWorker" in me.get("/notes/app.js").text
+
+    # 로그인 안 하면 로그인 화면, 로그아웃은 기기 사본을 지운다
+    anon = TestClient(app, base_url="http://localhost")
+    assert "로그인" in anon.get("/notes").text and "김장" not in anon.get("/notes").text
+    page = me.get("/notes").text
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    out = me.post("/review/logout", data={"csrf": csrf}, follow_redirects=False)
+    assert "storage" in out.headers["Clear-Site-Data"]
+
+    # 공간을 옮기면 로그인이 끊기고, 다시 들어오면 새 공간만 보인다
+    acc.set_space("mom", "")
+    assert "로그인" in mom.get("/notes").text
+    mom = _login(app, "mom")
+    assert "DB 이관 절차" in mom.get("/notes").text and "김장 순서" not in mom.get("/notes").text
+
+
+def test_intake_goes_to_own_space(vault_dir, tmp_path):
+    s = _settings(vault_dir, tmp_path, raw_dir=tmp_path / "raw-main", private_dir=tmp_path / "private-main")
+    sp = Spaces(s)
+    sp.create("family")
+    acc = Accounts(s.auth_db)
+    acc.add_user("mom", PW, "full", reviewer=True, space="family")
+    router = IntakeRouter(s, acc, sp)
+    c = TestClient(router.app(), base_url="http://localhost")
+    c.post("/collect/login", data={"username": "mom", "password": PW})
+    page = c.get("/collect").text
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    r = c.post("/collect", data={"csrf": csrf, "memo": "공유기 관리자 비밀번호: Qwer1234!@ 메모해 둠"})
+    assert "넣었습니다" in r.text
+    fam_inbox = list((tmp_path / "spaces" / "family" / "00-inbox").glob("*.md"))
+    assert len(fam_inbox) == 1 and "Qwer1234!@" not in fam_inbox[0].read_text(encoding="utf-8")
+    assert not list((vault_dir / "00-inbox").glob("*.md")) if (vault_dir / "00-inbox").exists() else True
+    assert list((tmp_path / "raw-root" / "family").rglob("memo.txt"))
+    assert not (tmp_path / "raw-main").exists() or not list((tmp_path / "raw-main").rglob("memo.txt"))
+    privs = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "private-root" / "family").glob("*.md"))
+    assert "Qwer1234!@" in privs
+
+
+def test_token_and_reminder_spaces(tmp_path):
+    t = parse_tokens("bot@family:draft:" + "x" * 30)
+    assert t["x" * 30] == ("bot@family", "draft")
+    assert parse_chats("family:123, kid:-45,bad") == {"family": "123", "kid": "-45"}
+    base = RemindConfig(token="t", chat_id="9", state_path=tmp_path / "reminders.json")
+    assert for_space(base, "main", "main", {}).chat_id == "9"
+    fam = for_space(base, "family", "main", {"family": "123"})
+    assert fam.chat_id == "123" and fam.state_path == tmp_path / "spaces" / "family" / "reminders.json"
+    assert not for_space(base, "kid", "main", {}).ready
+
+
+def test_set_space_revokes_tokens(tmp_path):
+    acc = Accounts(tmp_path / "a.sqlite3")
+    acc.add_user("bot", PW, "draft")
+    acc.save_token("tok", "access", "c", "bot", [], None, None, None)
+    assert acc.load_token("tok", "access")
+    acc.set_space("bot", "family")
+    assert acc.get_user("bot").space == "family"
+    assert acc.load_token("tok", "access") is None

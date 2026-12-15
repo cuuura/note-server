@@ -1,6 +1,6 @@
 """실행: `note-server serve` (HTTP), `note-server stdio` (로컬 에이전트), `note-server reindex`,
 `note-server lint`, `note-server user ...` (NOTE_AUTH=local 계정 관리),
-`note-server remind [test|chats|once]` (텔레그램 일정 알림)."""
+`note-server remind [test|chats|once]` (텔레그램 일정 알림), `note-server space list|add 이름` (회원 공간)."""
 
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ from .config import from_env
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="note-server")
-    parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint", "user", "intake", "remind"])
-    parser.add_argument("rest", nargs="*", help="user: add|passwd|grade|del|list 이름 [등급]")
+    parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint", "user", "intake", "remind",
+                                                       "space"])
+    parser.add_argument("rest", nargs="*", help="user: add|passwd|grade|space|del|list 이름 [등급]")
+    parser.add_argument("--space", default="", help="user add: 이 계정이 쓰는 회원 공간 (기본: 기본 공간)")
     parser.add_argument("--every", type=float, default=0, help="lint·remind: 초 단위 반복 간격 (0이면 한 번)")
     parser.add_argument("--agent", default=None, help="user add: 커밋에 남을 에이전트 이름 (기본: 계정 이름)")
     parser.add_argument("--reviewer", action="store_true", help="user add: 승인 화면(/review)에 들어갈 사람 계정")
@@ -23,11 +25,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "user":
         return _user(settings, args)
 
+    if args.command == "space":
+        return _space(settings, args)
+
     if args.command == "reindex":
         from .core.index import Index
+        from .core.spaces import Spaces
 
-        n = Index(settings.vault.resolve(), settings.index_path).sync()
-        print(f"색인 갱신: {n}개 파일")
+        sp = Spaces(settings)
+        for name in sp.names():
+            p = sp.paths(name)
+            p.index.parent.mkdir(parents=True, exist_ok=True)
+            n = Index(p.vault.resolve(), p.index).sync()
+            print(f"색인 갱신({name}): {n}개 파일")
         return 0
 
     if args.command == "lint":
@@ -35,7 +45,6 @@ def main(argv: list[str] | None = None) -> int:
         import os
         import time
 
-        from .core.vault import Vault
         from .linter import LintOptions, run
 
         e = os.environ
@@ -45,12 +54,19 @@ def main(argv: list[str] | None = None) -> int:
             hub_max=int(e.get("NOTE_LINT_HUB_MAX", "40")),
             common_min=int(e.get("NOTE_LINT_COMMON_MIN", "30")),
         )
-        vault = Vault(settings.vault, settings.index_path, git=settings.git, tz=settings.tz,
-                      mask_allow=settings.mask_allow, secret_hashes=settings.secret_hashes)
+        from .core.spaces import Spaces
+
+        sp = Spaces(settings)
         while True:
-            r = run(vault, opts)
-            print(json.dumps({"normalized": len(r.normalized), "autolink_candidates": len(r.linked),
-                              "report_written": r.report_written}, ensure_ascii=False), flush=True)
+            for name in sp.names():  # 새로 만든 공간도 다음 바퀴에 들어온다
+                try:
+                    r = run(sp.vault(name), opts)
+                except Exception as e:  # noqa: BLE001 - 한 공간의 오류가 다른 공간을 막지 않게
+                    print(f"정리 오류({name}): {type(e).__name__}: {e}", flush=True)
+                    continue
+                print(json.dumps({"space": name, "normalized": len(r.normalized),
+                                  "autolink_candidates": len(r.linked), "report_written": r.report_written},
+                                 ensure_ascii=False), flush=True)
             if args.every <= 0:
                 return 0
             time.sleep(args.every)
@@ -63,12 +79,11 @@ def main(argv: list[str] | None = None) -> int:
 
         import uvicorn
 
-        from .intake.app import IntakeApp
+        from .intake.app import IntakeRouter
 
         port = int(os.environ.get("NOTE_INTAKE_PORT", "12097"))
-        intake = IntakeApp(settings)
-        intake.start_worker()
-        intake.start_maintenance(float(os.environ.get("NOTE_RECHECK_MINUTES", "30")) * 60)
+        intake = IntakeRouter(settings)
+        intake.start(float(os.environ.get("NOTE_RECHECK_MINUTES", "30")) * 60)
         uvicorn.run(intake.app(), host=settings.host, port=port, proxy_headers=True,
                     forwarded_allow_ips="*")
         return 0
@@ -119,11 +134,16 @@ def _user(settings, args) -> int:
     try:
         if sub == "list":
             for u in acc.list_users():
-                print(f"{u.username}\t{u.grade}\t에이전트={u.agent}" + ("\t검토자" if u.reviewer else "")
-                      + ("\t꺼짐" if u.disabled else ""))
+                print(f"{u.username}\t{u.grade}\t에이전트={u.agent}\t공간={u.space or settings.default_space}"
+                      + ("\t검토자" if u.reviewer else "") + ("\t꺼짐" if u.disabled else ""))
         elif sub == "add" and len(rest) == 2:
-            acc.add_user(rest[0], _password(), rest[1], args.agent, reviewer=args.reviewer)
-            print(f"추가함: {rest[0]} ({rest[1]})")
+            space = _known_space(settings, args.space)
+            acc.add_user(rest[0], _password(), rest[1], args.agent, reviewer=args.reviewer, space=space)
+            print(f"추가함: {rest[0]} ({rest[1]}, 공간 {space or settings.default_space})")
+        elif sub == "space" and len(rest) == 2:
+            space = _known_space(settings, rest[1])
+            acc.set_space(rest[0], space)
+            print(f"공간 변경: {rest[0]} -> {space or settings.default_space} (발급된 토큰은 끊었습니다)")
         elif sub == "passwd" and len(rest) == 1:
             acc.set_password(rest[0], _password())
             print(f"비밀번호를 바꾸고 발급된 토큰을 모두 끊었습니다: {rest[0]}")
@@ -137,8 +157,8 @@ def _user(settings, args) -> int:
             acc.delete_user(rest[0])
             print(f"삭제함: {rest[0]}")
         else:
-            print("사용법: note-server user list | add 이름 등급 [--reviewer] | passwd 이름 | grade 이름 등급 "
-                  "| reviewer 이름 on|off | del 이름",
+            print("사용법: note-server user list | add 이름 등급 [--reviewer] [--space 공간] | passwd 이름 "
+                  "| grade 이름 등급 | space 이름 공간 | reviewer 이름 on|off | del 이름",
                   file=sys.stderr)
             return 2
     except ValueError as e:
@@ -147,9 +167,54 @@ def _user(settings, args) -> int:
     return 0
 
 
+def _known_space(settings, name: str) -> str:
+    """계정에 적을 공간 이름. 기본 공간은 빈 값으로 적는다. 없는 공간이면 거절한다."""
+    from .core.spaces import Spaces, check_name
+
+    if not name or name == settings.default_space:
+        return ""
+    check_name(name)
+    if not Spaces(settings).exists(name):
+        raise ValueError(f"없는 공간입니다: {name}. 먼저 note-server space add {name}")
+    return name
+
+
+def _space(settings, args) -> int:
+    from .core.spaces import Spaces
+
+    sp = Spaces(settings)
+    sub, *rest = args.rest or ["list"]
+    try:
+        if sub == "list":
+            for name in sp.names():
+                p = sp.paths(name)
+                print(f"{name}\t{p.vault}" + ("\t(기본)" if name == sp.default else ""))
+        elif sub == "add" and len(rest) == 1:
+            p = sp.create(rest[0])
+            print(f"만듦: {p.name} ({p.vault}). 계정은 note-server user add 이름 등급 --space {p.name}")
+        else:
+            print("사용법: note-server space list | add 이름", file=sys.stderr)
+            return 2
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
+    return 0
+
+
 def _remind(settings, args) -> int:
-    from .core.vault import Vault
-    from .reminder import TelegramError, chats, config_from_env, loop, run_once, telegram_sender
+    import os
+
+    from .core.spaces import Spaces
+    from .reminder import (
+        TelegramError,
+        chats,
+        config_from_env,
+        for_space,
+        loop_spaces,
+        parse_chats,
+        run_once,
+        telegram_sender,
+    )
 
     cfg = config_from_env()
     sub = args.rest[0] if args.rest else ""
@@ -167,10 +232,18 @@ def _remind(settings, args) -> int:
         for c in found:
             print(f"{c['chat_id']}\t{c['type']}\t{c['name']}")
         return 0
+    sp = Spaces(settings)
+    chat_map = parse_chats(os.environ.get("NOTE_TELEGRAM_CHATS", ""))
+    if args.every > 0 and sub != "test":
+        loop_spaces(sp, cfg, chat_map, args.every)
+        return 0
+    # 한 번 실행·시험은 공간 하나: remind test|once [공간]
+    space = args.rest[1] if len(args.rest) > 1 else sp.default
+    cfg = for_space(cfg, space, sp.default, chat_map)
     if not cfg.ready:
-        print("NOTE_TELEGRAM_TOKEN과 NOTE_TELEGRAM_CHAT_ID가 필요합니다.", file=sys.stderr)
-        if args.every <= 0:
-            return 2
+        print("NOTE_TELEGRAM_TOKEN과 채팅 ID(기본 공간 NOTE_TELEGRAM_CHAT_ID, 다른 공간 NOTE_TELEGRAM_CHATS)가 "
+              "필요합니다.", file=sys.stderr)
+        return 2
     if sub == "test":
         try:
             telegram_sender(cfg)("✅ 노트 서버 일정 알림 연결 시험입니다." + (f"\n\n일정 페이지: {cfg.link}" if cfg.link else ""))
@@ -179,11 +252,7 @@ def _remind(settings, args) -> int:
             return 1
         print("보냈습니다.")
         return 0
-    vault = Vault(settings.vault, settings.index_path, git=False, tz=settings.tz)
-    if sub == "once" or args.every <= 0:
-        print(run_once(vault, cfg, telegram_sender(cfg)))
-        return 0
-    loop(vault, cfg, args.every)
+    print(run_once(sp.vault(space, git=False), cfg, telegram_sender(cfg)))
     return 0
 
 

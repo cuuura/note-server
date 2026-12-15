@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import tempfile
@@ -318,4 +319,42 @@ def loop(vault, cfg: RemindConfig, every: float) -> None:
                     print(json.dumps({"sent": sent}, ensure_ascii=False), flush=True)
             except Exception as e:  # noqa: BLE001 - 알림 하나 때문에 서비스가 죽지 않게
                 print(f"알림 처리 중 오류: {type(e).__name__}: {e}", flush=True)
+        _time.sleep(every)
+
+
+# --- 회원 공간 ---
+def parse_chats(raw: str) -> dict[str, str]:
+    """NOTE_TELEGRAM_CHATS="공간:채팅ID,공간:채팅ID". 기본 공간은 NOTE_TELEGRAM_CHAT_ID를 쓴다."""
+    out = {}
+    for item in (raw or "").split(","):
+        name, _, chat = item.strip().partition(":")
+        if name and chat.strip():
+            out[name.strip()] = chat.strip()
+    return out
+
+
+def for_space(cfg: RemindConfig, name: str, default: str, chat_map: dict[str, str]) -> RemindConfig:
+    """공간별 설정: 채팅방과 보낸 기록 파일만 다르다. 일정 페이지 링크는 같고, 로그인한 계정의 공간이 열린다."""
+    if name == default:
+        return dataclasses.replace(cfg, chat_id=chat_map.get(name) or cfg.chat_id)
+    state = cfg.state_path.parent / "spaces" / name / cfg.state_path.name
+    return dataclasses.replace(cfg, chat_id=chat_map.get(name, ""), state_path=state)
+
+
+def loop_spaces(spaces, cfg: RemindConfig, chat_map: dict[str, str], every: float) -> None:
+    """모든 공간을 돌며 알림을 보낸다. 채팅방이 없는 공간은 건너뛴다. 새로 만든 공간도 다음 바퀴에 들어온다."""
+    if not cfg.token:
+        print("NOTE_TELEGRAM_TOKEN이 없어 알림을 보내지 않습니다.", flush=True)
+    while True:
+        if cfg.token:
+            for name in spaces.names():
+                c = for_space(cfg, name, spaces.default, chat_map)
+                if not c.ready:
+                    continue
+                try:
+                    sent = run_once(spaces.vault(name, git=False), c, telegram_sender(c))
+                    if sent:
+                        print(json.dumps({"space": name, "sent": sent}, ensure_ascii=False), flush=True)
+                except Exception as e:  # noqa: BLE001 - 한 공간의 오류가 다른 공간 알림을 막지 않게
+                    print(f"알림 처리 중 오류({name}): {type(e).__name__}: {e}", flush=True)
         _time.sleep(every)

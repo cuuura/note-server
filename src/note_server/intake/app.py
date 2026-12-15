@@ -16,17 +16,25 @@ import hmac
 import html
 import re
 import secrets
+import threading
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.responses import (
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from starlette.routing import Route
 
 from ..config import Settings
+from ..core.errors import NoteError
 from ..core.schema import INBOX
+from ..core.spaces import SpacePaths, Spaces
 from ..core.vault import Vault
 from ..gateway.accounts import Accounts
 from ..masking.llm import CheckFailed, LocalChecker
@@ -69,16 +77,27 @@ def _decode(data: bytes) -> str | None:
 
 
 class IntakeApp:
-    def __init__(self, settings: Settings, vault: Vault | None = None, accounts: Accounts | None = None):
-        if not (settings.raw_dir and settings.private_dir):
-            raise ValueError("intake에는 NOTE_RAW_DIR과 NOTE_PRIVATE_DIR이 필요합니다.")
+    """공간 하나의 수집 처리. 여러 공간은 IntakeRouter가 로그인한 계정의 공간으로 나눠 보낸다."""
+
+    def __init__(self, settings: Settings, vault: Vault | None = None, accounts: Accounts | None = None,
+                 paths: SpacePaths | None = None):
+        paths = paths or SpacePaths(settings.default_space, settings.vault, settings.index_path,
+                                    settings.private_dir, settings.raw_dir, settings.secret_hashes)
+        if not (paths.raw and paths.private):
+            raise ValueError("intake에는 NOTE_RAW_DIR과 NOTE_PRIVATE_DIR(다른 공간은 NOTE_SPACES_PRIVATE_DIR·"
+                             "NOTE_SPACES_RAW_DIR)이 필요합니다.")
         self.settings = settings
+        self.space = paths.name
         self.tz = ZoneInfo(settings.tz)
-        self.vault = vault or Vault(settings.vault, settings.index_path, git=settings.git, tz=settings.tz,
+        self.vault = vault or Vault(paths.vault, paths.index, git=settings.git, tz=settings.tz,
                                     mask_allow=settings.mask_allow)
         self.accounts = accounts or Accounts(settings.auth_db)
-        self.private = PrivateStore(settings.private_dir, settings.secret_hashes)
-        self.raw = settings.raw_dir
+        for d in (paths.private, paths.raw):
+            d.mkdir(parents=True, exist_ok=True)
+        if paths.secret_hashes:
+            paths.secret_hashes.parent.mkdir(parents=True, exist_ok=True)
+        self.private = PrivateStore(paths.private, paths.secret_hashes)
+        self.raw = paths.raw
         self.secure = settings.public_url.startswith("https://")
         self.private.export_hashes()
         self._checker = (LocalChecker(settings.llm_url, settings.llm_model, settings.llm_timeout)
@@ -458,7 +477,7 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
                     print(f"비밀값 재검사 오류: {type(e).__name__}: {e}", flush=True)
                 time.sleep(every)
 
-        t = threading.Thread(target=loop, name="note-secrets", daemon=True)
+        t = threading.Thread(target=loop, name=f"note-secrets-{self.space}", daemon=True)
         t.start()
         return t
 
@@ -472,4 +491,74 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
             Route("/collect/import", self.import_index, methods=["GET"]),
             Route("/collect/import", self.import_submit, methods=["POST"]),
             Route("/collect/import/retry", self.import_retry, methods=["POST"]),
+        ])
+
+
+class IntakeRouter:
+    """여러 공간의 수집 페이지. 로그인·로그아웃은 같이 쓰고, 나머지는 로그인한 계정의 공간으로 보낸다.
+
+    공간별 IntakeApp(볼트·비밀 노트·원본·이관 대기열·일꾼)은 처음 쓸 때 만든다. 시작할 때 있는 공간은 미리 연다.
+    """
+
+    def __init__(self, settings: Settings, accounts: Accounts | None = None, spaces: Spaces | None = None,
+                 apps: dict[str, IntakeApp] | None = None):
+        self.settings = settings
+        self.accounts = accounts or Accounts(settings.auth_db)
+        self.spaces = spaces or Spaces(settings)
+        self._apps: dict[str, IntakeApp] = dict(apps or {})
+        self._lock = threading.Lock()
+        self._recheck: float | None = None  # start() 뒤에는 새 공간도 일꾼을 띄운다
+
+    def space_app(self, name: str | None) -> IntakeApp:
+        name = self.spaces.key(name)
+        with self._lock:
+            app = self._apps.get(name)
+            if app is None:
+                if not self.spaces.exists(name):
+                    raise NoteError("no_space", f"공간 '{name}'이 없습니다. 관리자에게 공간을 만들어 달라고 하세요.")
+                paths = self.spaces.paths(name)
+                vault = self.spaces.vault(name, secret_hashes=None)
+                app = IntakeApp(self.settings, vault, self.accounts, paths)
+                self._apps[name] = app
+                if self._recheck is not None:
+                    app.start_worker()
+                    app.start_maintenance(self._recheck)
+            return app
+
+    def start(self, recheck_every: float = 1800) -> None:
+        """이미 연 공간과 디스크에 있는 공간 모두 이관 일꾼과 비밀값 재검사를 띄운다."""
+        with self._lock:
+            self._recheck = recheck_every
+            opened = list(self._apps.values())
+        for app in opened:
+            app.start_worker()
+            app.start_maintenance(recheck_every)
+        for name in self.spaces.names():
+            try:
+                self.space_app(name)
+            except (NoteError, ValueError, OSError) as e:
+                print(f"공간 {name} 수집 준비 실패: {e}", flush=True)
+
+    def _route(self, handler: str):
+        async def endpoint(request: Request) -> Response:
+            user = self.accounts.session_user(request.cookies.get(COOKIE, ""))
+            try:
+                app = self.space_app(user.space if user else None)
+            except NoteError as e:
+                return self.space_app(None)._page(f'<p class="err">{html.escape(e.message)}</p>', 404)
+            return await getattr(app, handler)(request)
+
+        return endpoint
+
+    def app(self) -> Starlette:
+        r = self._route
+        return Starlette(routes=[
+            Route("/collect", r("index"), methods=["GET"]),
+            Route("/collect", r("submit"), methods=["POST"]),
+            Route("/collect/login", r("login"), methods=["POST"]),
+            Route("/collect/logout", r("logout"), methods=["POST"]),
+            Route("/collect/health", r("health"), methods=["GET"]),
+            Route("/collect/import", r("import_index"), methods=["GET"]),
+            Route("/collect/import", r("import_submit"), methods=["POST"]),
+            Route("/collect/import/retry", r("import_retry"), methods=["POST"]),
         ])

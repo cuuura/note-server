@@ -15,6 +15,7 @@ class AgentRule:
     name: str
     grade: str
     match: dict[str, str]  # 토큰 클레임 -> 값. 모두 맞아야 이 에이전트로 본다.
+    space: str = ""  # 이 에이전트가 쓰는 회원 공간. 비우면 기본 공간
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,11 @@ class Settings:
     llm_url: str = ""
     llm_model: str = ""
     llm_timeout: float = 180.0
+    # 회원별 공간. 기본 공간은 위 경로(vault·private_dir·raw_dir) 그대로, 다른 공간은 아래 루트의 <이름> 폴더
+    default_space: str = "main"
+    spaces_dir: Path | None = None  # 볼트 루트 (창구·수집·린터·알림·WebDAV)
+    spaces_private_dir: Path | None = None  # 비밀 노트 루트 (수집·WebDAV만)
+    spaces_raw_dir: Path | None = None  # 수집 원본 루트 (수집만)
 
     @property
     def resource_url(self) -> str:
@@ -57,6 +63,10 @@ def _bool(v: str | None, default: bool) -> bool:
     if v is None:
         return default
     return v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _path(v: str | None) -> Path | None:
+    return Path(v) if v and v.strip() else None
 
 
 def load_agents(path: Path | None, inline: str | None = None) -> tuple[AgentRule, ...]:
@@ -71,12 +81,13 @@ def load_agents(path: Path | None, inline: str | None = None) -> tuple[AgentRule
         data = {"agents": data}
     rules = []
     for name, spec in (data.get("agents") or {}).items():
-        rules.append(AgentRule(name=name, grade=spec.get("grade", "read"), match=dict(spec.get("match") or {})))
+        rules.append(AgentRule(name=name, grade=spec.get("grade", "read"), match=dict(spec.get("match") or {}),
+                               space=str(spec.get("space") or "")))
     return tuple(rules)
 
 
 def parse_tokens(raw: str) -> dict[str, tuple[str, str]]:
-    """NOTE_TOKENS="이름:등급:토큰,이름:등급:토큰" """
+    """NOTE_TOKENS="이름:등급:토큰,이름@공간:등급:토큰". 공간을 빼면 기본 공간."""
     out = {}
     for item in raw.split(","):
         item = item.strip()
@@ -116,6 +127,10 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         llm_url=e.get("NOTE_LLM_URL", ""),
         llm_model=e.get("NOTE_LLM_MODEL", ""),
         llm_timeout=float(e.get("NOTE_LLM_TIMEOUT", "180")),
+        default_space=e.get("NOTE_DEFAULT_SPACE", "main").strip() or "main",
+        spaces_dir=_path(e.get("NOTE_SPACES_DIR")),
+        spaces_private_dir=_path(e.get("NOTE_SPACES_PRIVATE_DIR")),
+        spaces_raw_dir=_path(e.get("NOTE_SPACES_RAW_DIR")),
         tokens=parse_tokens(e.get("NOTE_TOKENS", "")),
         agents=load_agents(Path(agents_file) if agents_file else None, e.get("NOTE_AGENTS")),
     )

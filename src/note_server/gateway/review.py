@@ -19,11 +19,12 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from ..core.errors import NoteError
+from ..core.spaces import Spaces
 from ..core.vault import Vault
-from .accounts import Accounts
+from .accounts import Accounts, User
 
 COOKIE = "note_review"
-NEXT_PAGES = ("/review", "/schedule")  # 로그인 뒤 돌아갈 수 있는 곳
+NEXT_PAGES = ("/review", "/schedule", "/notes")  # 로그인 뒤 돌아갈 수 있는 곳
 _MD = MarkdownIt("commonmark", {"html": False}).enable("table")
 _WIKI = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 TYPE_KO = {
@@ -31,6 +32,10 @@ TYPE_KO = {
     "log": "일지", "meeting": "회의", "entity": "서버·시스템", "customer": "고객사", "concept": "개념",
     "hub": "허브", "person": "사람",
 }
+
+
+APP_HEAD = ('<link rel="manifest" href="/notes/manifest.webmanifest"><meta name="theme-color" content="#2f5d50">'
+            '<link rel="icon" href="/notes/icon.svg"><script src="/notes/app.js" defer></script>')
 
 
 def _csrf(sid: str) -> str:
@@ -46,23 +51,30 @@ def _wikilinks(md: str) -> str:
 
 
 class ReviewApp:
-    def __init__(self, vault: Vault, accounts: Accounts, public_url: str):
-        self.vault = vault
+    """사람 화면(승인·일정·노트 보기)의 공통 부분. 로그인한 계정의 공간 볼트만 쓴다."""
+
+    def __init__(self, spaces: Spaces, accounts: Accounts, public_url: str):
+        self.spaces = spaces
         self.accounts = accounts
         self.secure = public_url.startswith("https://")
+
+    def vault_for(self, user: User) -> Vault:
+        return self.spaces.vault(user.space)
 
     # --- 공통 ---
     def _user(self, request: Request):
         return self.accounts.session_user(request.cookies.get(COOKIE, ""))
 
-    def _page(self, title: str, body: str, status: int = 200, user=None, sid: str = "") -> HTMLResponse:
+    def _page(self, title: str, body: str, status: int = 200, user=None, sid: str = "", app: bool = False
+              ) -> HTMLResponse:
+        """app=True: 노트 보기(웹 앱). 홈 화면 설치(manifest)와 오프라인 사본(service worker) 스크립트를 허용한다."""
         top = ""
         if user:
-            top = (f'<nav><span><a href="/review">승인 대기</a> · <a href="/schedule">일정</a></span><form method="post" action="/review/logout">'
+            top = (f'<nav><span><a href="/notes">노트</a> · <a href="/review">승인 대기</a> · <a href="/schedule">일정</a></span><form method="post" action="/review/logout">'
                    f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
                    f'<span>{html.escape(user.username)}</span><button class="link">로그아웃</button></form></nav>')
         return HTMLResponse(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title>{APP_HEAD if app else ""}
 <style>
 :root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1d1d1b;--mut:#6b6b66;--line:#d9d9d4;--acc:#2f5d50;--err:#a33}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#161615;--card:#20201e;--fg:#ececea;--mut:#a3a39d;--line:#3a3a37;--acc:#7fb8a6;--err:#e88}}}}
@@ -82,7 +94,9 @@ button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line
 .actions{{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}}
 </style></head><body>{top}<main>{body}</main></body></html>""", status_code=status, headers={
             "X-Frame-Options": "DENY", "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+            + ("; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self'"
+               if app else ""),
             "Referrer-Policy": "no-referrer",
         })
 
@@ -105,7 +119,7 @@ button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line
         if not user:
             return self._login_page()
         sid = request.cookies.get(COOKIE, "")
-        items = self.vault.drafts()
+        items = self.vault_for(user).drafts()
         if not items:
             body = '<h1>승인 대기</h1><p class="meta">검토할 초안이 없습니다.</p>'
         else:
@@ -142,17 +156,19 @@ button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line
         if sid and self._check_csrf(sid, form):
             self.accounts.drop_token(sid)
         r = RedirectResponse("/review", status_code=303)
+        r.headers["Clear-Site-Data"] = '"cache", "storage"'  # 노트 보기 앱이 기기에 둔 사본을 지운다
         r.delete_cookie(COOKIE, path="/")
         r.delete_cookie(COOKIE, path="/review")
         return r
 
     async def open_title(self, request: Request) -> Response:
-        if not self._user(request):
+        user = self._user(request)
+        if not user:
             return RedirectResponse("/review", status_code=303)
-        path = self.vault.index.path_of(request.query_params.get("title", ""))
+        path = self.vault_for(user).index.path_of(request.query_params.get("title", ""))
         if not path:
             return self._page("없는 노트", '<p class="meta">아직 없는 노트입니다.</p><a href="/review">돌아가기</a>',
-                              404, user=self._user(request), sid=request.cookies.get(COOKIE, ""))
+                              404, user=user, sid=request.cookies.get(COOKIE, ""))
         return RedirectResponse(f"/review/note?path={quote(path)}", status_code=303)
 
     async def note(self, request: Request) -> Response:
@@ -168,7 +184,7 @@ button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line
                 error = "요청이 만료됐습니다. 다시 시도해 주세요."
             else:
                 try:
-                    res = self.vault.review(user.username, path=path, base_hash=str(form.get("version", "")),
+                    res = self.vault_for(user).review(user.username, path=path, base_hash=str(form.get("version", "")),
                                             action=str(form.get("action", "")), comment=str(form.get("comment", "")))
                     if res["status"] == "verified":
                         return RedirectResponse("/review", status_code=303)
@@ -178,7 +194,7 @@ button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line
         else:
             path = request.query_params.get("path", "")
         try:
-            data = self.vault.read(path)
+            data = self.vault_for(user).read(path)
         except NoteError as e:
             return self._page("오류", f'<p class="err">{html.escape(e.message)}</p><a href="/review">돌아가기</a>',
                               404, user=user, sid=sid)

@@ -192,6 +192,21 @@ class Index:
             cols = [d[0] for d in cur.description]
         return dict(zip(cols, row)) if row else None
 
+    def recent(self, limit: int = 30, folder: str | None = None) -> list[dict]:
+        """최근 수정순 목록(비밀 노트 제외). 노트 보기 화면용."""
+        q = "SELECT path, title, type, status, summary, updated FROM meta WHERE sealed=0"
+        args: list[Any] = []
+        if folder:
+            q += " AND path LIKE ?"
+            args.append(folder.rstrip("/") + "/%")
+        q += " ORDER BY COALESCE(updated, created, '') DESC, path LIMIT ?"
+        args.append(limit)
+        with self._lock:
+            return [
+                {"path": p, "title": t, "type": ty, "status": s, "summary": sm or "", "updated": u or ""}
+                for p, t, ty, s, sm, u in self._db.execute(q, args)
+            ]
+
     def list(self, *, type: str | None = None, folder: str | None = None) -> list[dict]:
         q = "SELECT path, title, type, status FROM meta WHERE sealed=0"
         args: list[Any] = []

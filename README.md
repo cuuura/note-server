@@ -88,9 +88,36 @@ note-server user list
 - 리버스 프록시에서 `/authorize`, `/token`, `/register`, `/revoke`, `/login`, `/.well-known/`, `/mcp`는 authentik 사전 인증을 거치지 않게 둔다.
 - 나중에 authentik을 붙일 자리: 계정 저장소의 `identities` 표가 외부 계정(공급자, subject)을 내 계정에 연결한다. 로그인 화면에 외부 로그인 버튼을 더하고, 돌아온 계정을 이 표로 찾아 같은 계정으로 로그인시킨다.
 
+## 회원 공간 (여러 회원)
+
+회원마다 공간 하나를 쓴다. 공간마다 볼트, 비밀 노트(80-private), 수집 원본, 색인, 비밀값 해시 목록이 따로 있고, 계정(사람 계정과 그 회원의 에이전트 계정)은 자기 공간만 본다. MCP 도구, 승인 화면, 일정 페이지, 노트 보기, 수집 페이지 모두 로그인한 계정의 공간으로만 간다.
+
+- 기본 공간(`main`, `NOTE_DEFAULT_SPACE`)은 지금까지 쓰던 경로(`NOTE_VAULT`, `NOTE_PRIVATE_DIR`, `NOTE_RAW_DIR`) 그대로다. 기존 계정은 모두 기본 공간이다.
+- 다른 공간은 `NOTE_SPACES_DIR/<이름>`(볼트), `NOTE_SPACES_PRIVATE_DIR/<이름>`, `NOTE_SPACES_RAW_DIR/<이름>`. 색인과 해시 목록은 `NOTE_INDEX`·`NOTE_SECRET_HASHES` 폴더의 `spaces/<이름>/` 아래.
+- 창구 컨테이너에는 비밀 노트·원본 루트를 마운트하지 않는다(기본 공간과 같다).
+
+회원 추가 (note-gateway 콘솔):
+
+```
+note-server space add <공간 이름>                                  # 볼트 뼈대와 git
+note-server user add <아이디> full --reviewer --space <공간 이름>    # 사람 계정 (화면 로그인)
+note-server user add <아이디> draft --space <공간 이름>              # 그 회원의 에이전트 계정 (ChatGPT 등)
+note-server user space <아이디> <공간 이름>                          # 공간 옮기기 (발급된 토큰은 끊는다)
+```
+
+그다음 note-intake를 다시 시작하면(또는 회원이 처음 수집 페이지에 들어오면) 그 공간의 비밀 노트·원본 폴더가 생긴다. 옵시디언 동기화가 필요하면 스택의 note-webdav에 그 공간의 볼트·비밀 노트 마운트 두 줄을 넣고 `WEBDAV_MEMBERS`에 `|아이디:해시@/<공간 이름>`을 이어 붙인다. 텔레그램 알림은 `NOTE_TELEGRAM_CHATS=<공간 이름>:<채팅 ID>`.
+
+작성 규정(노트 종류, 허브·고객사 폴더)은 아직 모든 공간이 같다.
+
+## 노트 보기 (웹 앱)
+
+`/notes`에서 사람 계정으로 로그인하면 자기 공간의 노트를 읽기 전용으로 본다: 검색, 최근 노트, 폴더별 목록, 노트 본문(링크 이동, 백링크). 비밀 노트는 창구가 열 수 없어 여기서도 보이지 않는다(옵시디언에서 본다). 휴대폰 브라우저의 "홈 화면에 추가"로 앱처럼 설치할 수 있고, 한 번 연 노트는 기기에 사본이 남아 오프라인에서도 열린다. 로그아웃하면 기기 사본을 지운다. `/notes`는 창구(노트 서버)가 연다. 프록시의 기본 경로가 창구로 가면 따로 할 일은 없다.
+
 ## WebDAV (옵시디언 동기화)
 
 스택의 `note-webdav`(dufs)가 업무 볼트를 WebDAV로 연다. 기본은 읽기 전용이다: 볼트를 `:ro`로 마운트하고 업로드·삭제를 끈다. 설계상 기기는 서버에서 받아 가기만 하고 쓰기는 노트 서버 창구로만 한다. `.git`과 잠금 파일은 목록에서 숨긴다(숨김일 뿐 읽기는 막지 않는다).
+
+기본 계정(`WEBDAV_USER`)은 기본 공간 폴더(`/${WEBDAV_FOLDER}`)만 연다. 회원 계정은 위 "회원 공간"을 본다.
 
 쓰기가 꼭 필요하면 `WEBDAV_PERM=rw`, `WEBDAV_ALLOW_WRITE=true`, `WEBDAV_MOUNT=rw`를 함께 바꾼다. 이때 노트 서버의 git 이력과 충돌할 수 있으니 권하지 않는다.
 

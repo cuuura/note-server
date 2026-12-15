@@ -102,7 +102,8 @@ class User:
     grade: str
     agent: str
     disabled: bool
-    reviewer: bool = False  # 승인 화면에 들어갈 수 있는 사람 계정
+    reviewer: bool = False  # 사람 계정: 승인 화면·일정·수집·노트 보기에 들어갈 수 있다
+    space: str = ""  # 회원 공간. 비면 기본 공간. 이 계정(과 에이전트)은 이 공간만 본다
 
 
 class Accounts:
@@ -116,6 +117,8 @@ class Accounts:
         cols = {r[1] for r in self.db.execute("pragma table_info(users)")}
         if "reviewer" not in cols:  # 이전 버전 파일 이전
             self.db.execute("alter table users add column reviewer integer not null default 0")
+        if "space" not in cols:  # 회원 공간 이전: 기존 계정은 모두 기본 공간
+            self.db.execute("alter table users add column space text not null default ''")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -127,16 +130,22 @@ class Accounts:
 
     # --- 계정 ---
     def add_user(self, username: str, password: str, grade: str, agent: str | None = None,
-                 reviewer: bool = False) -> None:
+                 reviewer: bool = False, space: str = "") -> None:
         if grade not in GRADES:
             raise ValueError(f"등급은 {', '.join(GRADES)} 중 하나입니다.")
         if len(password) < 12:
             raise ValueError("비밀번호는 12자 이상이어야 합니다.")
         if self.get_user(username):
             raise ValueError(f"이미 있는 계정입니다: {username}")
-        self._x("insert into users (username, pw_hash, grade, agent, created, disabled, reviewer) "
-                "values (?,?,?,?,?,0,?)",
-                (username, hash_password(password), grade, agent or username, time.time(), int(reviewer)))
+        self._x("insert into users (username, pw_hash, grade, agent, created, disabled, reviewer, space) "
+                "values (?,?,?,?,?,0,?,?)",
+                (username, hash_password(password), grade, agent or username, time.time(), int(reviewer), space))
+
+    def set_space(self, username: str, space: str) -> None:
+        """공간을 옮기면 발급된 토큰을 모두 끊는다(옛 공간에 붙어 있던 연결이 남지 않게)."""
+        self._require(username)
+        self._x("update users set space=? where username=?", (space, username))
+        self.revoke_user_tokens(username)
 
     def set_reviewer(self, username: str, on: bool) -> None:
         self._require(username)
@@ -163,12 +172,13 @@ class Accounts:
         self._x("delete from users where username=?", (username,))
 
     def get_user(self, username: str) -> User | None:
-        r = self._x("select username, grade, agent, disabled, reviewer from users where username=?", (username,))
-        return User(r[0][0], r[0][1], r[0][2], bool(r[0][3]), bool(r[0][4])) if r else None
+        r = self._x("select username, grade, agent, disabled, reviewer, space from users where username=?",
+                    (username,))
+        return User(r[0][0], r[0][1], r[0][2], bool(r[0][3]), bool(r[0][4]), r[0][5] or "") if r else None
 
     def list_users(self) -> list[User]:
-        return [User(a, b, c, bool(d), bool(e)) for a, b, c, d, e in
-                self._x("select username, grade, agent, disabled, reviewer from users order by username")]
+        return [User(a, b, c, bool(d), bool(e), f or "") for a, b, c, d, e, f in
+                self._x("select username, grade, agent, disabled, reviewer, space from users order by username")]
 
     def _require(self, username: str) -> None:
         if not self.get_user(username):

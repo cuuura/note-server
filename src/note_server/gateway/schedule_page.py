@@ -33,7 +33,6 @@ def _md(v: str | None) -> str:
 class SchedulePage:
     def __init__(self, review: ReviewApp):
         self.r = review
-        self.vault = review.vault
 
     def _row(self, it: dict, sid: str) -> str:
         when = []
@@ -69,16 +68,17 @@ class SchedulePage:
             if not self.r._check_csrf(sid, form):
                 notice = '<p class="err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
             else:
-                notice = self._act(user.username, str(form.get("path", "")), str(form.get("action", "")))
+                notice = self._act(user, str(form.get("path", "")), str(form.get("action", "")))
                 if not notice.startswith('<p class="err">'):
                     return RedirectResponse("/schedule?ok=" + quote(notice), status_code=303)
         elif request.query_params.get("ok"):
             notice = f'<p class="meta">✓ {html.escape(request.query_params["ok"][:200])}</p>'
 
-        late = self.vault.schedule(range="overdue")
-        today = self.vault.schedule(range="today")
-        week = self.vault.schedule(range="this_week")
-        nxt = self.vault.schedule(range="next_week")
+        vault = self.r.vault_for(user)
+        late = vault.schedule(range="overdue")
+        today = vault.schedule(range="today")
+        week = vault.schedule(range="this_week")
+        nxt = vault.schedule(range="next_week")
         shown = {i["path"] for i in late["items"]} | {i["path"] for i in today["items"]}
         rest = [i for i in week["items"] if i["path"] not in shown and (i.get("date") or i.get("due") or "") > today["today"]]
         shown |= {i["path"] for i in rest}
@@ -99,14 +99,15 @@ class SchedulePage:
         )
         return self.r._page("일정", body, user=user, sid=sid)
 
-    def _act(self, username: str, path: str, action: str) -> str:
-        who = Agent(username, "full")
+    def _act(self, user, path: str, action: str) -> str:
+        who = Agent(user.username, "full")
+        vault = self.r.vault_for(user)
         try:
             if action in ("done", "doing"):
-                r = self.vault.update_task(who, task=path, state=action, memo="일정 페이지에서")
+                r = vault.update_task(who, task=path, state=action, memo="일정 페이지에서")
             elif action in ("later1", "later7"):
                 days = 1 if action == "later1" else 7
-                r = self.vault.postpone_task(who, task=path, days=days, memo=f"일정 페이지에서 {days}일 미룸")
+                r = vault.postpone_task(who, task=path, days=days, memo=f"일정 페이지에서 {days}일 미룸")
             else:
                 return '<p class="err">알 수 없는 동작입니다.</p>'
         except NoteError as e:

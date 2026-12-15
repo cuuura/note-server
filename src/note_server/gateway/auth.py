@@ -55,12 +55,12 @@ class JwtVerifier:
         )
 
 
-def agent_from_claims(settings: Settings, claims: dict) -> Agent:
+def agent_from_claims(settings: Settings, claims: dict) -> tuple[Agent, str]:
     for rule in settings.agents:
         if rule.match and all(str(claims.get(k)) == str(v) for k, v in rule.match.items()):
             if rule.grade not in GRADES:
                 break
-            return Agent(rule.name, rule.grade)
+            return Agent(rule.name, rule.grade), rule.space
     raise NoteError(
         "unknown_agent",
         "인증은 됐지만 등록되지 않은 에이전트입니다. 관리자가 agents.yaml에 등록해야 합니다.",
@@ -100,8 +100,13 @@ class QueryKeyMiddleware:
 
 
 def current_agent(settings: Settings, accounts=None) -> Agent:
+    return current_identity(settings, accounts)[0]
+
+
+def current_identity(settings: Settings, accounts=None) -> tuple[Agent, str]:
+    """(에이전트, 공간 이름). 공간 이름이 비면 기본 공간."""
     if settings.auth_mode == "none":
-        return Agent(settings.local_agent, settings.local_grade)
+        return Agent(settings.local_agent, settings.local_grade), ""
     token = get_access_token()
     if token is None:
         raise NoteError("unauthenticated", "인증 정보가 없습니다.")
@@ -109,8 +114,9 @@ def current_agent(settings: Settings, accounts=None) -> Agent:
         user = accounts.get_user(token.subject or "") if accounts else None
         if user is None or user.disabled:
             raise NoteError("unauthenticated", "계정이 없거나 꺼져 있습니다.")
-        return Agent(user.agent, user.grade)
+        return Agent(user.agent, user.grade), user.space
     claims = dict(token.claims or {})
     if settings.auth_mode == "token":
-        return Agent(claims["note_agent"], claims["note_grade"])
+        name, _, space = claims["note_agent"].partition("@")
+        return Agent(name, claims["note_grade"]), space
     return agent_from_claims(settings, claims)

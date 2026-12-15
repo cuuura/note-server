@@ -5,15 +5,20 @@ from __future__ import annotations
 import functools
 from typing import Any, Callable
 
-from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+from mcp.server.auth.settings import (
+    AuthSettings,
+    ClientRegistrationOptions,
+    RevocationOptions,
+)
 from mcp.server.mcpserver import MCPServer
 
 from ..config import Settings
 from ..core.errors import NoteError, Problems
 from ..core.guidelines import guidelines
 from ..core.schema import CUSTOMERS, HUBS, PROJECTS
+from ..core.spaces import Spaces
 from ..core.vault import Agent, Vault
-from .auth import JwtVerifier, StaticTokenVerifier, current_agent
+from .auth import JwtVerifier, StaticTokenVerifier, current_identity
 
 INSTRUCTIONS = """\
 이 서버는 업무 지식 볼트의 유일한 창구입니다.
@@ -27,11 +32,11 @@ INSTRUCTIONS = """\
 """
 
 
-def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
-    vault = vault or Vault(
-        settings.vault, settings.index_path, git=settings.git, tz=settings.tz, mask_allow=settings.mask_allow,
-        secret_hashes=settings.secret_hashes,
-    )
+def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None = None) -> MCPServer:
+    """vault를 주면 기본 공간에 그 볼트를 쓴다(테스트). 도구는 요청마다 계정의 공간 볼트를 고른다."""
+    if spaces is None:
+        spaces = Spaces.single(settings, vault) if vault is not None else Spaces(settings)
+    spaces.vault(None)  # 기본 공간은 시작할 때 연다(경로 오류를 바로 알린다)
     kwargs: dict[str, Any] = {}
     provider = None
     if settings.auth_mode == "oauth":
@@ -73,10 +78,12 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
 
         server.custom_route("/login", methods=["GET", "POST"], include_in_schema=False)(provider.login)
         from .schedule_page import SchedulePage
+        from .viewer import Viewer
 
-        review = ReviewApp(vault, accounts, settings.public_url)
+        review = ReviewApp(spaces, accounts, settings.public_url)
         review.mount(server)
         SchedulePage(review).mount(server)
+        Viewer(review).mount(server)
 
     def tool(fn: Callable[..., dict]) -> Callable[..., dict]:
         @functools.wraps(fn)
@@ -90,29 +97,31 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
 
         return server.tool()(wrapper)
 
-    # 이 프로세스에서 get_guidelines()를 읽은 에이전트. 안 읽고 쓰면 결과에 알림을 붙인다.
-    read_rules: set[str] = set()
+    # 이 프로세스에서 get_guidelines()를 읽은 (공간, 에이전트). 안 읽고 쓰면 결과에 알림을 붙인다.
+    read_rules: set[tuple[str, str]] = set()
 
-    def nudge(a: Agent, result: dict) -> dict:
-        if a.name not in read_rules:
+    def nudge(a: Agent, space: str, result: dict) -> dict:
+        if (space, a.name) not in read_rules:
             result["notice"] = (
                 "get_guidelines()를 아직 읽지 않았습니다. 형식은 서버가 검사하지만, 무엇을 남길지·어느 노트를 "
                 "갱신할지·쓸 수 있는 허브와 고객사 이름은 규정에만 있습니다. 읽고 이 노트를 다시 확인하세요."
             )
         return result
 
-    def agent(min_grade: str = "read") -> Agent:
-        a = current_agent(settings, accounts)
+    def ctx(min_grade: str = "read") -> tuple[Agent, Vault, str]:
+        """요청한 계정의 에이전트, 그 계정 공간의 볼트, 공간 이름. 다른 공간으로 가는 길은 없다."""
+        a, space = current_identity(settings, accounts)
         a.require(min_grade)
-        return a
+        space = spaces.key(space)
+        return a, spaces.vault(space), space
 
     @tool
     def get_guidelines(type: str | None = None) -> dict:
         """볼트 작성 규정과 노트 종류별 필수 속성·섹션. 쓰기 전에 한 번 읽는다. type을 주면 그 종류만."""
-        a = agent("read")
+        a, vault, space = ctx("read")
         if type is not None:
             return guidelines(type)
-        read_rules.add(a.name)
+        read_rules.add((space, a.name))
         vault.maybe_sync()
         names = {
             "hubs": [r["title"] for r in vault.index.list(folder=HUBS)],
@@ -135,7 +144,7 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         """키워드로 노트를 찾는다. 공백으로 나눈 단어가 모두 들어간 노트를 점수순으로 돌려준다.
         hub·customer·project는 노트 이름, updated_after는 YYYY-MM-DD. 결과는 제목과 한 줄 요약뿐이니
         본문은 read_note로 읽는다. ambiguous가 true면 사용자에게 어느 것인지 묻는다."""
-        agent("read")
+        _, vault, _ = ctx("read")
         return vault.search(
             query, type=type, hub=hub, customer=customer, project=project,
             status=status, updated_after=updated_after, limit=limit,
@@ -145,7 +154,7 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
     def read_note(note: str) -> dict:
         """노트 하나를 읽는다. note는 경로, 제목, 별칭 중 무엇이든 된다.
         돌려주는 version을 수정 도구의 base_hash로 쓴다."""
-        agent("read")
+        _, vault, _ = ctx("read")
         return vault.read(note)
 
     @tool
@@ -159,25 +168,27 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         """새 노트를 draft로 만든다. 폴더·날짜·작성자·상태는 서버가 정한다.
         sections는 {섹션 이름: 내용}, properties의 링크는 "[[노트 이름]]" 형식.
         필수 항목은 get_guidelines(type)으로 확인한다. 같은 이름이 있으면 거부되니 기존 노트를 갱신한다."""
-        a = agent("draft")
+        a, vault, space = ctx("draft")
         try:
             r = vault.create(a, type=type, title=title, properties=properties, sections=sections, lead=lead)
         except Problems as p:
             r = p.to_dict()
         except NoteError as e:
             r = e.to_dict()
-        return nudge(a, r)
+        return nudge(a, space, r)
 
     @tool
     def append_section(note: str, base_hash: str, section: str, content: str) -> dict:
         """노트의 섹션 끝에 내용을 덧붙인다. 섹션이 없으면 새로 만든다. 기존 내용은 지우지 않는다."""
-        return vault.append_section(agent("draft"), path=note, base_hash=base_hash, section=section, content=content)
+        a, vault, _ = ctx("draft")
+        return vault.append_section(a, path=note, base_hash=base_hash, section=section, content=content)
 
     @tool
     def set_properties(note: str, base_hash: str, properties: dict[str, Any]) -> dict:
         """속성을 바꾼다. 값을 null로 보내면 지운다. 틀린 노트는 status를 'outdated'로,
         replaced_by에 대체 노트 링크를 넣는다. verified 확정은 할 수 없다."""
-        return vault.set_properties(agent("draft"), path=note, base_hash=base_hash, properties=properties)
+        a, vault, _ = ctx("draft")
+        return vault.set_properties(a, path=note, base_hash=base_hash, properties=properties)
 
     @tool
     def create_task(
@@ -206,8 +217,9 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         for k, v in (("project", project), ("customer", customer), ("source", source)):
             if v:
                 props[k] = v if v.startswith("[[") else f"[[{v}]]"
+        a, vault, _ = ctx("draft")
         return vault.create(
-            agent("draft"), type="task", title=title, properties=props,
+            a, type="task", title=title, properties=props,
             sections={"내용": details.strip() or title},
         )
 
@@ -226,8 +238,9 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
         remind는 알림 시점(create_task 설명과 같음). 바뀐 내용은 일정 노트의 '진행 기록'에 남는다.
         후보가 여럿이면 사용자에게 묻는다."""
+        a, vault, _ = ctx("draft")
         return vault.update_task(
-            agent("draft"), task=task, state=state, date=date, end=end, due=due, owner=owner, remind=remind,
+            a, task=task, state=state, date=date, end=end, due=due, owner=owner, remind=remind,
             memo=memo,
         )
 
@@ -247,7 +260,7 @@ def build(settings: Settings, vault: Vault | None = None) -> MCPServer:
         (주는 월요일 시작), 아니면 start·end(YYYY-MM-DD)를 준다. 둘 다 없으면 이번 주.
         끝난(done) 일정은 include_done이나 state="done"일 때만 나온다. 결과의 today로 오늘 날짜를 안다.
         기간 안에 기한이 지난 일이 있으면 overdue로 따로 준다."""
-        agent("read")
+        _, vault, _ = ctx("read")
         return vault.schedule(
             range=range, start=start, end=end, state=state, customer=customer, project=project,
             owner=owner, query=query, include_done=include_done,

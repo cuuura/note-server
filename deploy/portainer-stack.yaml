@@ -19,8 +19,11 @@ services:
       NOTE_MASK_ALLOW: ${NOTE_MASK_ALLOW:-}
       NOTE_GIT: ${NOTE_GIT:-true}
       NOTE_SECRET_HASHES: /data/secret-hashes.txt
+      # 회원 공간: 기본 공간(main)은 위 /vault, 다른 회원은 /spaces/<공간 이름>
+      NOTE_SPACES_DIR: /spaces
     volumes:
       - ${WORK_VAULT_PATH}:/vault
+      - ${SPACES_PATH}:/spaces
       - note-data:/data
     ports:
       - "${NOTE_PORT:-12095}:${NOTE_PORT:-12095}"
@@ -38,8 +41,10 @@ services:
       NOTE_GIT: ${NOTE_GIT:-true}
       NOTE_LINT_AUTOLINK: ${NOTE_LINT_AUTOLINK:-report}
       NOTE_LINT_QUIET_MINUTES: ${NOTE_LINT_QUIET_MINUTES:-10}
+      NOTE_SPACES_DIR: /spaces
     volumes:
       - ${WORK_VAULT_PATH}:/vault
+      - ${SPACES_PATH}:/spaces
       - note-linter-data:/data
     healthcheck:
       disable: true
@@ -56,6 +61,9 @@ services:
       NOTE_TZ: ${NOTE_TZ:-Asia/Seoul}
       NOTE_TELEGRAM_TOKEN: ${NOTE_TELEGRAM_TOKEN:-}
       NOTE_TELEGRAM_CHAT_ID: ${NOTE_TELEGRAM_CHAT_ID:-}
+      # 다른 회원 공간의 채팅방: 공간:채팅ID,공간:채팅ID (비면 그 공간은 알림 없음)
+      NOTE_TELEGRAM_CHATS: ${NOTE_TELEGRAM_CHATS:-}
+      NOTE_SPACES_DIR: /spaces
       NOTE_REMIND_DAILY: ${NOTE_REMIND_DAILY:-08:30}
       NOTE_REMIND_START_BEFORE: ${NOTE_REMIND_START_BEFORE:-30m}
       NOTE_REMIND_DUE_BEFORE: ${NOTE_REMIND_DUE_BEFORE:-1d}
@@ -64,6 +72,7 @@ services:
     volumes:
       # 알림은 읽기만 한다. 보낸 기록은 볼트 밖 /data에 둔다.
       - ${WORK_VAULT_PATH}:/vault:ro
+      - ${SPACES_PATH}:/spaces:ro
       - note-reminder-data:/data
     healthcheck:
       disable: true
@@ -77,7 +86,8 @@ services:
       DUFS_BIND: 0.0.0.0
       DUFS_PORT: "${WEBDAV_PORT:-12096}"
       DUFS_PATH_PREFIX: /dav
-      DUFS_AUTH: "${WEBDAV_USER}:${WEBDAV_PASSWORD_HASH}@/:${WEBDAV_PERM:-ro}"
+      # 계정마다 자기 폴더만. 회원 계정은 WEBDAV_MEMBERS에 |아이디:해시@/<공간 이름> 꼴로 이어 붙인다.
+      DUFS_AUTH: "${WEBDAV_USER}:${WEBDAV_PASSWORD_HASH}@/${WEBDAV_FOLDER:-work}:${WEBDAV_PERM:-ro}${WEBDAV_MEMBERS:-}"
       DUFS_ALLOW_UPLOAD: ${WEBDAV_ALLOW_WRITE:-false}
       DUFS_ALLOW_DELETE: ${WEBDAV_ALLOW_WRITE:-false}
       DUFS_HIDDEN: ".git,.gitignore,.note-server.lock,.tmp-*,.reviewed"
@@ -86,6 +96,9 @@ services:
       - ${WORK_VAULT_PATH}:/srv/${WEBDAV_FOLDER:-work}:${WEBDAV_MOUNT:-ro}
       # 비밀 노트를 볼트 안 80-private 폴더로 겹쳐 보여 준다(기기에서만 열람). 창구는 이 폴더를 못 본다.
       - ${PRIVATE_PATH}:/srv/${WEBDAV_FOLDER:-work}/80-private:ro
+      # 회원을 추가할 때마다 아래 두 줄을 복사해 <공간 이름>을 바꿔 넣는다(주석 해제).
+      # - ${SPACES_PATH}/<공간 이름>:/srv/<공간 이름>:ro
+      # - ${SPACES_PRIVATE_PATH}/<공간 이름>:/srv/<공간 이름>/80-private:ro
     depends_on:
       - note-intake
     ports:
@@ -112,10 +125,16 @@ services:
       NOTE_LLM_MODEL: ${NOTE_LLM_MODEL:-}
       NOTE_LLM_TIMEOUT: ${NOTE_LLM_TIMEOUT:-180}
       NOTE_RECHECK_MINUTES: ${NOTE_RECHECK_MINUTES:-30}
+      NOTE_SPACES_DIR: /spaces
+      NOTE_SPACES_PRIVATE_DIR: /spaces-private
+      NOTE_SPACES_RAW_DIR: /spaces-raw
     volumes:
       - ${WORK_VAULT_PATH}:/vault
       - ${PRIVATE_PATH}:/private
       - ${RAW_PATH}:/raw
+      - ${SPACES_PATH}:/spaces
+      - ${SPACES_PRIVATE_PATH}:/spaces-private
+      - ${SPACES_RAW_PATH}:/spaces-raw
       - note-data:/data
     ports:
       - "${INTAKE_PORT:-12097}:${INTAKE_PORT:-12097}"

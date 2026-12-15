@@ -87,7 +87,7 @@ def test_agent_mapping():
         AgentRule("claude-app", "full", {"azp": "abc", "preferred_username": "me"}),
         AgentRule("bad", "admin", {"azp": "zzz"}),
     ))
-    assert auth.agent_from_claims(s, {"azp": "abc", "preferred_username": "me"}).grade == "full"
+    assert auth.agent_from_claims(s, {"azp": "abc", "preferred_username": "me"})[0].grade == "full"
     with pytest.raises(NoteError):
         auth.agent_from_claims(s, {"azp": "abc", "preferred_username": "other"})
     with pytest.raises(NoteError):
