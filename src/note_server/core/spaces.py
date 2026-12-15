@@ -8,7 +8,7 @@
 - 다른 공간: 루트 폴더 아래 공간 이름 폴더.
   볼트 NOTE_SPACES_DIR/<이름>, 비밀 노트 NOTE_SPACES_PRIVATE_DIR/<이름>, 원본 NOTE_SPACES_RAW_DIR/<이름>,
   색인·해시는 NOTE_INDEX·NOTE_SECRET_HASHES가 있는 폴더의 spaces/<이름>/ 아래 같은 파일 이름.
-  창구 컨테이너에는 비밀 노트·원본 루트를 마운트하지 않는다.
+  창구 컨테이너에는 원본 루트를 마운트하지 않는다. 비밀 노트 루트는 웹 보기용 읽기 전용(MCP 도구는 안 씀).
 """
 
 from __future__ import annotations

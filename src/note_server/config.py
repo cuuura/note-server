@@ -42,7 +42,7 @@ class Settings:
     auth_db: Path = Path("./data/auth.sqlite3")
     # 입력 처리기(수집)
     secret_hashes: Path | None = None  # 비밀 값 해시 목록 (입력 처리기가 쓰고 창구가 읽는다)
-    private_dir: Path | None = None  # 80-private. 입력 처리기에만 마운트
+    private_dir: Path | None = None  # 80-private. 입력 처리기(쓰기), 창구 웹 보기·WebDAV(읽기 전용). MCP 도구는 안 씀
     raw_dir: Path | None = None  # 수집 원본. 입력 처리기에만 마운트
     # 로컬 AI 보강 검사(Ollama 호환 API). 비우면 규칙 마스킹만 한다. 기존 노트 이관은 이것이 있어야 한다.
     llm_url: str = ""
@@ -51,7 +51,7 @@ class Settings:
     # 회원별 공간. 기본 공간은 위 경로(vault·private_dir·raw_dir) 그대로, 다른 공간은 아래 루트의 <이름> 폴더
     default_space: str = "main"
     spaces_dir: Path | None = None  # 볼트 루트 (창구·수집·린터·알림·WebDAV)
-    spaces_private_dir: Path | None = None  # 비밀 노트 루트 (수집·WebDAV만)
+    spaces_private_dir: Path | None = None  # 비밀 노트 루트 (수집, 창구 웹 보기·WebDAV는 읽기 전용)
     spaces_raw_dir: Path | None = None  # 수집 원본 루트 (수집만)
 
     @property

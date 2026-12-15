@@ -212,3 +212,59 @@ def test_set_space_revokes_tokens(tmp_path):
     acc.set_space("bot", "family")
     assert acc.get_user("bot").space == "family"
     assert acc.load_token("tok", "access") is None
+
+
+def test_secret_notes_open_on_web_but_not_over_mcp(vault_dir, tmp_path, monkeypatch):
+    """비밀 노트: 웹 보기에서는 링크를 따라 열리고, MCP 도구로는 본문을 못 읽는다."""
+    priv = tmp_path / "private-main"
+    (priv / "고객사").mkdir(parents=True)
+    (priv / "고객사" / "A사 WAS.md").write_text(
+        "---\ntype: secret\nip: [10.9.8.7]\n---\n\n- WAS 1 IP: `10.9.8.7`\n", encoding="utf-8")
+    (priv / ".hidden.md").write_text("숨김 10.1.1.1", encoding="utf-8")
+    (tmp_path / "outside.md").write_text("밖 10.2.2.2", encoding="utf-8")
+    s = _settings(vault_dir, tmp_path, auth_mode="local", private_dir=priv)
+    sp = Spaces(s)
+    sp.create("family")
+    acc = Accounts(s.auth_db)
+    acc.add_user("me", PW, "full", reviewer=True)
+    acc.add_user("mom", PW, "full", reviewer=True, space="family")
+    (vault_dir / "80-private").mkdir(exist_ok=True)
+    main = sp.vault(None)
+    made = main.create(Agent("bot", "full"), type="concept", title="WAS 접속",
+                       sections={"정의": "주소는 [[A사 WAS|<IP-1>]]", "버전별 주의점": "확인 필요"})
+    app = build(s, spaces=sp).streamable_http_app()
+    me, mom = _login(app, "me"), _login(app, "mom")
+
+    view = me.get("/notes/view", params={"path": made["path"]})
+    assert "/notes/open?title=A%EC%82%AC%20WAS" in view.text
+    hop = me.get("/notes/open", params={"title": "A사 WAS"}, follow_redirects=False)
+    assert hop.status_code == 303 and hop.headers["location"].startswith("/notes/secret?")
+    page = me.get(hop.headers["location"])
+    assert page.status_code == 200 and "10.9.8.7" in page.text
+    assert page.headers["Cache-Control"] == "no-store" and "X-Note-Page" not in page.headers
+    sealed = me.get("/notes/view", params={"path": "80-private/A사 WAS.md"}, follow_redirects=False)
+    assert sealed.status_code == 303 and "/notes/secret" in sealed.headers["location"]
+
+    # 다른 회원, 로그인 안 한 사람, 숨김·폴더 밖 파일은 안 된다
+    assert mom.get("/notes/secret", params={"title": "A사 WAS"}).status_code == 404
+    anon = TestClient(app, base_url="http://localhost")
+    assert anon.get("/notes/secret", params={"title": "A사 WAS"}, follow_redirects=False).status_code == 303
+    for bad in (".hidden", "../outside", "../../outside", "고객사/../../outside", ""):
+        r = me.get("/notes/secret", params={"title": bad})
+        assert r.status_code == 404 and "10.1.1.1" not in r.text and "10.2.2.2" not in r.text
+
+    # MCP: 같은 서버라도 비밀 노트 본문·값은 보이지 않는다
+    monkeypatch.setattr(mcp_app, "current_identity", lambda settings, accounts=None: (Agent("bot", "full"), ""))
+    server = build(s, spaces=sp)
+
+    async def run():
+        async with Client(server) as c:
+            out = []
+            for note in ("A사 WAS", "80-private/A사 WAS.md", "80-private/고객사/A사 WAS.md", "../private-main/고객사/A사 WAS.md"):
+                out.append(_payload(await c.call_tool("read_note", {"note": note})))
+            out.append(_payload(await c.call_tool("search", {"query": "10.9.8.7"})))
+            return out
+
+    for r in asyncio.run(run()):
+        assert "10.9.8.7" not in json.dumps(r, ensure_ascii=False)
+        assert r.get("count", 0) == 0

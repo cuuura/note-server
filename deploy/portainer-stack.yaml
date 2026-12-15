@@ -21,9 +21,14 @@ services:
       NOTE_SECRET_HASHES: /data/secret-hashes.txt
       # 회원 공간: 기본 공간(main)은 위 /vault, 다른 회원은 /spaces/<공간 이름>
       NOTE_SPACES_DIR: /spaces
+      # 비밀 노트: 웹 보기(/notes/secret)에서만 읽는다(읽기 전용). MCP 도구는 이 폴더를 보지 않는다.
+      NOTE_PRIVATE_DIR: /private
+      NOTE_SPACES_PRIVATE_DIR: /spaces-private
     volumes:
       - ${WORK_VAULT_PATH}:/vault
       - ${SPACES_PATH}:/spaces
+      - ${PRIVATE_PATH}:/private:ro
+      - ${SPACES_PRIVATE_PATH}:/spaces-private:ro
       - note-data:/data
     ports:
       - "${NOTE_PORT:-12095}:${NOTE_PORT:-12095}"

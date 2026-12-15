@@ -1,7 +1,9 @@
 """노트 보기 웹 앱 (/notes). 사람 계정(검토자)만, 자기 공간의 노트만 본다.
 
 - 읽기 전용: 검색, 최근 노트, 폴더별 목록, 노트 본문(링크 이동, 백링크).
-- 비밀 노트(80-private)는 서버 창구가 열 수 없으므로 여기서도 보이지 않는다. 옵시디언(WebDAV)에서 본다.
+- 비밀 노트(80-private)는 링크를 따라가면 /notes/secret에서 열린다. 창구 컨테이너에 비밀 노트 폴더를
+  읽기 전용으로 마운트했을 때만(NOTE_PRIVATE_DIR·NOTE_SPACES_PRIVATE_DIR). 이 폴더는 볼트 밖이라
+  MCP 도구·색인·검색은 여전히 이름만 알고 본문은 못 읽는다. 비밀 노트 화면은 기기 사본을 남기지 않는다(no-store).
 - 홈 화면에 설치할 수 있다(manifest). 한 번 연 노트는 기기에 사본을 두어 오프라인에서도 열린다.
   로그아웃하면 기기 사본을 지운다(로그아웃 응답의 Clear-Site-Data).
 """
@@ -10,6 +12,7 @@ from __future__ import annotations
 
 import html
 import re
+from pathlib import Path
 from urllib.parse import quote
 
 from markdown_it import MarkdownIt
@@ -25,9 +28,12 @@ from ..core.schema import (
     LOGS,
     META,
     NOTES,
+    PRIVATE,
     PROJECTS,
     SCHEDULE,
+    SEALED_FOLDERS,
 )
+from ..masking.private import _split
 from .review import COOKIE, TYPE_KO, ReviewApp
 
 _MD = MarkdownIt("commonmark", {"html": False}).enable("table").enable("strikethrough")
@@ -97,6 +103,25 @@ class Viewer:
                 + (f'<div class="meta">{html.escape((d.get("summary") or "")[:140])}</div>' if d.get("summary") else "")
                 + (f'<div class="meta">{html.escape(meta)}</div>' if meta else "") + "</a>")
 
+    def _secret_file(self, user, title: str) -> Path | None:
+        """그 회원 공간의 비밀 노트 폴더에서 제목이 같은 .md를 찾는다. 폴더 밖·숨김 파일은 보지 않는다."""
+        root = self.r.spaces.paths(user.space).private
+        if root is None or not root.is_dir():
+            return None
+        name = title.strip().removeprefix("[[").removesuffix("]]").split("|", 1)[0].split("#", 1)[0]
+        name = name.removesuffix(".md").rsplit("/", 1)[-1].strip()
+        if not name or name.startswith("."):
+            return None
+        base = root.resolve()
+        for p in sorted(root.rglob("*.md")):
+            rel = p.relative_to(root)
+            if p.stem != name or any(part.startswith(".") for part in rel.parts):
+                continue
+            full = p.resolve()
+            if base in full.parents and full.is_file():
+                return full
+        return None
+
     def _search_box(self, q: str = "") -> str:
         return ('<form method="get" action="/notes" class="actions" role="search">'
                 f'<input name="q" value="{html.escape(q)}" placeholder="노트 검색" '
@@ -154,6 +179,8 @@ class Viewer:
             path = vault.locate(title)
         except NoteError:
             path = None
+        if (not path or path.split("/", 1)[0] in SEALED_FOLDERS) and self._secret_file(user, title):
+            return RedirectResponse(f"/notes/secret?title={quote(title)}", status_code=303)
         if not path:
             body = (f'<p><a href="/notes">← 노트</a></p><h1>{html.escape(title)}</h1>'
                     '<p class="meta">아직 없는 노트입니다.</p>')
@@ -172,6 +199,8 @@ class Viewer:
             return self._respond("오류", body, user, request, 404)
         back = '<p><a href="/notes">← 노트</a></p>'
         if data.get("sealed"):
+            if self._secret_file(user, data["title"]):
+                return RedirectResponse(f"/notes/secret?title={quote(data['title'])}", status_code=303)
             body = (f'{back}<h1>{html.escape(data["title"])}</h1><p class="meta">비밀 노트는 웹에서 보이지 않습니다. '
                     "옵시디언(기기 동기화)에서 확인하세요.</p>")
             return self._respond(data["title"], body, user, request)
@@ -202,6 +231,35 @@ class Viewer:
                 f'<div class="card body">{rendered}</div>{backlinks}')
         return self._respond(data["title"], body, user, request)
 
+    async def secret(self, request: Request) -> Response:
+        """비밀 노트 보기. 사람 계정(로그인)만, 자기 공간의 비밀 노트만. 기기·프록시에 사본을 남기지 않는다."""
+        user = self.r._user(request)
+        if not user:
+            return RedirectResponse("/notes", status_code=303)
+        title = request.query_params.get("title", "")
+        full = self._secret_file(user, title)
+        if not full:
+            body = (f'<p><a href="/notes">← 노트</a></p><h1>{html.escape(title)}</h1>'
+                    '<p class="meta">비밀 노트를 찾지 못했습니다.</p>')
+            r = self.r._page("없는 노트", body, 404, user=user, sid=request.cookies.get(COOKIE, ""), app=True)
+            r.headers["Cache-Control"] = "no-store"
+            return r
+        props_d, text = _split(full.read_text(encoding="utf-8"))
+        props = "".join(
+            f"<dt>{html.escape(str(k))}</dt><dd>"
+            + html.escape(", ".join(map(str, v)) if isinstance(v, list) else str(v)) + "</dd>"
+            for k, v in props_d.items()
+        )
+        rendered = _MD.render(_links(text))
+        body = (f'<p><a href="/notes">← 노트</a></p><h1>{html.escape(full.stem)}</h1>'
+                f'<p class="meta">비밀 노트 · {html.escape(PRIVATE)} · 이 화면은 기기에 사본을 남기지 않습니다.</p>'
+                + (f'<details class="card" open><summary>값</summary><dl class="props">{props}</dl></details>'
+                   if props else "")
+                + f'<div class="card body">{rendered}</div>')
+        r = self.r._page(full.stem, body, 200, user=user, sid=request.cookies.get(COOKIE, ""), app=True)
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
     # --- 웹 앱 파일 ---
     async def manifest(self, request: Request) -> Response:
         return JSONResponse({
@@ -222,6 +280,7 @@ class Viewer:
 
     def mount(self, server) -> None:
         for path, fn in (("/notes", self.index), ("/notes/folder", self.folder), ("/notes/open", self.open_title),
-                         ("/notes/view", self.view), ("/notes/manifest.webmanifest", self.manifest),
+                         ("/notes/view", self.view), ("/notes/secret", self.secret),
+                         ("/notes/manifest.webmanifest", self.manifest),
                          ("/notes/app.js", self.app_js), ("/notes/sw.js", self.sw_js), ("/notes/icon.svg", self.icon)):
             server.custom_route(path, methods=["GET"], include_in_schema=False)(fn)
