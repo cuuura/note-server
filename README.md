@@ -103,9 +103,10 @@ note-server space add <공간 이름>                                  # 볼트 
 note-server user add <아이디> full --reviewer --space <공간 이름>    # 사람 계정 (화면 로그인)
 note-server user add <아이디> draft --space <공간 이름>              # 그 회원의 에이전트 계정 (ChatGPT 등)
 note-server user space <아이디> <공간 이름>                          # 공간 옮기기 (발급된 토큰은 끊는다)
+note-server user webdav <아이디>                                    # 옵시디언 동기화용 WebDAV 비밀번호
 ```
 
-그다음 note-intake를 다시 시작하면(또는 회원이 처음 수집 페이지에 들어오면) 그 공간의 비밀 노트·원본 폴더가 생긴다. 옵시디언 동기화가 필요하면 스택의 note-webdav에 그 공간의 볼트·비밀 노트 마운트 두 줄을 넣고 `WEBDAV_MEMBERS`에 `|아이디:해시@/<공간 이름>`을 이어 붙인다. 텔레그램 알림은 `NOTE_TELEGRAM_CHATS=<공간 이름>:<채팅 ID>`.
+그다음 note-intake를 다시 시작하면(또는 회원이 처음 수집 페이지에 들어오면) 그 공간의 비밀 노트·원본 폴더가 생긴다. 옵시디언 동기화가 필요하면 `note-server user webdav <아이디>`(아래 WebDAV). 텔레그램 알림은 `NOTE_TELEGRAM_CHATS=<공간 이름>:<채팅 ID>`.
 
 작성 규정(노트 종류, 허브·고객사 폴더)은 아직 모든 공간이 같다.
 
@@ -115,13 +116,13 @@ note-server user space <아이디> <공간 이름>                          # �
 
 ## WebDAV (옵시디언 동기화)
 
-스택의 `note-webdav`(dufs)가 업무 볼트를 WebDAV로 연다. 기본은 읽기 전용이다: 볼트를 `:ro`로 마운트하고 업로드·삭제를 끈다. 설계상 기기는 서버에서 받아 가기만 하고 쓰기는 노트 서버 창구로만 한다. `.git`과 잠금 파일은 목록에서 숨긴다(숨김일 뿐 읽기는 막지 않는다).
+스택의 `note-webdav`(`note-server webdav`)가 볼트를 읽기 전용 WebDAV로 연다. 기기는 받아 가기만 하고 쓰기는 노트 서버 창구로만 한다(PUT·DELETE 등은 403).
 
-기본 계정(`WEBDAV_USER`)은 기본 공간 폴더(`/${WEBDAV_FOLDER}`)만 연다. 회원 계정은 위 "회원 공간"을 본다.
+- 계정은 노트 서버 계정이고, 비밀번호는 로그인 비밀번호와 따로 둔 WebDAV 전용 비밀번호다. 동기화 앱이 기기에 저장하기 때문이다. note-gateway 콘솔에서 `note-server user webdav <아이디>`로 만들고(한 번만 보여 준다, 다시 실행하면 새로 만들고 예전 것은 바로 무효), `... <아이디> off`로 끈다. 계정을 끄거나 지워도 바로 막힌다. 연속 5번 틀리면 10분 잠긴다(화면 로그인 잠금과 따로).
+- 계정마다 자기 공간 폴더 하나만 보인다: 기본 공간은 `/dav/<WEBDAV_FOLDER>/`(기본 `work`), 다른 회원은 `/dav/<공간 이름>/`. 볼트의 80-private 자리에는 그 공간의 비밀 노트 폴더가 겹쳐 보인다.
+- 점으로 시작하는 파일(.git, 잠금 파일)은 `.obsidian` 말고는 보이지도 열리지도 않는다.
 
-쓰기가 꼭 필요하면 `WEBDAV_PERM=rw`, `WEBDAV_ALLOW_WRITE=true`, `WEBDAV_MOUNT=rw`를 함께 바꾼다. 이때 노트 서버의 git 이력과 충돌할 수 있으니 권하지 않는다.
-
-WebDAV는 노트 서버와 같은 도메인의 `/dav/` 경로로 연다(`DUFS_PATH_PREFIX=/dav`). 볼트는 그 아래 `/dav/work/`에 있다. Remotely Save는 주소 아래 '원격 기본 폴더'(기본값: 볼트 이름)에 동기화하고, 그 폴더가 없으면 만들려다 읽기 전용 서버에서 403을 받는다. 그래서 주소는 `/dav/`, 원격 기본 폴더는 `work`로 둔다. Remotely Save의 연결 확인 버튼은 시험 파일을 쓰므로 읽기 전용에서는 항상 실패한다. 동기화 자체는 된다. 프록시에서 `/dav`를 이 컨테이너로 보내는 위치 규칙(경로 메뉴가 없으면 고급 설정의 `location /dav { ... }` 블록)을 더한다. HTTPS는 리버스 프록시에서 처리한다. 프록시에서 업로드 크기 제한을 풀고(`client_max_body_size 0;`), 이 경로에는 authentik 사전 인증을 걸지 않는다(동기화 플러그인은 로그인 화면을 따라가지 못한다).
+Remotely Save: 서버 주소 `https://<도메인>/dav`, 아이디·WebDAV 비밀번호, 원격 기본 폴더는 위 폴더 이름, 동기화 방향은 Incremental Pull Only. 연결 확인 버튼은 시험 파일을 쓰려다 403을 받는다(정상). 프록시에서 `/dav`를 이 컨테이너로 보내고, 업로드 크기 제한을 풀고, 이 경로에는 authentik 사전 인증을 걸지 않는다.
 
 ## 승인 화면과 수집 페이지 (2단계)
 

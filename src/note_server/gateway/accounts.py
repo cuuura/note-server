@@ -119,6 +119,8 @@ class Accounts:
             self.db.execute("alter table users add column reviewer integer not null default 0")
         if "space" not in cols:  # 회원 공간 이전: 기존 계정은 모두 기본 공간
             self.db.execute("alter table users add column space text not null default ''")
+        if "dav_hash" not in cols:  # WebDAV 전용 비밀번호. 비면 WebDAV를 못 쓴다
+            self.db.execute("alter table users add column dav_hash text")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -152,6 +154,43 @@ class Accounts:
         self._x("update users set reviewer=? where username=?", (int(on), username))
         if not on:
             self._x("delete from tokens where username=? and kind='session'", (username,))
+
+    # --- WebDAV 전용 비밀번호 ---
+    def set_dav(self, username: str) -> str:
+        """새 WebDAV 비밀번호를 만들어 돌려준다(한 번만 보인다). 예전 비밀번호는 바로 무효."""
+        self._require(username)
+        pw = secrets.token_urlsafe(18)
+        self._x("update users set dav_hash=? where username=?", (hash_password(pw), username))
+        return pw
+
+    def clear_dav(self, username: str) -> None:
+        self._require(username)
+        self._x("update users set dav_hash=null where username=?", (username,))
+
+    def dav_stamp(self, username: str) -> str | None:
+        """지금 WebDAV 비밀번호의 해시(켜진 계정만). 비밀번호를 바꾸면 값이 바뀐다."""
+        r = self._x("select dav_hash from users where username=? and disabled=0", (username,))
+        return r[0][0] if r and r[0][0] else None
+
+    def has_dav(self, username: str) -> bool:
+        return self.dav_stamp(username) is not None
+
+    def check_dav(self, username: str, password: str) -> bool:
+        """WebDAV 로그인. 연속 실패가 쌓이면 잠시 잠근다(화면 로그인 잠금과 따로)."""
+        key, now = "dav:" + username, time.time()
+        f = self._x("select count, last from login_failures where username=?", (key,))
+        if f and f[0][0] >= MAX_FAILURES and now - f[0][1] < LOCK_SECONDS:
+            return False
+        r = self._x("select dav_hash from users where username=? and disabled=0", (username,))
+        stored = r[0][0] if r and r[0][0] else _DUMMY
+        ok = check_password(password, stored) and bool(r and r[0][0])
+        if not ok:
+            cnt = (f[0][0] if f and now - f[0][1] < LOCK_SECONDS else 0) + 1
+            self._x("insert or replace into login_failures values (?,?,?)", (key, cnt, now))
+            return False
+        if f:
+            self._x("delete from login_failures where username=?", (key,))
+        return True
 
     def set_password(self, username: str, password: str) -> None:
         if len(password) < 12:

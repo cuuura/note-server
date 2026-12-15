@@ -1,6 +1,6 @@
 """실행: `note-server serve` (HTTP), `note-server stdio` (로컬 에이전트), `note-server reindex`,
 `note-server lint`, `note-server user ...` (NOTE_AUTH=local 계정 관리),
-`note-server remind [test|chats|once]` (텔레그램 일정 알림), `note-server space list|add 이름` (회원 공간)."""
+`note-server remind [test|chats|once]` (텔레그램 일정 알림), `note-server space list|add 이름` (회원 공간), `note-server webdav` (읽기 전용 WebDAV)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .config import from_env
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="note-server")
     parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint", "user", "intake", "remind",
-                                                       "space"])
+                                                       "space", "webdav"])
     parser.add_argument("rest", nargs="*", help="user: add|passwd|grade|space|del|list 이름 [등급]")
     parser.add_argument("--space", default="", help="user add: 이 계정이 쓰는 회원 공간 (기본: 기본 공간)")
     parser.add_argument("--every", type=float, default=0, help="lint·remind: 초 단위 반복 간격 (0이면 한 번)")
@@ -27,6 +27,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "space":
         return _space(settings, args)
+
+    if args.command == "webdav":
+        import os
+
+        import uvicorn
+
+        from .webdav import DavApp
+
+        app = DavApp(settings, default_folder=os.environ.get("NOTE_DAV_FOLDER", "work").strip() or "work")
+        uvicorn.run(app, host=settings.host, port=int(os.environ.get("NOTE_DAV_PORT", "12096")),
+                    proxy_headers=True, forwarded_allow_ips="*")
+        return 0
 
     if args.command == "reindex":
         from .core.index import Index
@@ -127,6 +139,8 @@ def _password() -> str:
 
 
 def _user(settings, args) -> int:
+    import os
+
     from .gateway.accounts import Accounts
 
     acc = Accounts(settings.auth_db)
@@ -135,7 +149,8 @@ def _user(settings, args) -> int:
         if sub == "list":
             for u in acc.list_users():
                 print(f"{u.username}\t{u.grade}\t에이전트={u.agent}\t공간={u.space or settings.default_space}"
-                      + ("\t검토자" if u.reviewer else "") + ("\t꺼짐" if u.disabled else ""))
+                      + ("\t검토자" if u.reviewer else "") + ("\tWebDAV" if acc.has_dav(u.username) else "")
+                      + ("\t꺼짐" if u.disabled else ""))
         elif sub == "add" and len(rest) == 2:
             space = _known_space(settings, args.space)
             acc.add_user(rest[0], _password(), rest[1], args.agent, reviewer=args.reviewer, space=space)
@@ -153,12 +168,24 @@ def _user(settings, args) -> int:
         elif sub == "reviewer" and len(rest) == 2 and rest[1] in ("on", "off"):
             acc.set_reviewer(rest[0], rest[1] == "on")
             print(f"검토 권한 {'부여' if rest[1] == 'on' else '해제'}: {rest[0]}")
+        elif sub == "webdav" and len(rest) in (1, 2) and (len(rest) == 1 or rest[1] == "off"):
+            if len(rest) == 2:
+                acc.clear_dav(rest[0])
+                print(f"WebDAV를 껐습니다: {rest[0]}")
+            else:
+                pw = acc.set_dav(rest[0])
+                u = acc.get_user(rest[0])
+                space = u.space or settings.default_space
+                folder = os.environ.get("NOTE_DAV_FOLDER", "work") if space == settings.default_space else space
+                print(f"WebDAV 비밀번호({rest[0]}): {pw}\n"
+                      f"동기화 앱에는 서버 주소 .../dav, 아이디 {rest[0]}, 이 비밀번호, 원격 기본 폴더 {folder}.\n"
+                      "이 비밀번호는 다시 보여 주지 않습니다. 잃어버리면 같은 명령으로 새로 만듭니다.")
         elif sub == "del" and len(rest) == 1:
             acc.delete_user(rest[0])
             print(f"삭제함: {rest[0]}")
         else:
             print("사용법: note-server user list | add 이름 등급 [--reviewer] [--space 공간] | passwd 이름 "
-                  "| grade 이름 등급 | space 이름 공간 | reviewer 이름 on|off | del 이름",
+                  "| grade 이름 등급 | space 이름 공간 | reviewer 이름 on|off | webdav 이름 [off] | del 이름",
                   file=sys.stderr)
             return 2
     except ValueError as e:

@@ -79,30 +79,34 @@ services:
     restart: unless-stopped
 
   note-webdav:
-    image: sigoden/dufs:v0.47.0
+    # 읽기 전용 WebDAV(옵시디언 동기화). 로그인은 노트 서버 계정 + WebDAV 전용 비밀번호
+    #   note-server user webdav <아이디>   (note-gateway 콘솔에서. 끄기: ... <아이디> off)
+    # 계정마다 자기 공간 폴더만 보인다. 기본 공간은 WEBDAV_FOLDER(work), 다른 회원은 공간 이름.
+    image: ghcr.io/cuuura/note-server:latest
     user: "${NOTE_UID:-568}:${NOTE_GID:-568}"
+    command: ["note-server", "webdav"]
     environment:
-      DUFS_SERVE_PATH: /srv
-      DUFS_BIND: 0.0.0.0
-      DUFS_PORT: "${WEBDAV_PORT:-12096}"
-      DUFS_PATH_PREFIX: /dav
-      # 계정마다 자기 폴더만. 회원 계정은 WEBDAV_MEMBERS에 |아이디:해시@/<공간 이름> 꼴로 이어 붙인다.
-      DUFS_AUTH: "${WEBDAV_USER}:${WEBDAV_PASSWORD_HASH}@/${WEBDAV_FOLDER:-work}:${WEBDAV_PERM:-ro}${WEBDAV_MEMBERS:-}"
-      DUFS_ALLOW_UPLOAD: ${WEBDAV_ALLOW_WRITE:-false}
-      DUFS_ALLOW_DELETE: ${WEBDAV_ALLOW_WRITE:-false}
-      DUFS_HIDDEN: ".git,.gitignore,.note-server.lock,.tmp-*,.reviewed"
-      DUFS_ENABLE_CORS: "true"
+      NOTE_VAULT: /vault
+      NOTE_PRIVATE_DIR: /private
+      NOTE_SPACES_DIR: /spaces
+      NOTE_SPACES_PRIVATE_DIR: /spaces-private
+      NOTE_INDEX: /data/index.sqlite3
+      NOTE_AUTH_DB: /data/auth.sqlite3
+      NOTE_DAV_FOLDER: ${WEBDAV_FOLDER:-work}
+      NOTE_DAV_PORT: "${WEBDAV_PORT:-12096}"
     volumes:
-      - ${WORK_VAULT_PATH}:/srv/${WEBDAV_FOLDER:-work}:${WEBDAV_MOUNT:-ro}
-      # 비밀 노트를 볼트 안 80-private 폴더로 겹쳐 보여 준다(기기에서만 열람). 창구는 이 폴더를 못 본다.
-      - ${PRIVATE_PATH}:/srv/${WEBDAV_FOLDER:-work}/80-private:ro
-      # 회원을 추가할 때마다 아래 두 줄을 복사해 <공간 이름>을 바꿔 넣는다(주석 해제).
-      # - ${SPACES_PATH}/<공간 이름>:/srv/<공간 이름>:ro
-      # - ${SPACES_PRIVATE_PATH}/<공간 이름>:/srv/<공간 이름>/80-private:ro
+      - ${WORK_VAULT_PATH}:/vault:ro
+      - ${PRIVATE_PATH}:/private:ro
+      - ${SPACES_PATH}:/spaces:ro
+      - ${SPACES_PRIVATE_PATH}:/spaces-private:ro
+      # 계정 파일(창구와 같이 씀). 로그인 실패 횟수를 적으므로 쓰기 가능
+      - note-data:/data
     depends_on:
       - note-intake
     ports:
       - "${WEBDAV_PORT:-12096}:${WEBDAV_PORT:-12096}"
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
   note-intake:
