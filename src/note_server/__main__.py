@@ -149,7 +149,7 @@ def _user(settings, args) -> int:
         if sub == "list":
             for u in acc.list_users():
                 print(f"{u.username}\t{u.grade}\t에이전트={u.agent}\t공간={u.space or settings.default_space}"
-                      + ("\t검토자" if u.reviewer else "") + ("\tWebDAV" if acc.has_dav(u.username) else "")
+                      + ("\t검토자" if u.reviewer else "") + ("\t관리자" if u.admin else "") + ("\tWebDAV" if acc.has_dav(u.username) else "")
                       + ("\t꺼짐" if u.disabled else ""))
         elif sub == "add" and len(rest) == 2:
             space = _known_space(settings, args.space)
@@ -168,6 +168,12 @@ def _user(settings, args) -> int:
         elif sub == "reviewer" and len(rest) == 2 and rest[1] in ("on", "off"):
             acc.set_reviewer(rest[0], rest[1] == "on")
             print(f"검토 권한 {'부여' if rest[1] == 'on' else '해제'}: {rest[0]}")
+        elif sub == "admin" and len(rest) == 2 and rest[1] in ("on", "off"):
+            acc.set_admin(rest[0], rest[1] == "on")
+            print(f"관리자 {'지정' if rest[1] == 'on' else '해제'}: {rest[0]} (관리 화면은 /admin)")
+        elif sub in ("disable", "enable") and len(rest) == 1:
+            acc.set_disabled(rest[0], sub == "disable")
+            print(f"계정을 {'껐습니다(발급된 토큰도 끊음)' if sub == 'disable' else '다시 켰습니다'}: {rest[0]}")
         elif sub == "webdav" and len(rest) in (1, 2) and (len(rest) == 1 or rest[1] == "off"):
             if len(rest) == 2:
                 acc.clear_dav(rest[0])
@@ -185,7 +191,8 @@ def _user(settings, args) -> int:
             print(f"삭제함: {rest[0]}")
         else:
             print("사용법: note-server user list | add 이름 등급 [--reviewer] [--space 공간] | passwd 이름 "
-                  "| grade 이름 등급 | space 이름 공간 | reviewer 이름 on|off | webdav 이름 [off] | del 이름",
+                  "| grade 이름 등급 | space 이름 공간 | reviewer 이름 on|off | admin 이름 on|off "
+                  "| disable 이름 | enable 이름 | webdav 이름 [off] | del 이름",
                   file=sys.stderr)
             return 2
     except ValueError as e:

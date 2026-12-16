@@ -25,7 +25,7 @@ from .accounts import Accounts, User
 from .obsidian_md import render as md_render
 
 COOKIE = "note_review"
-NEXT_PAGES = ("/review", "/schedule", "/notes", "/alerts")  # 로그인 뒤 돌아갈 수 있는 곳
+NEXT_PAGES = ("/review", "/schedule", "/notes", "/alerts", "/admin")  # 로그인 뒤 돌아갈 수 있는 곳
 TYPE_KO = {
     "howto": "절차", "troubleshooting": "장애", "decision": "결정", "reference": "참고", "project": "프로젝트",
     "log": "일지", "meeting": "회의", "entity": "서버·시스템", "customer": "고객사", "concept": "개념",
@@ -155,7 +155,7 @@ class ReviewApp:
 
     def _login_page(self, error: str = "", status: int = 200, next_: str = "/review") -> HTMLResponse:
         nxt = next_ if next_ in NEXT_PAGES else "/review"
-        where = {"/notes": "노트 보기", "/schedule": "일정", "/review": "노트 검토", "/alerts": "알림"}.get(nxt, "노트 보기")
+        where = {"/notes": "노트 보기", "/schedule": "일정", "/review": "노트 검토", "/alerts": "알림", "/admin": "회원 관리"}.get(nxt, "노트 보기")
         return login_page(where, "/review/login", error=error, status=status, next_=nxt)
 
     def _check_csrf(self, sid: str, form) -> bool:

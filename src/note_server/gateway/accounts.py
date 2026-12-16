@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -70,6 +71,7 @@ create table if not exists tokens (
 );
 """
 
+USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
 MAX_FAILURES = 5
 LOCK_SECONDS = 600
 
@@ -104,6 +106,8 @@ class User:
     disabled: bool
     reviewer: bool = False  # 사람 계정: 승인 화면·일정·수집·노트 보기에 들어갈 수 있다
     space: str = ""  # 회원 공간. 비면 기본 공간. 이 계정(과 에이전트)은 이 공간만 본다
+    admin: bool = False  # 회원 관리 콘솔(/admin)에 들어갈 수 있다. 검토자(사람 계정)만 될 수 있다
+    created: float = 0.0
 
 
 class Accounts:
@@ -121,6 +125,9 @@ class Accounts:
             self.db.execute("alter table users add column space text not null default ''")
         if "dav_hash" not in cols:  # WebDAV 전용 비밀번호. 비면 WebDAV를 못 쓴다
             self.db.execute("alter table users add column dav_hash text")
+        if "admin" not in cols:  # 회원 관리 콘솔. 처음엔 기본 공간의 검토자(운영자)를 관리자로 둔다
+            self.db.execute("alter table users add column admin integer not null default 0")
+            self.db.execute("update users set admin=1 where reviewer=1 and space='' and disabled=0")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -132,7 +139,9 @@ class Accounts:
 
     # --- 계정 ---
     def add_user(self, username: str, password: str, grade: str, agent: str | None = None,
-                 reviewer: bool = False, space: str = "") -> None:
+                 reviewer: bool = False, space: str = "", admin: bool = False) -> None:
+        if not USERNAME.match(username or ""):
+            raise ValueError("아이디는 영문 소문자·숫자·.·-·_ 로 2~32자, 첫 글자는 영문 소문자나 숫자입니다.")
         if grade not in GRADES:
             raise ValueError(f"등급은 {', '.join(GRADES)} 중 하나입니다.")
         if len(password) < 12:
@@ -141,7 +150,10 @@ class Accounts:
             raise ValueError(f"이미 있는 계정입니다: {username}")
         self._x("insert into users (username, pw_hash, grade, agent, created, disabled, reviewer, space) "
                 "values (?,?,?,?,?,0,?,?)",
-                (username, hash_password(password), grade, agent or username, time.time(), int(reviewer), space))
+                (username, hash_password(password), grade, agent or username, time.time(), int(reviewer or admin),
+                 space))
+        if admin:
+            self._x("update users set admin=1 where username=?", (username,))
 
     def set_space(self, username: str, space: str) -> None:
         """공간을 옮기면 발급된 토큰을 모두 끊는다(옛 공간에 붙어 있던 연결이 남지 않게)."""
@@ -150,7 +162,9 @@ class Accounts:
         self.revoke_user_tokens(username)
 
     def set_reviewer(self, username: str, on: bool) -> None:
-        self._require(username)
+        u = self._require(username)
+        if not on and u.admin:
+            raise ValueError("관리자 계정은 검토 권한을 끌 수 없습니다. 먼저 관리자를 해제하세요.")
         self._x("update users set reviewer=? where username=?", (int(on), username))
         if not on:
             self._x("delete from tokens where username=? and kind='session'", (username,))
@@ -206,22 +220,69 @@ class Accounts:
         self._x("update users set grade=? where username=?", (grade, username))
 
     def delete_user(self, username: str) -> None:
-        self._require(username)
+        self._keep_last_admin(self._require(username))
         self.revoke_user_tokens(username)
         self._x("delete from users where username=?", (username,))
 
+    _COLS = "username, grade, agent, disabled, reviewer, space, admin, created"
+
+    @staticmethod
+    def _row(r: tuple) -> User:
+        return User(r[0], r[1], r[2], bool(r[3]), bool(r[4]), r[5] or "", bool(r[6]), r[7] or 0.0)
+
     def get_user(self, username: str) -> User | None:
-        r = self._x("select username, grade, agent, disabled, reviewer, space from users where username=?",
-                    (username,))
-        return User(r[0][0], r[0][1], r[0][2], bool(r[0][3]), bool(r[0][4]), r[0][5] or "") if r else None
+        r = self._x(f"select {self._COLS} from users where username=?", (username,))
+        return self._row(r[0]) if r else None
 
     def list_users(self) -> list[User]:
-        return [User(a, b, c, bool(d), bool(e), f or "") for a, b, c, d, e, f in
-                self._x("select username, grade, agent, disabled, reviewer, space from users order by username")]
+        return [self._row(r) for r in self._x(f"select {self._COLS} from users order by username")]
 
-    def _require(self, username: str) -> None:
-        if not self.get_user(username):
+    def _require(self, username: str) -> User:
+        u = self.get_user(username)
+        if not u:
             raise ValueError(f"없는 계정입니다: {username}")
+        return u
+
+    def _admins(self) -> int:
+        return self._x("select count(*) from users where admin=1 and disabled=0")[0][0]
+
+    def _keep_last_admin(self, u: User) -> None:
+        if u.admin and not u.disabled and self._admins() <= 1:
+            raise ValueError("마지막 관리자입니다. 다른 관리자를 먼저 만드세요.")
+
+    # --- 관리 콘솔 ---
+    def set_admin(self, username: str, on: bool) -> None:
+        """관리자는 화면에 로그인해야 하므로 검토 권한도 같이 켠다."""
+        u = self._require(username)
+        if not on:
+            self._keep_last_admin(u)
+            self._x("update users set admin=0 where username=?", (username,))
+        else:
+            self._x("update users set admin=1, reviewer=1 where username=?", (username,))
+
+    def set_disabled(self, username: str, off: bool) -> None:
+        """끄면 로그인·MCP·WebDAV 모두 막고 발급된 토큰을 끊는다. 다시 켜면 예전 비밀번호 그대로."""
+        u = self._require(username)
+        if off:
+            self._keep_last_admin(u)
+        self._x("update users set disabled=? where username=?", (int(off), username))
+        if off:
+            self.revoke_user_tokens(username)
+
+    def set_agent(self, username: str, agent: str) -> None:
+        self._require(username)
+        agent = agent.strip()
+        if not agent:
+            raise ValueError("에이전트 이름이 비었습니다.")
+        self._x("update users set agent=? where username=?", (agent, username))
+
+    def token_counts(self) -> dict[str, dict[str, int]]:
+        """계정별 살아 있는 토큰 수: {'아이디': {'session': n, 'access': n, ...}}."""
+        self._x("delete from tokens where expires is not null and expires < ?", (time.time(),))
+        out: dict[str, dict[str, int]] = {}
+        for u, k, n in self._x("select username, kind, count(*) from tokens group by username, kind"):
+            out.setdefault(u, {})[k] = n
+        return out
 
     def authenticate(self, username: str, password: str) -> tuple[User | None, str]:
         """(계정, 실패 사유). 연속 실패가 쌓이면 잠시 잠근다."""

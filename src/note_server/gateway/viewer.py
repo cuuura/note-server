@@ -208,6 +208,8 @@ I_CHECK = _svg('<path d="M5 12l5 5L20 7"/>')
 I_BACK = _svg('<path d="M15 5l-7 7 7 7"/>')
 I_LOCK = _svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 12)
 I_BELL = _svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>', 20)
+I_USERS = _svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/>'
+               '<path d="M16 4.8a3.5 3.5 0 0 1 0 6.4M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/>', 20)
 I_TARGET = _svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>')
 
 CSS = """
@@ -902,13 +904,17 @@ class Viewer:
                f'<nav class="topnav" aria-label="메뉴"><a href="/notes"{" class=on" if tab in ("notes", "search") else ""}>노트</a>'
                f'<a href="/notes/graph"{" class=on" if tab == "graph" else ""}>그래프</a><a href="/schedule"{" class=on" if tab == "schedule" else ""}>일정</a>'
                f'<a href="/notes/lint"{" class=on" if tab == "lint" else ""}>점검</a>'
-               f'<a href="/review"{" class=on" if tab == "review" else ""}>승인{badge}</a>{bell}'
+               f'<a href="/review"{" class=on" if tab == "review" else ""}>승인{badge}</a>'
+               + (f'<a href="/admin"{" class=on" if tab == "admin" else ""}>관리</a>' if getattr(user, "admin", False) else "")
+               + f'{bell}'
                f'<a class="newbtn" href="/collect">{I_PLUS}새로 넣기</a>'
                f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                f'<button class="linkbtn">로그아웃</button></form></nav></header>')
         mh = mhead or (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
-                       f'<div class="mt"><b>뉴로노트</b></div><span class="chip">{html.escape(self._space_label(user))}</span>{bell}'
+                       f'<div class="mt"><b>뉴로노트</b></div><span class="chip">{html.escape(self._space_label(user))}</span>'
+                       + (f'<a class="ib" href="/admin" aria-label="회원 관리">{I_USERS}</a>' if getattr(user, "admin", False) else "")
+                       + f'{bell}'
                        f'<a class="ib newm" href="/collect" aria-label="새로 넣기">{I_PLUS}</a>'
                        f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                        f'<button class="linkbtn">로그아웃</button></form></header>')

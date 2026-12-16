@@ -101,6 +101,9 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         AlertsPage(review, push).mount(server)
         SchedulePage(review).mount(server)
         LintPage(review).mount(server)
+        from .admin_page import AdminPage
+
+        AdminPage(review, settings.public_url).mount(server)
         Viewer(review).mount(server)
 
     def tool(fn: Callable[..., dict]) -> Callable[..., dict]:

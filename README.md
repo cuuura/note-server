@@ -99,7 +99,9 @@ note-server user list
 - 다른 공간은 `NOTE_SPACES_DIR/<이름>`(볼트), `NOTE_SPACES_PRIVATE_DIR/<이름>`, `NOTE_SPACES_RAW_DIR/<이름>`. 색인과 해시 목록은 `NOTE_INDEX`·`NOTE_SECRET_HASHES` 폴더의 `spaces/<이름>/` 아래.
 - 창구 컨테이너에는 원본 루트를 마운트하지 않는다. 비밀 노트 루트는 웹 보기용으로 읽기 전용 마운트한다(기본 공간과 같다).
 
-회원 추가 (note-gateway 콘솔):
+회원 관리 화면 `/admin` (관리자 계정만, 위 메뉴 '관리'): 회원 목록, 새 회원(사람·AI 에이전트, 공간 고르기나 아이디 이름으로 새 공간 만들기, 비밀번호 자동 생성, WebDAV 비밀번호 같이 만들기), 회원별 등급·에이전트 이름·검토자·관리자, 공간 옮기기, 비밀번호 재설정, WebDAV 켜기·끄기, 연결 끊기, 계정 끄기·켜기·삭제, 공간 만들기. 서버가 만든 비밀번호는 한 번만 보인다. 이 버전을 처음 올리면 기본 공간의 검토자 계정이 관리자가 된다. 다른 계정은 `note-server user admin <아이디> on|off`. 자기 계정은 끄거나 지울 수 없고, 마지막 관리자는 해제·끄기·삭제가 안 된다.
+
+같은 일을 콘솔로 할 때 (note-gateway 콘솔):
 
 ```
 note-server space add <공간 이름>                                  # 볼트 뼈대와 git
@@ -107,6 +109,8 @@ note-server user add <아이디> full --reviewer --space <공간 이름>    # �
 note-server user add <아이디> draft --space <공간 이름>              # 그 회원의 에이전트 계정 (ChatGPT 등)
 note-server user space <아이디> <공간 이름>                          # 공간 옮기기 (발급된 토큰은 끊는다)
 note-server user webdav <아이디>                                    # 옵시디언 동기화용 WebDAV 비밀번호
+note-server user disable|enable <아이디>                            # 계정 끄기(토큰도 끊음)·다시 켜기
+note-server user admin <아이디> on|off                              # 회원 관리 화면(/admin) 권한
 ```
 
 그다음 note-intake를 다시 시작하면(또는 회원이 처음 수집 페이지에 들어오면) 그 공간의 비밀 노트·원본 폴더가 생긴다. 옵시디언 동기화가 필요하면 `note-server user webdav <아이디>`(아래 WebDAV). 알림은 그 회원이 자기 계정으로 웹 화면 '알림'에서 기기를 등록하면 된다.

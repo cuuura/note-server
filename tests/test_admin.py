@@ -1,0 +1,130 @@
+import re
+
+import pytest
+from starlette.testclient import TestClient
+
+from note_server.config import Settings
+from note_server.gateway.accounts import Accounts
+from note_server.gateway.mcp_app import build
+
+PW = "correct horse battery"
+
+
+def _setup(vault, tmp_path):
+    s = Settings(vault=vault.root, index_path=tmp_path / "idx.db", auth_mode="local",
+                 public_url="http://localhost", auth_db=tmp_path / "auth.sqlite3",
+                 spaces_dir=tmp_path / "spaces")
+    acc = Accounts(s.auth_db)
+    acc.add_user("boss", PW, "full", admin=True)
+    acc.add_user("me", PW, "full", reviewer=True)
+    app = build(s, vault).streamable_http_app()
+    return TestClient(app, base_url="http://localhost"), acc, s
+
+
+def _login(c, name):
+    r = c.post("/review/login", data={"username": name, "password": PW, "next": "/admin"}, follow_redirects=False)
+    assert r.status_code == 303
+
+
+def _csrf(text):
+    return re.search(r'name="csrf" value="([^"]+)"', text).group(1)
+
+
+def test_admin_requires_admin(vault, tmp_path):
+    c, acc, _ = _setup(vault, tmp_path)
+    assert "회원 관리" in c.get("/admin").text and "로그인" in c.get("/admin").text
+    _login(c, "me")
+    r = c.get("/admin")
+    assert r.status_code == 403 and 'href="/admin"' not in c.get("/notes").text
+    r = c.post("/admin/user/add", data={"csrf": "x", "username": "evil", "kind": "person"})
+    assert r.status_code == 403 and acc.get_user("evil") is None
+
+
+def test_admin_create_and_edit(vault, tmp_path):
+    c, acc, s = _setup(vault, tmp_path)
+    _login(c, "boss")
+    page = c.get("/admin").text
+    assert "boss" in page and "me" in page and 'href="/admin"' in page
+    tok = _csrf(page)
+    # 사람 + 새 공간 + 비밀번호 자동 + WebDAV
+    r = c.post("/admin/user/add", data={"csrf": tok, "kind": "person", "username": "mom", "space": "__new__",
+                                        "grade": "", "password": "", "webdav": "1"})
+    assert r.status_code == 200 and "한 번만" in r.text
+    pw = re.findall(r'class="secret">([^<]+)<', r.text)
+    assert len(pw) == 2
+    u = acc.get_user("mom")
+    assert u.space == "mom" and u.grade == "full" and u.reviewer and not u.admin
+    assert (s.spaces_dir / "mom" / "10-notes").is_dir()
+    assert acc.authenticate("mom", pw[0])[0] and acc.check_dav("mom", pw[1])
+    # 에이전트
+    r = c.post("/admin/user/add", data={"csrf": tok, "kind": "agent", "username": "mom-gpt", "space": "mom",
+                                        "password": "", "admin": "1"})
+    u = acc.get_user("mom-gpt")
+    assert u.grade == "draft" and not u.reviewer and not u.admin and u.space == "mom"
+    assert "http://localhost/mcp" in r.text
+    # 잘못된 아이디·CSRF
+    r = c.post("/admin/user/add", data={"csrf": tok, "kind": "person", "username": "Bad Name", "space": ""})
+    assert "아이디는" in r.text
+    r = c.post("/admin/user/add", data={"csrf": "nope", "kind": "person", "username": "zz", "space": ""})
+    assert "만료" in r.text and acc.get_user("zz") is None
+    # 권한 저장
+    edit = c.get("/admin/user", params={"u": "me"}).text
+    c.post("/admin/user", data={"csrf": tok, "u": "me", "action": "perms", "grade": "draft", "agent": "me-app",
+                                "reviewer": "1", "admin": "1"})
+    u = acc.get_user("me")
+    assert u.grade == "draft" and u.agent == "me-app" and u.admin and u.reviewer
+    assert "권한" in edit
+    # 공간 옮기기, 끄기, 연결 끊기
+    acc.save_token("t1", "access", "c", "mom", [], None, None, None)
+    r = c.post("/admin/user", data={"csrf": tok, "u": "mom", "action": "space", "space": s.default_space})
+    assert acc.get_user("mom").space == "" and acc.load_token("t1", "access") is None
+    c.post("/admin/user", data={"csrf": tok, "u": "mom", "action": "disable"})
+    assert acc.get_user("mom").disabled and acc.authenticate("mom", pw[0])[0] is None
+    c.post("/admin/user", data={"csrf": tok, "u": "mom", "action": "enable"})
+    assert not acc.get_user("mom").disabled
+    # 비밀번호 재설정(자동)
+    r = c.post("/admin/user", data={"csrf": tok, "u": "mom", "action": "password", "password": ""})
+    new = re.search(r'class="secret">([^<]+)<', r.text).group(1)
+    assert acc.authenticate("mom", new)[0]
+    # WebDAV 끄기
+    c.post("/admin/user", data={"csrf": tok, "u": "mom", "action": "webdav_off"})
+    assert not acc.has_dav("mom")
+    # 자기 계정은 못 끔, 삭제는 아이디 확인
+    r = c.post("/admin/user", data={"csrf": tok, "u": "boss", "action": "disable"})
+    assert not acc.get_user("boss").disabled and "자기 계정" in r.text
+    c.post("/admin/user", data={"csrf": tok, "u": "mom-gpt", "action": "delete", "confirm": "x"})
+    assert acc.get_user("mom-gpt")
+    c.post("/admin/user", data={"csrf": tok, "u": "mom-gpt", "action": "delete", "confirm": "mom-gpt"})
+    assert acc.get_user("mom-gpt") is None
+    # 공간 만들기
+    c.post("/admin/space/add", data={"csrf": tok, "name": "kids"})
+    assert (s.spaces_dir / "kids").is_dir()
+
+
+def test_last_admin_guard(tmp_path):
+    acc = Accounts(tmp_path / "a.db")
+    acc.add_user("boss", PW, "full", admin=True)
+    for f in (lambda: acc.set_admin("boss", False), lambda: acc.set_disabled("boss", True),
+              lambda: acc.delete_user("boss"), lambda: acc.set_reviewer("boss", False)):
+        with pytest.raises(ValueError):
+            f()
+    acc.add_user("two", PW, "full", admin=True)
+    acc.set_admin("boss", False)
+    assert not acc.get_user("boss").admin and acc.get_user("two").reviewer
+
+
+def test_admin_migration(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.executescript("create table users (username text primary key, pw_hash text not null, grade text not null, "
+                      "agent text not null, created real not null, disabled integer not null default 0, "
+                      "reviewer integer not null default 0, space text not null default '', dav_hash text);"
+                      "insert into users values ('jo','x','full','jo',0,0,1,'',null);"
+                      "insert into users values ('mom','x','full','mom',0,0,1,'family',null);"
+                      "insert into users values ('bot','x','draft','bot',0,0,0,'',null);")
+    con.commit()
+    con.close()
+    acc = Accounts(db)
+    assert [u.username for u in acc.list_users() if u.admin] == ["jo"]
