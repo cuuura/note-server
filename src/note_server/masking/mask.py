@@ -33,6 +33,7 @@ from .detect import (
     _RRN,
     _is_ip,
     account_value,
+    masked_at,
 )
 
 # 비밀 노트 속성으로 적는 종류(마스킹 사전). logic은 노트 본문이 값이다.
@@ -192,9 +193,10 @@ class Masker:
         idpw: list[tuple[int, int]] = []
         for m in _ID_PW.finditer(text):
             idpw.append((m.start(1), m.end(2)))
-            if account_value(m.group(1)) and not self._skip(m.group(1)):
+            if not masked_at(text, m.start(1)) and account_value(m.group(1)) and not self._skip(m.group(1)):
                 spans.append((m.start(1), m.end(1), "account", m.group(1), False))
-            spans.append((m.start(2), m.end(2), "password", m.group(2), False))
+            if not masked_at(text, m.start(2)):
+                spans.append((m.start(2), m.end(2), "password", m.group(2), False))
         for rx in (_ACCOUNT_LINE, _ACCOUNT_LOOSE):
             for m in rx.finditer(text):
                 v = m.group(1).rstrip(".-")

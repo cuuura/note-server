@@ -23,10 +23,22 @@ class Finding:
 
 _IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?:/\d{1,2})?(?![\w.])")
 _IPV6 = re.compile(r"(?<![\w:])((?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}(?:::?[0-9A-Fa-f]{1,4})*)(?![\w:])")
+# 이미 가린 값: 맨 자리표시자 <PASSWORD-1> 또는 비밀 노트 링크 [[원격 PC 접속정보|<PASSWORD-1>]]
+_MASKED = r"(?!<[A-Z]+-\d+>)(?!\[\[[^\[\]\n]*\|<[A-Z]+-\d+>\]\])"
+# 값 자리에 온 설명 낱말("비밀번호: 별도 보관", "PW는 비밀 노트 참고")
+_MASKED_AT = re.compile(r"<[A-Z]+-\d+>|\[\[[^\[\]\n]*\|<[A-Z]+-\d+>\]\]")
+
+
+def masked_at(text: str, pos: int) -> bool:
+    return bool(_MASKED_AT.match(text, pos))
+
+
+_NOT_VALUE = (r"(?!(?:별도|비밀\s*노트|비밀노트|참고|참조|없음|미정|동일|생략|위|아래|해당|변경|확인|추후|담당자|링크)"
+              r"(?:\s|$|[.,)]))")
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _PASSWORD_LINE = re.compile(
     r"(?i)(?:password|passwd|pwd|pass|(?<![A-Za-z])pw(?![A-Za-z])|secret|token|api[_-]?key|비밀번호|비번|패스워드|암호)"
-    r"\s*(?:[:=]|는|은|:)\s*(?!<[A-Z]+-\d+>)(?![\s\"']*$)\S+"
+    r"\s*(?:[:=]|는|은|:)\s*" + _MASKED + _NOT_VALUE + r"(?![\s\"']*$)\S+"
 )
 # 계정 ID. "계정: jspark", "user=oracle", "로그인 ID는 admin", "원격 PC 계정명 : CORP\\jspark".
 # 값은 영문·숫자로 된 것만 본다(한글 설명 문장은 값이 아니다). 키워드 뒤에 구분자(: = 는 은 괄호)가 있어야 한다.
@@ -41,7 +53,7 @@ _ACCOUNT_LOOSE = re.compile(r"(?i)(?:계정\s*명|계정|아이디|사용자\s*�
 # "ID/PW: admin / 1234" 꼴. 앞은 계정, 뒤는 비밀번호.
 _ID_PW = re.compile(
     r"(?i)(?<![A-Za-z])(?:id|계정|아이디)\s*/\s*(?:pw|pwd|passwd|password|비번|비밀번호|패스워드|암호)"
-    r"\s*[:=：]?\s*(?!<[A-Z]+-\d+>)([^\s/]+)\s*/\s*(?!<[A-Z]+-\d+>)(\S+)"
+    r"\s*[:=：]?\s*([^\s/]+)\s*/\s*(\S+)"
 )
 _ACCOUNT_STOP = {"tbd", "none", "null", "n/a", "na", "todo", "xxx", "the", "and", "or", "is"}
 
@@ -89,12 +101,19 @@ def detect(text: str, allow: set[str] | frozenset[str] = frozenset()) -> list[Fi
             v = m.group(1).strip(".-")
             if account_value(v) and v not in allowed:
                 add("account", m)
+        idpw = []
         for m in _ID_PW.finditer(line):
-            if account_value(m.group(1)) and m.group(1) not in allowed:
+            idpw.append((m.start(1), m.end(2)))
+            if not masked_at(line, m.start(1)) and account_value(m.group(1)) and m.group(1) not in allowed:
                 add("account", m)
+            if not masked_at(line, m.start(2)) and m.group(2) not in allowed:
+                findings.append(Finding("password", lineno, m.start(2) + 1))
+        for m in _PASSWORD_LINE.finditer(line):
+            # "ID/PW: a / b"의 PW 뒤 값은 계정이다. 위에서 따로 봤다.
+            if m.group(0) not in allowed and not any(a <= m.end() - 1 < b for a, b in idpw):
+                add("password", m)
         for rx, kind in (
             (_PRIVATE_KEY, "private_key"),
-            (_PASSWORD_LINE, "password"),
             (_CONN_USERPASS, "connection_string"),
             (_JDBC, "connection_string"),
             (_RRN, "resident_number"),
