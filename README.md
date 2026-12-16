@@ -156,6 +156,8 @@ location /collect {
 
 ## 기존 노트 이관과 로컬 AI 검사
 
+로컬 AI(Ollama) PC 준비는 [docs/local-llm.md](docs/local-llm.md)를 본다.
+
 수집 페이지의 `/collect/import`에서 옛 노트(.md 여러 개나 폴더째 묶은 zip, 합계 200MB)를 올린다. 한 건씩 규칙 마스킹(비밀 노트 사전, 형식 감지) 뒤 로컬 AI 보강 검사를 거쳐 가린 사본만 `00-inbox`에 `이관 <제목>`으로 들어간다. 원본은 `raw/import/<묶음>/files/`에만 남는다.
 
 - 로컬 AI는 Ollama 호환 API다. `NOTE_LLM_URL`(예: `http://<PC_IP>:11434`), `NOTE_LLM_MODEL`을 `note-intake`에 준다. 없으면 이관을 받지 않는다. 일반 수집은 AI가 없거나 응답이 없으면 규칙 마스킹만 하고 `ai_check: off|failed`를 남긴다.
