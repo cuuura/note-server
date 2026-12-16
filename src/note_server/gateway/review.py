@@ -36,12 +36,11 @@ TYPE_KO = {
 APP_HEAD = ('<link rel="manifest" href="/notes/manifest.webmanifest"><meta name="theme-color" content="#2f5d50">'
             '<link rel="icon" href="/notes/icon.svg"><link rel="apple-touch-icon" href="/notes/icon-180.png">'
             '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">'
-            '<meta name="apple-mobile-web-app-title" content="제2의 뇌"><script src="/notes/app.js" defer></script>')
+            '<meta name="apple-mobile-web-app-title" content="뉴로노트"><script src="/notes/app.js" defer></script>')
 
 
-BRAND_ICON = ('<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#2f5d50"/>'
-              '<path d="M18 16h20l8 8v24H18z" fill="#f6f6f4"/><path d="M24 30h16M24 37h16M24 44h10" stroke="#2f5d50" '
-              'stroke-width="3"/></svg>')
+# 뉴로노트 아이콘(둥근 모서리). 브라우저 탭 아이콘과 머리말 로고에 같이 씀
+BRAND_ICON = """<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 512 512"><defs><clipPath id="nn-tile"><rect width="512" height="512" rx="116"/></clipPath></defs><g clip-path="url(#nn-tile)"><rect width="512" height="512" fill="#2B426E"/><g transform="scale(0.695652174 0.720112518) translate(-257 -118)"><g fill="none" stroke="#789DDA" stroke-width="11" stroke-linecap="round"><path d="M577 281 C583 235 650 170 590 103 Q560 50 550 -60"/><path d="M401 589 C345 603 314 557 257 553 Q160 532 60 490"/><path d="M860 431 Q931 431 1007 356 L1200 200"/><path d="M670 753 Q635 790 590 845 L500 1000"/></g><g fill="none" stroke="#789DDA" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M506 232 Q555 250 577 281 Q590 325 676 329"/><path d="M319 472 Q410 429 489 439"/><path d="M653 542 Q792 549 860 431"/><path d="M805 511 Q821 576 889 639"/><path d="M538 674 Q604 722 670 753 Q761 693 889 639"/></g><path fill="#F7FAFF" d="M350 320 C425 353 479 430 519 424 C548 420 573 351 576 309 C588 325 603 325 620 327 C576 354 557 395 559 421 C563 449 598 458 640 442 C707 416 770 351 810 275 L837 281 C809 338 746 394 700 448 C665 488 624 515 656 548 C704 592 796 654 885 630 L889 647 C810 655 747 617 701 593 C664 572 628 562 601 579 C571 597 553 624 547 672 L530 671 C545 621 549 589 525 572 C483 541 430 587 402 624 C378 655 365 691 361 717 L347 717 C350 676 365 639 392 607 C415 579 453 558 475 529 C507 488 492 459 461 430 C435 387 389 345 350 320 Z"/><g fill="#F7FAFF"><circle cx="825" cy="263" r="47"/><circle cx="355" cy="716" r="20"/><circle cx="538" cy="674" r="20"/></g><g fill="#96B9F3"><circle cx="889" cy="639" r="43"/><circle cx="860" cy="431" r="18"/><circle cx="676" cy="329" r="18"/><circle cx="670" cy="753" r="20"/><circle cx="319" cy="472" r="18"/></g><g fill="#C4D7FA"><circle cx="350" cy="320" r="33"/><circle cx="506" cy="232" r="18"/></g><ellipse cx="568" cy="512" rx="45" ry="43" fill="#87A9F3"/></g></g></svg>"""
 
 
 _EMPTY_ICON = ('<svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.6" '
@@ -100,7 +99,7 @@ def login_page(where: str, action: str, *, error: str = "", status: int = 200, n
     err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
     hidden = f'<input type="hidden" name="next" value="{html.escape(next_)}">' if next_ else ""
     page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>로그인 · 제2의 뇌</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>로그인 · 뉴로노트</title>
 <meta name="theme-color" content="#2f5d50"><link rel="icon" href="/notes/icon.svg"><style>
 :root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1f2421;--mut:#5b625e;--line:#d7dad4;--acc:#2f5d50;--acc-fg:#fff;--err:#b42318}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#161716;--card:#212321;--fg:#e9ece9;--mut:#a3aaa6;--line:#3a3d3a;--acc:#7fb8a6;--acc-fg:#10201a;--err:#f08a7a}}}}
@@ -116,7 +115,7 @@ font:inherit;margin:0 0 16px}}input:focus{{outline:2px solid var(--acc);outline-
 button{{width:100%;height:48px;border:0;border-radius:10px;background:var(--acc);color:var(--acc-fg);font:inherit;font-weight:600;
 cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 16px}}
 .foot{{color:var(--mut);font-size:12px;text-align:center;margin:20px 0 0}}
-</style></head><body><main class="box"><div class="brand">{BRAND_ICON}<h1>제2의 뇌</h1></div>
+</style></head><body><main class="box"><div class="brand">{BRAND_ICON}<h1>뉴로노트</h1></div>
 <p class="sub">{where} · 로그인이 필요해요</p>{err}
 <form method="post" action="{action}">{hidden}
 <label for="u">아이디</label><input id="u" name="username" autocomplete="username" required autofocus>

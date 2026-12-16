@@ -48,7 +48,7 @@ from ..masking.private import _split
 from .obsidian_md import IMAGE_EXT, section
 from .obsidian_md import anchor as md_anchor
 from .obsidian_md import render as md_render
-from .review import APP_HEAD, COOKIE, TYPE_KO, ReviewApp, _csrf
+from .review import APP_HEAD, BRAND_ICON as ICON, COOKIE, TYPE_KO, ReviewApp, _csrf
 
 _WIKI = re.compile(r"(!?)\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 FOLDERS = [
@@ -147,8 +147,6 @@ self.addEventListener('notificationclick', e => {
 STATIC = Path(__file__).parent / "static"
 PNGS = ("icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "badge-96.png")
 
-ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#2f5d50"/>
-<path d="M18 16h20l8 8v24H18z" fill="#f6f6f4"/><path d="M24 30h16M24 37h16M24 44h10" stroke="#2f5d50" stroke-width="3"/></svg>"""
 
 
 def _svg(path: str, size: int = 22) -> str:
@@ -843,7 +841,7 @@ class Viewer:
         bell = (f'<a class="bell{" on" if tab == "alerts" else ""}" href="/alerts" aria-label="알림 {unread}건">{I_BELL}'
                 + (f'<span class="badge">{unread}</span>' if unread else "") + "</a>") if push else ""
         q = html.escape(request.query_params.get("q", "")) if tab in ("notes", "search") else ""
-        top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>제2의 뇌</span></a>'
+        top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>뉴로노트</span></a>'
                f'<span class="chip">{html.escape(self._space_label(user))}</span>'
                f'<form class="search" role="search" method="get" action="/notes">{I_SEARCH}'
                f'<input id="tq" class="si" type="search" name="q" value="{q}" placeholder="노트 검색" aria-label="노트 검색"></form>'
@@ -856,7 +854,7 @@ class Viewer:
                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                f'<button class="linkbtn">로그아웃</button></form></nav></header>')
         mh = mhead or (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
-                       f'<div class="mt"><b>제2의 뇌</b></div><span class="chip">{html.escape(self._space_label(user))}</span>{bell}'
+                       f'<div class="mt"><b>뉴로노트</b></div><span class="chip">{html.escape(self._space_label(user))}</span>{bell}'
                        f'<a class="ib newm" href="/collect" aria-label="새로 넣기">{I_PLUS}</a>'
                        f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                        f'<button class="linkbtn">로그아웃</button></form></header>')
@@ -1239,8 +1237,8 @@ class Viewer:
     # --- 웹 앱 파일 ---
     async def manifest(self, request: Request) -> Response:
         return JSONResponse({
-            "id": "/notes", "name": "제2의 뇌", "short_name": "제2의 뇌", "start_url": "/notes", "scope": "/",
-            "display": "standalone", "background_color": "#f6f6f4", "theme_color": "#2f5d50", "lang": "ko",
+            "id": "/notes", "name": "뉴로노트 (NeuroNote)", "short_name": "뉴로노트", "start_url": "/notes", "scope": "/",
+            "display": "standalone", "background_color": "#2B426E", "theme_color": "#2B426E", "lang": "ko",
             "icons": [{"src": "/notes/icon-192.png", "sizes": "192x192", "type": "image/png"},
                       {"src": "/notes/icon-512.png", "sizes": "512x512", "type": "image/png"},
                       {"src": "/notes/icon-maskable-512.png", "sizes": "512x512", "type": "image/png",
