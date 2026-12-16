@@ -156,7 +156,7 @@ class IntakeApp:
                    '<nav class="topnav" aria-label="메뉴"><a href="/notes" data-key="Alt+N">노트</a><a href="/notes/graph" data-key="Alt+G">그래프</a>'
                    '<a href="/schedule" data-key="Alt+S">일정</a><a href="/notes/lint" data-key="Alt+L">점검</a><a href="/review" data-key="Alt+R">승인</a>'
                    f'<a class="newbtn on" href="/collect" aria-current="page" data-key="Ctrl+Space">{I_PLUS}새로 넣기</a>'
-                   f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
+                   f'<a class="avatar" href="/notes/settings" title="{html.escape(user.username)} · 설정" data-key="Alt+Comma">{html.escape(user.username[:1].upper())}</a>'
                    f'{out}</nav></header>')
             mh = (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
                   f'<div class="mt"><small>NeuroNote</small><b>새로 넣기</b></div>{out}</header>')

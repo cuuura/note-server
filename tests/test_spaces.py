@@ -465,3 +465,14 @@ def test_web_shortcut_keys(vault_dir, tmp_path):
     assert 'data-key="Ctrl+Alt+1"' in sched and 'data-key="Ctrl+Alt+0"' in sched
     js = me.get("/notes/app.js").text
     assert "/collect/form" in js and "dataset.key" in js
+
+
+def test_web_settings_page_key_hints(vault_dir, tmp_path):
+    """설정 화면: 단축키 힌트 켜기·끄기와 단축키 목록. 머리말의 내 계정 동그라미가 설정으로 간다."""
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    Accounts(s.auth_db).add_user("me", PW, "full", reviewer=True)
+    me = _login(build(s, spaces=Spaces(s)).streamable_http_app(), "me")
+    page = me.get("/notes/settings").text
+    assert 'id="opt-khint"' in page and "<kbd>Space</kbd>" in page and "단축키 힌트 보기" in page
+    assert 'href="/notes/settings"' in me.get("/notes").text
+    assert "key-hints" in me.get("/notes/app.js").text

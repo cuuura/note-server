@@ -75,6 +75,17 @@ KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 �
 FOLDER_GROUP = {NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS: "customer", HUBS: "hub",
                 LOGS: "log", SCHEDULE: "task", INBOX: "inbox", META: "inbox"}
 
+# 설정 화면에 보여 줄 단축키 목록(실제 동작은 각 요소의 data-key)
+SHORTCUTS = [
+    ("새로 넣기", "Ctrl", "Space"), ("노트 검색", "Ctrl", "K"), ("노트", "Alt", "N"), ("그래프", "Alt", "G"),
+    ("일정", "Alt", "S"), ("점검", "Alt", "L"), ("승인", "Alt", "R"), ("알림", "Alt", "A"), ("설정", "Alt", ","),
+    ("일정: 월간·주간·일간·칸반", "Ctrl", "Alt", "1~4"), ("일정: 이전·다음", "Ctrl", "Alt", "← →"),
+    ("일정: 오늘", "Ctrl", "Alt", "0"), ("일정 추가", "Alt", "T"),
+    ("노트 목록: 폴더·종류·고객사·프로젝트", "Ctrl", "Alt", "F·T·C·P"),
+    ("승인 화면: 의견 칸", "Alt", "C"), ("승인 화면: 의견 남기기", "Ctrl", "Enter"), ("승인 화면: 승인", "Ctrl", "Alt", "A"),
+    ("새로 넣기 창: 넣기", "Ctrl", "Enter"), ("새로 넣기 창: 파일 넣기", "Ctrl", "Alt", "U"),
+]
+
 APP_JS = r"""'use strict';
 if ('serviceWorker' in navigator) {
   // 알림(웹 푸시)을 위해 서비스 워커 범위를 사이트 전체로. 예전 /notes 범위 등록은 지운다.
@@ -99,7 +110,7 @@ if ('serviceWorker' in navigator) {
     if (c.startsWith('Key')) return c.slice(3);
     if (c.startsWith('Digit')) return c.slice(5);
     if (ARROW[c]) return ARROW[c];
-    if (c === 'Space' || c === 'Enter' || c === 'Escape') return c;
+    if (c === 'Space' || c === 'Enter' || c === 'Escape' || c === 'Comma') return c;
     return '';
   }
   function mods(e) { return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : ''); }
@@ -123,14 +134,16 @@ if ('serviceWorker' in navigator) {
   }
   let hintTimer = null, shown = [];
   function hide() { clearTimeout(hintTimer); shown.forEach(h => h.remove()); shown = []; }
+  function hintsOn() { try { return localStorage.getItem('key-hints') !== 'off'; } catch (e) { return true; } }
   function show(prefix) {
     hide();
+    if (!hintsOn()) return;
     const boxes = [];
     targets().forEach(el => {
       const k = el.dataset.key;
       if (!k.startsWith(prefix) || k.slice(prefix.length).includes('+')) return;
       const r = el.getBoundingClientRect(), h = document.createElement('span');
-      h.className = 'kh'; h.textContent = k.replace(/\+/g, '-');
+      h.className = 'kh'; h.textContent = k.replace(/\+/g, '-').replace('Comma', ',');
       h.style.left = '0px'; h.style.top = '0px'; (document.querySelector('dialog[open]') || document.body).appendChild(h);
       const w = h.offsetWidth, ht = h.offsetHeight;
       // 위 → 아래 → 더 위·아래 순서로, 이미 띄운 표시와 겹치지 않는 자리를 찾는다
@@ -169,6 +182,9 @@ if ('serviceWorker' in navigator) {
     }
   }, true);
   window.addEventListener('blur', hide);
+  const opt = document.getElementById('opt-khint');  // 설정 화면의 켜기·끄기
+  if (opt) { opt.checked = hintsOn();
+    opt.addEventListener('change', () => { try { localStorage.setItem('key-hints', opt.checked ? 'on' : 'off'); } catch (e) {} }); }
   window.addEventListener('scroll', hide, true);
 })();
 // 새로 넣기: 메모 칸에 붙여넣기·끌어놓기·+ 버튼으로 파일 넣기(작은 목록으로 보여 줌)
@@ -745,6 +761,18 @@ align-items:center;justify-content:center;text-align:center;padding:20px;border-
 .cmodal .mdone button{padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;cursor:pointer}
 .cmodal .mdone button.pri{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
 @media (max-width:640px){dialog.cmodal{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;margin:0}}
+.topnav a.avatar,a.avatar{text-decoration:none;border-radius:99px;padding:0;width:34px;height:34px;color:var(--acc-fg)!important}
+.setbox{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-top:16px}
+.setbox h2{font-size:16px;margin:0 0 12px}
+.tgl{display:flex;gap:12px;align-items:flex-start;cursor:pointer;padding:6px 0}.tgl input{position:absolute;opacity:0}
+.tgl .sw{flex:none;width:40px;height:22px;border-radius:99px;background:var(--line);position:relative;transition:background .15s;margin-top:1px}
+.tgl .sw::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:99px;background:#fff;transition:left .15s;
+box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.tgl input:checked+.sw{background:var(--acc)}.tgl input:checked+.sw::after{left:21px}
+.tgl input:focus-visible+.sw{outline:2px solid var(--acc);outline-offset:2px}
+.tgl b{display:block;font-weight:600}.tgl small{display:block;color:var(--mut);font-size:13px;margin-top:2px}
+.ktable{width:100%;border-collapse:collapse;margin-top:14px;font-size:14px}.ktable th{text-align:left;font-weight:500;color:var(--mut);font-size:12px}
+.ktable td,.ktable th{padding:7px 4px;border-top:1px solid var(--line)}.ktable kbd{margin-right:4px}
 .kh{position:fixed;z-index:100;pointer-events:none;background:rgba(31,36,33,.82);color:#fff;
 font:500 9.5px/1.25 ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 4px;border-radius:3px;white-space:nowrap;letter-spacing:-.2px}
 kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--card)}
@@ -1196,7 +1224,7 @@ class Viewer:
                + (f'<a href="/admin" data-key="Alt+M"{" class=on" if tab == "admin" else ""}>관리</a>' if getattr(user, "admin", False) else "")
                + f'{bell}'
                f'<a class="newbtn" href="/collect" data-key="Ctrl+Space">{I_PLUS}새로 넣기</a>'
-               f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
+               f'<a class="avatar" href="/notes/settings" title="{html.escape(user.username)} · 설정" data-key="Alt+Comma">{html.escape(user.username[:1].upper())}</a>'
                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                f'<button class="linkbtn">로그아웃</button></form></nav></header>')
         mh = mhead or (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
@@ -1531,6 +1559,21 @@ class Viewer:
         edges = sorted({(min(idx[a], idx[b]), max(idx[a], idx[b])) for a in keep for b in adj.get(a, ()) if b in idx})
         return {"nodes": out_nodes, "edges": [list(e) for e in edges]}
 
+    async def settings(self, request: Request) -> Response:
+        """이 기기의 화면 설정. 값은 브라우저(localStorage)에 두므로 기기마다 따로다."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes/settings")
+        rows = "".join(f'<tr><td>{html.escape(w)}</td><td>{"".join(f"<kbd>{html.escape(k)}</kbd>" for k in keys)}</td></tr>'
+                       for w, *keys in SHORTCUTS)
+        main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>
+<p class="lead">이 기기(브라우저)에만 적용돼요.</p>
+<section class="setbox"><h2>단축키</h2>
+<label class="tgl"><input type="checkbox" id="opt-khint" checked><span class="sw" aria-hidden="true"></span>
+<span><b>단축키 힌트 보기</b><small>Ctrl·Alt·Ctrl+Alt를 누르고 있으면 화면의 버튼 옆에 단축키를 띄워요. 꺼도 단축키는 그대로 써요.</small></span></label>
+<table class="ktable"><thead><tr><th>기능</th><th>단축키</th></tr></thead><tbody>{rows}</tbody></table></section></div>"""
+        return self._shell(request, user, "설정", main, tab="settings")
+
     async def graph(self, request: Request) -> Response:
         user = self.r._user(request)
         if not user:
@@ -1646,7 +1689,7 @@ class Viewer:
 
     def mount(self, server) -> None:
         for path, fn in (("/notes", self.index), ("/notes/folder", self.folder), ("/notes/open", self.open_title),
-                         ("/notes/view", self.view), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
+                         ("/notes/view", self.view), ("/notes/settings", self.settings), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
                          ("/notes/manifest.webmanifest", self.manifest), ("/notes/app.js", self.app_js),
                          ("/notes/viewer.js", self.viewer_js), ("/notes/file", self.file), ("/notes/sw.js", self.sw_js),
                          ("/notes/icon.svg", self.icon), ("/notes/push.js", self.push_js),
