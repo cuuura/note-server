@@ -65,7 +65,7 @@ def vault_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def vault(vault_dir: Path, tmp_path: Path) -> Vault:
-    return Vault(vault_dir, tmp_path / "index.sqlite3", sync_interval=0)
+    return Vault(vault_dir, tmp_path / "index.sqlite3", sync_interval=0, reject_sensitive=True)
 
 
 @pytest.fixture

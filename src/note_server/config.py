@@ -25,6 +25,7 @@ class Settings:
     git: bool = True
     tz: str = "Asia/Seoul"
     mask_allow: frozenset[str] = frozenset()
+    reject_sensitive: bool = False  # 창구가 에이전트 글의 민감 정보를 거부할지(기본: 받는다)
     host: str = "0.0.0.0"
     port: int = 8080
     # 인증. auth_mode=none 은 stdio·로컬 개발 전용
@@ -117,6 +118,7 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         git=_bool(e.get("NOTE_GIT"), True),
         tz=e.get("NOTE_TZ", "Asia/Seoul"),
         mask_allow=allow,
+        reject_sensitive=_bool(e.get("NOTE_REJECT_SENSITIVE"), False),
         host=e.get("NOTE_HOST", "0.0.0.0"),
         port=int(e.get("NOTE_PORT", "8080")),
         auth_mode=e.get("NOTE_AUTH", "oauth"),

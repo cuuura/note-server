@@ -94,6 +94,7 @@ class Vault:
         mask_allow: frozenset[str] = frozenset(),
         sync_interval: float = 30.0,
         secret_hashes: Path | None = None,
+        reject_sensitive: bool = False,
     ):
         self.root = root.resolve()
         self.index = Index(self.root, index_path)
@@ -102,6 +103,9 @@ class Vault:
         self.git = git and (self.root / ".git").exists()
         self.tz = ZoneInfo(tz)
         self.mask_allow = mask_allow
+        # 에이전트가 쓴 IP·계정·비밀번호를 거부할지. 기본은 받는다(2026-12-16 사용자 결정: 에이전트가 이미 본 값이라
+        # 거부해도 막는 것이 없다). 수집(입력 처리기)의 마스킹은 그대로다.
+        self.reject_sensitive = reject_sensitive
         self.sync_interval = sync_interval
         self._last_sync = 0.0
         self._mutex = threading.Lock()
@@ -175,7 +179,9 @@ class Vault:
         # 입력 처리기가 비밀이 아니라고 뺀 값(제외 목록)은 형식 검사에서도 통과시킨다
         allow = self.mask_allow | {x[6:] for x in known if x.startswith("allow:")}
         errs = check_note(note, folder_titles=self._folder_titles, mask_allow=frozenset(allow))
-        if known:
+        if not self.reject_sensitive:
+            errs = [e for e in errs if e.code != "sensitive_content"]
+        if known and self.reject_sensitive:
             from ..masking.mask import line_hash, tokens, value_hash
 
             text = note.render()
