@@ -54,7 +54,7 @@ setx OLLAMA_KEEP_ALIVE 30m
 
 Ollama API에는 인증이 없습니다. NAS에서 오는 11434만 열고, 공유기 포트포워딩은 절대 하지 않습니다.
 
-관리자 PowerShell에서 실행합니다.
+관리자 PowerShell에서 실행합니다. `<NAS IP>`를 NAS의 내부 IP로 바꿉니다.
 
 ```
 New-NetFirewallRule -DisplayName "Ollama from NAS" -Direction Inbound -Protocol TCP -LocalPort 11434 -RemoteAddress <NAS IP> -Action Allow
