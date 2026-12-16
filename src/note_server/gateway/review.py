@@ -43,6 +43,28 @@ BRAND_ICON = ('<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" heig
               'stroke-width="3"/></svg>')
 
 
+_EMPTY_ICON = ('<svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.6" '
+               'aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>')
+
+
+def _plain(text: str) -> str:
+    text = re.sub(r"!\[\[[^\]]*\]\]", "", text or "")  # 임베드(표·그림)는 요약에서 뺀다
+    text = re.sub(r"!?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]", lambda m: (m.group(2) or m.group(1)).strip(), text)
+    text = re.sub(r"(?m)^\s*(?:[-*+]|\d+\.)\s+", "", text)
+    return re.sub(r"\s+", " ", re.sub(r"[#>*`]+", "", text)).strip()
+
+
+def _ago(v: str) -> str:
+    """'2026-12-16T10:20:00+09:00' → '12월 16일 10:20'."""
+    if len(v) < 10:
+        return v
+    try:
+        mo, d = int(v[5:7]), int(v[8:10])
+    except ValueError:
+        return v[:16]
+    return f"{mo}월 {d}일" + (f" {v[11:16]}" if len(v) >= 16 else "")
+
+
 def _csrf(sid: str) -> str:
     return hashlib.sha256(("csrf:" + sid).encode()).hexdigest()[:32]
 
@@ -62,6 +84,16 @@ class ReviewApp:
         self.spaces = spaces
         self.accounts = accounts
         self.secure = public_url.startswith("https://")
+        self.shell = None  # 노트 보기(Viewer)가 자기를 넣는다. 사람 화면이 모두 같은 틀을 쓴다.
+
+    def ui(self, request: Request, user, title: str, main: str, *, tab: str, status: int = 200,
+           right: str = "") -> HTMLResponse:
+        """노트 보기와 같은 화면 틀(위 메뉴, 휴대폰 아래 탭)로 그린다. 기기 사본은 남기지 않는다."""
+        if self.shell is None:
+            from .viewer import Viewer
+
+            Viewer(self)
+        return self.shell._shell(request, user, title, main, tab=tab, status=status, right=right, keep_copy=False)
 
     def vault_for(self, user: User) -> Vault:
         return self.spaces.vault(user.space)
@@ -69,47 +101,6 @@ class ReviewApp:
     # --- 공통 ---
     def _user(self, request: Request):
         return self.accounts.session_user(request.cookies.get(COOKIE, ""))
-
-    def _page(self, title: str, body: str, status: int = 200, user=None, sid: str = "", app: bool = False
-              ) -> HTMLResponse:
-        """app=True: 노트 보기(웹 앱). 홈 화면 설치(manifest)와 오프라인 사본(service worker) 스크립트를 허용한다."""
-        top = ""
-        if user:
-            top = (f'<nav class="top"><a class="brand" href="/notes">{BRAND_ICON}<span>제2의 뇌</span></a>'
-                   f'<span class="links"><a href="/notes">노트</a><a href="/review">승인 대기</a><a href="/schedule">일정</a></span>'
-                   f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
-                   f'<span>{html.escape(user.username)}</span><button class="link">로그아웃</button></form></nav>')
-        return HTMLResponse(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title>{APP_HEAD if app else ""}
-<style>
-:root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1f2421;--mut:#5b625e;--line:#e2e4df;--acc:#2f5d50;--acc-fg:#fff;--err:#b42318}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#161716;--card:#212321;--fg:#e9ece9;--mut:#a3aaa6;--line:#333633;--acc:#7fb8a6;--acc-fg:#10201a;--err:#f08a7a}}}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 "Pretendard","Noto Sans KR",system-ui,sans-serif}}
-main{{max-width:820px;margin:0 auto;padding:24px 16px 48px}}a{{color:var(--acc);text-decoration:none}}a:hover{{text-decoration:underline}}
-nav.top{{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;padding:10px 20px;background:var(--card);border-bottom:1px solid var(--line)}}
-nav.top .brand{{display:flex;align-items:center;gap:10px;color:var(--fg);font-weight:700}}nav.top .brand svg{{width:28px;height:28px}}
-nav.top .links{{display:flex;gap:4px;flex:1;font-size:14px}}nav.top .links a{{padding:8px 10px;color:var(--fg);border-radius:8px}}
-nav.top .links a:hover{{background:rgba(127,127,127,.12);text-decoration:none}}
-nav.top form{{display:flex;gap:8px;align-items:center;color:var(--mut);font-size:13px;margin:0}}
-.card{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:12px 0}}
-.row{{display:block;text-decoration:none;color:inherit}}.row:hover{{border-color:var(--acc)}}
-.meta{{color:var(--mut);font-size:14px}}.tag{{display:inline-block;font-size:12px;padding:1px 8px;border:1px solid var(--line);border-radius:99px;margin-right:6px}}
-input,textarea{{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font:inherit}}
-button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color:var(--acc-fg);font:inherit;cursor:pointer}}
-button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line)}}button.link{{background:none;color:var(--acc);padding:0}}
-.err{{color:var(--err)}}.body{{overflow-wrap:anywhere}}.body pre{{overflow-x:auto;background:rgba(127,127,127,.12);padding:12px;border-radius:8px}}
-.body table{{border-collapse:collapse;display:block;overflow-x:auto}}.body td,.body th{{border:1px solid var(--line);padding:4px 8px}}
-.props{{font-size:14px;color:var(--mut)}}.props dt{{font-weight:600;color:var(--fg)}}.props dd{{margin:0 0 6px}}
-.actions{{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}}
-.pick{{display:flex;gap:12px;align-items:flex-start}}.pick input[type=checkbox]{{width:20px;height:20px;margin-top:4px;flex:none}}
-.pick .row{{flex:1;min-width:0}}.notice{{padding:10px 14px}}
-</style></head><body>{top}<main>{body}</main></body></html>""", status_code=status, headers={
-            "X-Frame-Options": "DENY", "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
-            + ("; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self'"
-               if app else ""),
-            "Referrer-Policy": "no-referrer",
-        })
 
     def _login_page(self, error: str = "", status: int = 200, next_: str = "/review") -> HTMLResponse:
         err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
@@ -152,28 +143,42 @@ cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 
         if not user:
             return self._login_page()
         sid = request.cookies.get(COOKIE, "")
-        items = self.vault_for(user).drafts()
+        all_items = self.vault_for(user).drafts()
         notice = self._bulk_notice(request.query_params)
-        if not items:
-            body = f'<h1>승인 대기</h1>{notice}<p class="meta">검토할 초안이 없습니다.</p>'
-        else:
-            rows = "".join(
-                f'<div class="card pick"><input type="checkbox" name="sel" id="d{i}" '
-                f'value="{html.escape(d["version"] + ":" + d["path"])}" aria-label="{html.escape(d["title"])} 선택">'
-                f'<input type="hidden" name="all" value="{html.escape(d["version"] + ":" + d["path"])}">'
-                f'<a class="row" href="/review/note?path={quote(d["path"])}">'
-                f'<span class="tag">{html.escape(TYPE_KO.get(d["type"] or "", d["type"] or "?"))}</span>'
-                f'<b>{html.escape(d["title"])}</b>'
-                f'<div class="meta">{html.escape(d["summary"][:120])}</div>'
-                f'<div class="meta">{html.escape(d["path"])} · {html.escape(str(d["updated"])[:16].replace("T", " "))}</div></a></div>'
-                for i, d in enumerate(items)
-            )
-            bar = ('<div class="actions bulk"><button name="action" value="selected">선택한 노트 승인</button>'
-                   f'<button class="ghost" name="action" value="all">전체 승인 ({len(items)}건)</button></div>')
-            body = (f"<h1>승인 대기 <small class='meta'>{len(items)}건</small></h1>{notice}"
-                    f'<form method="post" action="/review/bulk"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
-                    f'{bar}{rows}</form>')
-        return self._page("승인 대기", body, user=user, sid=sid)
+        kind = request.query_params.get("type", "")
+        counts: dict[str, int] = {}
+        for d in all_items:
+            counts[d["type"] or ""] = counts.get(d["type"] or "", 0) + 1
+        items = [d for d in all_items if not kind or (d["type"] or "") == kind]
+        head = (f'<div class="phead"><h1 class="title">승인 대기</h1><span class="cnt">{len(all_items)}건</span></div>'
+                '<p class="lead">에이전트가 쓴 초안이에요. 읽어 보고 승인하면 \'검증됨\'이 되고, 의견을 남기면 에이전트가 고쳐요.</p>')
+        if not all_items:
+            body = (f'<div class="inner">{head}{notice}<div class="emptybox">{_EMPTY_ICON}'
+                    '<p>검토할 초안이 없습니다.</p><a class="btn" href="/notes">노트 보러 가기</a></div></div>')
+            return self.ui(request, user, "승인 대기", body, tab="review")
+        chips = (f'<nav class="chips" aria-label="종류"><a href="/review"{" class=on" if not kind else ""}>전체 {len(all_items)}</a>'
+                 + "".join(f'<a href="/review?type={quote(k)}"{" class=on" if k == kind else ""}>'
+                           f'{html.escape(TYPE_KO.get(k, k or "기타"))} {n}</a>' for k, n in sorted(counts.items()))
+                 + "</nav>")
+        rows = "".join(
+            f'<div class="card pick"><input type="checkbox" name="sel" id="d{i}" '
+            f'value="{html.escape(d["version"] + ":" + d["path"])}" aria-label="{html.escape(d["title"])} 선택">'
+            f'<input type="hidden" name="all" value="{html.escape(d["version"] + ":" + d["path"])}">'
+            f'<a class="pk" href="/review/note?path={quote(d["path"])}"><div class="row"><b>{html.escape(d["title"])}</b>'
+            f'<span class="pill draft">초안</span></div>'
+            + (f'<div class="sm">{html.escape(_plain(d["summary"])[:140])}</div>' if _plain(d["summary"]) else "")
+            + f'<div class="tiny">{html.escape(TYPE_KO.get(d["type"] or "", d["type"] or "?"))} · '
+            f'{html.escape(d["path"].rsplit("/", 1)[0])} · {html.escape(_ago(str(d["updated"])))}</div></a></div>'
+            for i, d in enumerate(items)
+        )
+        n = len(items)
+        bar = ('<div class="bulk"><span class="bl">고른 노트를 한 번에 승인할 수 있어요</span>'
+               '<button class="pri" name="action" value="selected">선택한 노트 승인</button>'
+               f'<button class="gh" name="action" value="all">전체 승인 ({n}건)</button></div>')
+        body = (f'<div class="inner">{head}{notice}{chips}'
+                f'<form method="post" action="/review/bulk"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                f'{bar}{rows}</form></div>')
+        return self.ui(request, user, "승인 대기", body, tab="review")
 
     @staticmethod
     def _bulk_notice(q) -> str:
@@ -186,7 +191,7 @@ cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 
         msg = f"{done}건 승인했습니다." if done or skip else "선택한 노트가 없습니다."
         if skip:
             msg += f" {skip}건은 그사이 바뀌었거나 이미 처리돼 건너뛰었습니다. 다시 확인해 주세요."
-        return f'<p class="card notice" role="status">{html.escape(msg)}</p>'
+        return f'<p class="flash" role="status">✓ {html.escape(msg)}</p>'
 
     async def bulk(self, request: Request) -> Response:
         """여러 초안을 한 번에 승인한다. 목록을 본 뒤 바뀐 노트는 버전이 달라 건너뛴다."""
@@ -196,8 +201,8 @@ cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 
         sid = request.cookies.get(COOKIE, "")
         form = await request.form()
         if not self._check_csrf(sid, form):
-            return self._page("승인 대기", '<p class="err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
-                              '<a href="/review">돌아가기</a>', 400, user=user, sid=sid)
+            return self.ui(request, user, "승인 대기", '<div class="inner"><p class="flash err">요청이 만료됐습니다. '
+                           '다시 시도해 주세요.</p><a href="/review">돌아가기</a></div>', tab="review", status=400)
         picked = form.getlist("all" if form.get("action") == "all" else "sel")
         vault = self.vault_for(user)
         done = skip = 0
@@ -245,8 +250,8 @@ cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 
             return RedirectResponse("/review", status_code=303)
         path = self.vault_for(user).index.path_of(request.query_params.get("title", ""))
         if not path:
-            return self._page("없는 노트", '<p class="meta">아직 없는 노트입니다.</p><a href="/review">돌아가기</a>',
-                              404, user=user, sid=request.cookies.get(COOKIE, ""))
+            return self.ui(request, user, "없는 노트", '<div class="inner"><p class="empty">아직 없는 노트입니다.</p>'
+                           '<a href="/review">돌아가기</a></div>', tab="review", status=404)
         return RedirectResponse(f"/review/note?path={quote(path)}", status_code=303)
 
     async def note(self, request: Request) -> Response:
@@ -274,35 +279,47 @@ cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 
         try:
             data = self.vault_for(user).read(path)
         except NoteError as e:
-            return self._page("오류", f'<p class="err">{html.escape(e.message)}</p><a href="/review">돌아가기</a>',
-                              404, user=user, sid=sid)
-        return self._page(data["title"], self._note_body(data, error, sid), user=user, sid=sid)
+            return self.ui(request, user, "오류", f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p>'
+                           '<a href="/review">돌아가기</a></div>', tab="review", status=404)
+        main, side = self._note_body(data, error, sid)
+        return self.ui(request, user, data["title"], main, tab="review", right=side)
 
-    def _note_body(self, data: dict, error: str, sid: str) -> str:
+    def _note_body(self, data: dict, error: str, sid: str) -> tuple[str, str]:
+        back = '<a class="crumb" href="/review">← 승인 대기</a>'
         if data.get("sealed"):
-            return f'<p><a href="/review">← 승인 대기</a></p><p class="meta">{html.escape(data["message"])}</p>'
+            return f'<div class="inner">{back}<p class="empty">{html.escape(data["message"])}</p></div>', ""
         props_d = data["properties"]
         props = "".join(
             f"<dt>{html.escape(k)}</dt><dd>{html.escape(', '.join(map(str, v)) if isinstance(v, list) else str(v))}</dd>"
-            for k, v in props_d.items()
+            for k, v in props_d.items() if k not in ("type", "status")
         )
-        rendered = _MD.render(_wikilinks(data["body"]))
-        err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+        body = re.sub(r"!\[\[[^\]]*\.base(?:#[^\]]*)?\]\]", "", data["body"])  # Bases 표는 옵시디언에서만 보인다
+        rendered = _MD.render(_wikilinks(body.replace("![[", "[[")))
+        err = f'<p class="flash err">{html.escape(error)}</p>' if error else ""
         status = props_d.get("status")
-        actions = ""
+        kind = TYPE_KO.get(str(props_d.get("type") or ""), str(props_d.get("type") or ""))
+        pill = ('<span class="pill draft">초안</span>' if status == "draft"
+                else '<span class="pill verified">검증됨</span>' if status == "verified"
+                else f'<span class="pill">{html.escape(str(status))}</span>')
+        main = (f'<div class="inner">{back}{err}<h1 class="title">{html.escape(data["title"])}</h1>'
+                f'<div class="meta">{pill}<span class="pill">{html.escape(kind)}</span>'
+                f'<span>{html.escape(data["path"])}</span></div>'
+                f'<details class="props"><summary>속성</summary><dl>{props}</dl></details>'
+                f'<article class="body">{rendered}</article></div>')
         if status == "draft":
             hidden = (f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
                       f'<input type="hidden" name="path" value="{html.escape(data["path"])}">'
                       f'<input type="hidden" name="version" value="{html.escape(data["version"])}">')
-            actions = f"""<div class="card"><form method="post" action="/review/note">{hidden}
-<label>의견 (고칠 점을 적으면 노트의 '검토 의견' 섹션에 남고, 에이전트가 읽고 고칩니다)
-<textarea name="comment" rows="3"></textarea></label>
-<div class="actions"><button name="action" value="approve">승인 (검증됨)</button>
-<button class="ghost" name="action" value="comment">의견만 남기기</button></div></form></div>"""
-        return (f'<p><a href="/review">← 승인 대기</a></p>{err}<h1>{html.escape(data["title"])}</h1>'
-                f'<p class="meta">{html.escape(data["path"])} · 상태 {html.escape(str(status))}</p>'
-                f'<details class="card"><summary>속성</summary><dl class="props">{props}</dl></details>'
-                f'<div class="card body">{rendered}</div>{actions}')
+            side = f"""<aside class="side rvside"><form method="post" action="/review/note" class="rvbox">{hidden}
+<h3>검토</h3><label for="cm">의견</label>
+<textarea id="cm" name="comment" rows="5" placeholder="고칠 점을 적으면 노트의 '검토 의견' 섹션에 남고, 에이전트가 읽고 고쳐요"></textarea>
+<button class="pri" name="action" value="approve">승인 (검증됨)</button>
+<button class="gh" name="action" value="comment">의견만 남기기</button>
+<p class="tiny">승인하면 이 노트가 '검증됨'이 되고 목록에서 빠져요.</p></form></aside>"""
+        else:
+            side = ('<aside class="side rvside"><div class="rvbox"><h3>검토</h3><p class="tiny">이미 처리된 노트예요.</p>'
+                    f'<a class="btn" href="/notes/view?path={quote(data["path"])}">노트 보기에서 열기</a></div></aside>')
+        return main, side
 
     def mount(self, server) -> None:
         server.custom_route("/review", methods=["GET"], include_in_schema=False)(self.index)

@@ -141,3 +141,24 @@ def test_schedule_page(vault, full, tmp_path):
     ev = c.post("/review/login", data={"username": "me", "password": PW, "next": "https://evil.example"},
                 follow_redirects=False)
     assert ev.headers["location"] == "/review"
+
+
+def test_schedule_views_and_board_move(vault, full, tmp_path):
+    today = vault._now().date()
+    vault.create(full, type="task", title="B사 회의", properties={"date": today.isoformat() + "T10:00"},
+                 sections={"내용": "x"})
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/schedule"})
+    for view, mark in (("month", 'class="month"'), ("week", 'class="week"'), ("day", "B사 회의"),
+                       ("board", 'data-state="doing"')):
+        page = c.get("/schedule", params={"view": view, "d": today.isoformat()}).text
+        assert mark in page and "B사 회의" in page, view
+    token = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    r = c.post("/schedule", data={"csrf": token, "path": "50-schedule/B사 회의.md", "action": "hold",
+                                  "back": "/schedule?view=board"})
+    assert "B사 회의: 보류" in r.text and "view=board" in str(r.url)
+    assert vault.read("B사 회의")["properties"]["state"] == "hold"
+    # 다른 곳으로 돌려보내지 않는다
+    r = c.post("/schedule", data={"csrf": token, "path": "50-schedule/B사 회의.md", "action": "todo",
+                                  "back": "https://evil.example"}, follow_redirects=False)
+    assert r.headers["location"].startswith("/schedule?")
