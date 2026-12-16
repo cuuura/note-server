@@ -15,7 +15,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=["serve", "stdio", "reindex", "lint", "user", "intake", "remind",
                                                        "space", "webdav"])
     parser.add_argument("rest", nargs="*", help="user: add|passwd|grade|space|del|list 이름 [등급]")
-    parser.add_argument("--space", default="", help="user add: 이 계정이 쓰는 회원 공간 (기본: 기본 공간)")
+    parser.add_argument("--space", default=None,
+                        help="user add: 이 계정이 쓰는 회원 공간 (기본: 사람 계정은 아이디 이름의 새 공간, 에이전트는 기본 공간)")
     parser.add_argument("--every", type=float, default=0, help="lint·remind: 초 단위 반복 간격 (0이면 한 번)")
     parser.add_argument("--agent", default=None, help="user add: 커밋에 남을 에이전트 이름 (기본: 계정 이름)")
     parser.add_argument("--reviewer", action="store_true", help="user add: 승인 화면(/review)에 들어갈 사람 계정")
@@ -153,7 +154,15 @@ def _user(settings, args) -> int:
                       + ("\tMCP" if u.reviewer and acc.has_mcp(u.username) else "")
                       + ("\t꺼짐" if u.disabled else ""))
         elif sub == "add" and len(rest) == 2:
-            space = _known_space(settings, args.space)
+            space_arg = args.space
+            if space_arg is None and args.reviewer and settings.spaces_dir is not None:
+                from .core.spaces import Spaces
+
+                sp = Spaces(settings)
+                if not sp.exists(rest[0]):  # 사람마다 자기 노트 폴더
+                    sp.create(rest[0])
+                space_arg = rest[0]
+            space = _known_space(settings, space_arg or "")
             acc.add_user(rest[0], _password(), rest[1], args.agent, reviewer=args.reviewer, space=space)
             print(f"추가함: {rest[0]} ({rest[1]}, 공간 {space or settings.default_space})")
         elif sub == "space" and len(rest) == 2:

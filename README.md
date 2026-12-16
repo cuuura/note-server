@@ -102,13 +102,13 @@ note-server user list
 - 다른 공간은 `NOTE_SPACES_DIR/<이름>`(볼트), `NOTE_SPACES_PRIVATE_DIR/<이름>`, `NOTE_SPACES_RAW_DIR/<이름>`. 색인과 해시 목록은 `NOTE_INDEX`·`NOTE_SECRET_HASHES` 폴더의 `spaces/<이름>/` 아래.
 - 창구 컨테이너에는 원본 루트를 마운트하지 않는다. 비밀 노트 루트는 웹 보기용으로 읽기 전용 마운트한다(기본 공간과 같다).
 
-회원 관리 화면 `/admin` (관리자 계정만, 위 메뉴 '관리'): 회원 목록, 새 회원(사람 계정은 AI 앱도 같은 아이디로 연결한다 — 화면 비밀번호와 따로 둔 MCP 전용 비밀번호를 같이 만들고, ChatGPT·Claude·Gemini가 모두 이걸 쓴다. AI 연결은 따로 정한 등급(기본 초안 쓰기)과 작성자 이름 `<에이전트 이름>-ai`로 쓴다. 공간 고르기나 아이디 이름으로 새 공간 만들기, 비밀번호 자동 생성, WebDAV 비밀번호 같이 만들기), 회원별 등급·에이전트 이름·검토자·관리자, 공간 옮기기, 비밀번호 재설정, WebDAV 켜기·끄기, 연결 끊기, 계정 끄기·켜기·삭제, 공간 만들기. 서버가 만든 비밀번호는 한 번만 보인다. 이 버전을 처음 올리면 기본 공간의 검토자 계정이 관리자가 된다. 다른 계정은 `note-server user admin <아이디> on|off`. 자기 계정은 끄거나 지울 수 없고, 마지막 관리자는 해제·끄기·삭제가 안 된다.
+회원 관리 화면 `/admin` (관리자 계정만, 위 메뉴 '관리'): 회원 목록, 새 회원(기본은 아이디 이름의 새 공간 = 회원마다 자기 노트 폴더. 사람 계정은 AI 앱도 같은 아이디로 연결한다 — 화면 비밀번호와 따로 둔 MCP 전용 비밀번호를 같이 만들고, ChatGPT·Claude·Gemini가 모두 이걸 쓴다. AI 연결은 따로 정한 등급(기본 초안 쓰기)과 작성자 이름 `<에이전트 이름>-ai`로 쓴다. 공간 고르기나 아이디 이름으로 새 공간 만들기, 비밀번호 자동 생성, WebDAV 비밀번호 같이 만들기), 회원별 등급·에이전트 이름·검토자·관리자, 공간 옮기기, 비밀번호 재설정, WebDAV 켜기·끄기, 연결 끊기, 계정 끄기·켜기·삭제, 공간 만들기. 서버가 만든 비밀번호는 한 번만 보인다. 이 버전을 처음 올리면 기본 공간의 검토자 계정이 관리자가 된다. 다른 계정은 `note-server user admin <아이디> on|off`. 자기 계정은 끄거나 지울 수 없고, 마지막 관리자는 해제·끄기·삭제가 안 된다.
 
 같은 일을 콘솔로 할 때 (note-gateway 콘솔):
 
 ```
 note-server space add <공간 이름>                                  # 볼트 뼈대와 git
-note-server user add <아이디> full --reviewer --space <공간 이름>    # 사람 계정 (화면 로그인)
+note-server user add <아이디> full --reviewer                     # 사람 계정. --space를 안 주면 아이디 이름의 새 공간(자기 노트 폴더)을 만든다. 기본 공간에 두려면 --space <기본 공간 이름>
 note-server user add <아이디> draft --space <공간 이름>              # 그 회원의 에이전트 계정 (ChatGPT 등)
 note-server user space <아이디> <공간 이름>                          # 공간 옮기기 (발급된 토큰은 끊는다)
 note-server user webdav <아이디>                                    # 옵시디언 동기화용 WebDAV 비밀번호
@@ -137,7 +137,7 @@ Remotely Save: 서버 주소 `https://<도메인>/dav`, 아이디·WebDAV 비밀
 
 ## 승인 화면과 수집 페이지 (2단계)
 
-- `/review`: 초안 승인. 검토자 계정만 들어간다 (`note-server user add <아이디> full --reviewer` 또는 `note-server user reviewer <아이디> on`). 승인하면 verified, 의견을 남기면 노트의 '검토 의견' 섹션에 쌓이고 에이전트가 읽고 고친다.
+- `/review`: 초안 승인. 검토자 계정만 들어간다 (`note-server user add <아이디> full --reviewer --space <공간>` 또는 `note-server user reviewer <아이디> on`). 승인하면 verified, 의견을 남기면 노트의 '검토 의견' 섹션에 쌓이고 에이전트가 읽고 고친다.
 - `/collect`: 수집 페이지(`note-intake` 컨테이너, `note-server intake`). 메모·로그·설정 파일·사진을 넣으면
   - 원본은 `NOTE_RAW_DIR`에만 남는다.
   - IP, 계정 ID, 비밀번호(접속 문자열·개인키 포함), 고유식별정보(주민번호·사번·전화·이메일), 핵심 로직만 가린다. 서버명·경로·DB 이름(SID)은 가리지 않는다.

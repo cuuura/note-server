@@ -44,6 +44,7 @@ def test_admin_create_and_edit(vault, tmp_path):
     c, acc, s = _setup(vault, tmp_path)
     _login(c, "boss")
     page = c.get("/admin").text
+    assert '<option value="__new__" selected>' in page  # 기본은 회원마다 새 공간
     assert "boss" in page and "me" in page and 'href="/admin"' in page
     tok = _csrf(page)
     # 사람 + 새 공간 + 비밀번호 자동 + WebDAV

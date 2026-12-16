@@ -115,11 +115,13 @@ class AdminPage:
         return '<span class="pills">' + "".join(p) + "</span>"
 
     def _space_options(self, selected: str = "", new: bool = False) -> str:
-        opts = "".join(f'<option value="{html.escape(n)}"{" selected" if n == selected else ""}>'
+        """new: 맨 앞에 '아이디 이름으로 새 공간'을 두고 기본으로 고른다(회원마다 자기 노트 폴더)."""
+        new = new and self.spaces.settings.spaces_dir is not None
+        opts = ('<option value="__new__" selected>새 공간 (아이디와 같은 이름, 이 회원만의 노트 폴더)</option>'
+                if new else "")
+        opts += "".join(f'<option value="{html.escape(n)}"{" selected" if n == selected else ""}>'
                        f'{html.escape(n)}{" (기본)" if n == self.spaces.default else ""}</option>'
                        for n in self.spaces.names())
-        if new:
-            opts += '<option value="__new__">새 공간 만들기 (아이디와 같은 이름)</option>'
         return opts
 
     # --- 목록 ---
@@ -153,7 +155,7 @@ class AdminPage:
 <label><input type="radio" name="kind" value="agent"><div><b>에이전트 계정</b><span>사람과 상관없는 AI 전용 계정이 따로 필요할 때</span></div></label></div>
 <div class="grid2"><div><label for="nu">아이디 <small>영문 소문자·숫자</small></label>
 <input id="nu" name="username" required pattern="[a-z0-9][a-z0-9._\\-]{{1,31}}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-<div><label for="ns">공간 <small>이 계정이 보는 볼트</small></label><select id="ns" name="space">{self._space_options(new=True)}</select></div>
+<div><label for="ns">공간 <small>기본은 이 회원만의 새 노트 폴더</small></label><select id="ns" name="space">{self._space_options(new=True)}</select></div>
 <div><label for="ng">등급 <small>비우면 사람 전체, 에이전트 초안 쓰기</small></label>
 <select id="ng" name="grade"><option value="">자동</option>{grade_opts}</select></div>
 <div><label for="np">비밀번호 <small>비우면 만들어서 한 번 보여 줘요</small></label>
