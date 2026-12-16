@@ -445,7 +445,7 @@ justify-content:center;font-size:13px;font-weight:600;margin-left:8px}
 .search input:focus,.msearch input:focus{outline:2px solid var(--acc);outline-offset:0;border-color:transparent}
 .search input,.msearch input{width:100%;height:40px;border:1px solid var(--line);border-radius:8px;padding:0 14px;
 font:inherit;font-size:15px;background:var(--bg);color:inherit}
-.topnav{display:flex;align-items:center;gap:2px;font-size:14px}.topnav a{padding:8px 12px;color:var(--fg);border-radius:8px}
+.topnav{display:flex;align-items:center;gap:2px;font-size:14px;white-space:nowrap;flex:none}.topnav a{padding:8px 12px;color:var(--fg);border-radius:8px}
 .topnav a:hover{background:var(--soft);text-decoration:none}.topnav a.on{color:var(--acc);font-weight:600}
 .topnav form{margin:0 0 0 8px}.topnav .who{color:var(--mut);font-size:13px;margin-left:8px}
 .badge{background:#c2410c;color:#fff;font-size:11px;padding:1px 6px;border-radius:99px;margin-left:2px;white-space:nowrap}
@@ -760,7 +760,7 @@ kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-bottom-
 .tree details.rest>summary{color:var(--mut)}
 .mhead,.tabs,.msearch{display:none}
 .btn{display:inline-flex;padding:10px 16px;border-radius:8px;background:var(--acc);color:var(--acc-fg)}
-@media (max-width:1100px){.side{flex-basis:260px}.tree{flex-basis:230px}main{padding:24px 24px 64px}}
+@media (max-width:1100px){.topnav a{padding:8px 8px}.side{flex-basis:260px}.tree{flex-basis:230px}main{padding:24px 24px 64px}}
 @media (max-width:860px){.stats div{padding:10px 8px;text-align:center}.stats b{font-size:18px}.stats div{flex-basis:0}
 .banner{flex-wrap:wrap;gap:4px}
 .top{display:none}.mhead{display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--card);

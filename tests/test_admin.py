@@ -48,10 +48,17 @@ def test_admin_create_and_edit(vault, tmp_path):
     tok = _csrf(page)
     # 사람 + 새 공간 + 비밀번호 자동 + WebDAV
     r = c.post("/admin/user/add", data={"csrf": tok, "kind": "person", "username": "mom", "space": "__new__",
-                                        "grade": "", "password": "", "webdav": "1"})
+                                        "grade": "", "password": "", "webdav": "1", "mcp": "1"})
     assert r.status_code == 200 and "한 번만" in r.text
     pw = re.findall(r'class="secret">([^<]+)<', r.text)
-    assert len(pw) == 2
+    assert len(pw) == 3
+    m = acc.get_user("mom-mcp")
+    assert m.grade == "draft" and not m.reviewer and m.space == "mom" and acc.authenticate("mom-mcp", pw[2])[0]
+    assert "mom-mcp" in c.get("/admin/user", params={"u": "mom"}).text
+    # 나중에 만들기
+    assert 'value="mcp"' in c.get("/admin/user", params={"u": "me"}).text
+    r = c.post("/admin/user", data={"csrf": tok, "u": "me", "action": "mcp"})
+    assert acc.get_user("me-mcp").space == "" and "http://localhost/mcp" in r.text
     u = acc.get_user("mom")
     assert u.space == "mom" and u.grade == "full" and u.reviewer and not u.admin
     assert (s.spaces_dir / "mom" / "10-notes").is_dir()
