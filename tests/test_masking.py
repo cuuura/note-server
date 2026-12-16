@@ -31,3 +31,41 @@ def test_allow_list():
 def test_four_part_versions_are_masked_conservatively():
     # 판단이 갈리는 값은 가린다. 19.3.0.0 같은 버전은 "19c RU 3"처럼 쓰게 한다.
     assert kinds("Oracle 19.3.0.0") == ["ip"]
+
+
+def test_detects_account_ids():
+    assert kinds("원격 PC 계정명 : jspark") == ["account"]
+    assert kinds("user=oracle") == ["account"]
+    assert kinds("로그인 ID는 admin01") == ["account"]
+    assert kinds("계정(CORP\\jspark)") == ["account"]
+    assert sorted(kinds("ID/PW: admin / 1234")) == ["account", "password"]
+    assert kinds("PW: Qwer1234!") == ["password"]
+
+
+def test_account_harmless():
+    assert kinds("계정: <ACCOUNT-1>") == []
+    assert kinds("계정은 담당자에게 신청한다") == []
+    assert kinds("계정 잠금 해제 절차") == []
+    assert kinds("uid=568") == []
+    assert kinds("계정: TBD") == []
+    assert kinds("valid: true, userdata: x") == []
+
+
+def test_masker_accounts():
+    from note_server.masking.mask import Masker
+
+    m = Masker()
+    out = m.mask("원격 PC 192.168.0.9 계정명: jspark 비밀번호: pw!1234\nID/PW: sa / Secr3t\n계정 tester로 접속")
+    assert "jspark" not in out and "pw!1234" not in out
+    assert "sa " not in out and "Secr3t" not in out and "tester" not in out
+    kinds_ = {k for k, _ in m.mapping.values()}
+    assert {"ip", "account", "password"} <= kinds_
+    assert [v for k, v in m.mapping.values() if k == "account"] == ["jspark", "sa", "tester"]
+
+
+def test_masker_add_respects_word_boundaries():
+    from note_server.masking.mask import Masker
+
+    m = Masker()
+    out = m.add("sa 계정으로 sales 테이블 조회", {"sa": "account"})
+    assert out.startswith("<ACCOUNT-1> ") and "sales" in out

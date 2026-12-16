@@ -217,7 +217,7 @@ class LocalChecker:
                 if not isinstance(value, str) or kind not in FIND_KINDS:
                     continue
                 value = value.strip()
-                if (len(value) < 4 or value in allow or PLACEHOLDER.search(value)
+                if (len(value) < (2 if kind == "account" else 4) or value in allow or PLACEHOLDER.search(value)
                         or value not in text or ("\n" in value and kind != "key")):
                     continue
                 found.setdefault(value, kind)

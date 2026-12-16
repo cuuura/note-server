@@ -56,7 +56,8 @@ def test_recheck_removes_false_positive_and_sorts_unsorted(vault, vault_dir, tmp
     # PC가 켜지면: 미분류는 맞는 노트로, 오탐은 제외 목록으로
     app.checker = LocalChecker("http://pc:11434", "m", opener=FakeOllama(notes={"ip": "B사 VPN"}, drop={"Tomcat9"}))
     res = app.flow.recheck()
-    assert res["ai"] == "ok" and res["excluded"] == 1 and res["moved"] == 1, res
+    # Tomcat9는 규칙("user: ")으로 미분류에도 들어가므로 두 노트에서 빠진다
+    assert res["ai"] == "ok" and res["excluded"] == 2 and res["moved"] == 1, res
     text = (vault_dir / r["path"]).read_text(encoding="utf-8")
     assert "[[B사 VPN|<IP-1>]]" in text and "- [[B사 VPN]]: <IP-1>" in text
     assert "Tomcat9 재기동" in (vault_dir / r2["path"]).read_text(encoding="utf-8")

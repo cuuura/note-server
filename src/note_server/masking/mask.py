@@ -18,7 +18,22 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
-from .detect import _CONN_USERPASS, _EMAIL, _IP_ALLOW, _IPV4, _IPV6, _JDBC, _PASSWORD_LINE, _PHONE, _RRN, _is_ip
+from .detect import (
+    _ACCOUNT_LINE,
+    _ACCOUNT_LOOSE,
+    _CONN_USERPASS,
+    _EMAIL,
+    _ID_PW,
+    _IP_ALLOW,
+    _IPV4,
+    _IPV6,
+    _JDBC,
+    _PASSWORD_LINE,
+    _PHONE,
+    _RRN,
+    _is_ip,
+    account_value,
+)
 
 # 비밀 노트 속성으로 적는 종류(마스킹 사전). logic은 노트 본문이 값이다.
 DICT_KINDS = ("ip", "account", "password", "id", "key", "conn")
@@ -174,10 +189,23 @@ class Masker:
             c = m.group(1)
             if c.count(":") >= 2 and _is_ip(c) and c not in allowed and c != "::1" and not self._skip(c):
                 spans.append((m.start(1), m.end(1), "ip", c, False))
+        idpw: list[tuple[int, int]] = []
+        for m in _ID_PW.finditer(text):
+            idpw.append((m.start(1), m.end(2)))
+            if account_value(m.group(1)) and not self._skip(m.group(1)):
+                spans.append((m.start(1), m.end(1), "account", m.group(1), False))
+            spans.append((m.start(2), m.end(2), "password", m.group(2), False))
+        for rx in (_ACCOUNT_LINE, _ACCOUNT_LOOSE):
+            for m in rx.finditer(text):
+                v = m.group(1).rstrip(".-")
+                if account_value(v) and not self._skip(v):
+                    spans.append((m.start(1), m.start(1) + len(v), "account", v, False))
         for m in _PASSWORD_LINE.finditer(text):
             val = _PW_VALUE.search(m.group(0))
             if val:
                 s = m.start() + val.start(1)
+                if any(a <= s < b for a, b in idpw):
+                    continue
                 spans.append((s, m.end(), "password", val.group(1), False))
         for rx, kind in ((_CONN_USERPASS, "conn"), (_JDBC, "conn"), (_RRN, "id"), (_PHONE, "id"), (_EMAIL, "id")):
             for m in rx.finditer(text):
@@ -206,9 +234,14 @@ class Masker:
             if value not in text or self._skip(value):
                 continue
             kind = found[value]
+            # 짧은 값(계정 sa 등)이 다른 낱말 속에서 바뀌지 않게 낱말 경계에서만 바꾼다
+            rx = re.compile(r"(?<![\w.-])" + re.escape(value) + r"(?![\w-]|\.\w)")
+            n = len(rx.findall(text))
+            if not n:
+                continue
             ph = self.placeholder(kind, value)
-            self.counts[kind] = self.counts.get(kind, 0) + text.count(value)
-            text = text.replace(value, f"<{ph}>")
+            self.counts[kind] = self.counts.get(kind, 0) + n
+            text = rx.sub(lambda _m, ph=ph: f"<{ph}>", text)
         return text
 
     def new_values(self) -> dict[str, tuple[str, str]]:
