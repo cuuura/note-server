@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .note import Note, link_targets
+from .note import Note, body_links, link_targets
 from .schema import SEALED_FOLDERS
 
 SKIP_DIRS = {".git", ".obsidian", ".trash", ".note-server"}
@@ -184,6 +184,30 @@ class Index:
         args = [x for p in pats for x in (p, p)]
         with self._lock:
             return sorted(r[0] for r in self._db.execute(q, args))
+
+    def version(self) -> tuple[int, int]:
+        """색인이 바뀌었는지 가늠하는 값(노트 수, 가장 최근 수정 시각). 그래프 캐시 키로 쓴다."""
+        with self._lock:
+            n, m = self._db.execute("SELECT count(*), COALESCE(max(mtime_ns), 0) FROM meta").fetchone()
+        return int(n), int(m)
+
+    def link_rows(self) -> list[dict]:
+        """비밀 노트를 뺀 모든 노트와 그 노트가 가리키는 링크 대상(본문·속성). 연결 그래프용."""
+        q = ("SELECT m.path, m.title, m.type, m.status, m.summary, f.body, f.props "
+             "FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed = 0")
+        with self._lock:
+            rows = self._db.execute(q).fetchall()
+        out = []
+        for path, title, ty, st, sm, body, props in rows:
+            links = body_links(body or "")
+            try:
+                pr = json.loads(props or "{}")
+            except ValueError:
+                pr = {}
+            for v in pr.values():
+                links.extend(link_targets(v))
+            out.append({"path": path, "title": title, "type": ty, "status": st, "summary": sm or "", "links": links})
+        return out
 
     def get_meta(self, rel: str) -> dict | None:
         with self._lock:

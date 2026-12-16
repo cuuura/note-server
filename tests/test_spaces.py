@@ -152,7 +152,8 @@ def test_web_pages_are_per_space(vault_dir, tmp_path):
     # 링크 이동과 비밀 노트
     assert "비밀 노트는 웹에서 보이지 않습니다" in me.get(
         "/notes/view", params={"path": "80-private/A사 운영 WAS 1 접속.md"}).text
-    assert me.get("/notes/folder", params={"f": "10-notes"}).text.count("DB 이관 절차") == 1
+    folder = me.get("/notes/folder", params={"f": "10-notes"}).text
+    assert folder.split("<main>", 1)[1].count("DB 이관 절차") == 1  # 목록에 한 번(왼쪽 폴더 트리는 따로)
     assert me.get("/notes/manifest.webmanifest").json()["start_url"] == "/notes"
     assert "serviceWorker" in me.get("/notes/app.js").text
 
@@ -268,3 +269,44 @@ def test_secret_notes_open_on_web_but_not_over_mcp(vault_dir, tmp_path, monkeypa
     for r in asyncio.run(run()):
         assert "10.9.8.7" not in json.dumps(r, ensure_ascii=False)
         assert r.get("count", 0) == 0
+
+
+def test_web_viewer_graph_and_layout(vault_dir, tmp_path):
+    """새 웹 뷰어: 폴더 트리·목차·백링크·연결 그래프(이 노트 주변/전체), 비밀·없는 노트 표시."""
+    priv = tmp_path / "private-main"
+    priv.mkdir()
+    (priv / "A사 WAS.md").write_text("---\ntype: secret\nip: [10.9.8.7]\n---\n\n- IP\n", encoding="utf-8")
+    s = _settings(vault_dir, tmp_path, auth_mode="local", private_dir=priv)
+    sp = Spaces(s)
+    acc = Accounts(s.auth_db)
+    acc.add_user("me", PW, "full", reviewer=True)
+    main = sp.vault(None)
+    a = main.create(Agent("bot", "full"), type="concept", title="접속 구조",
+                    sections={"정의": "주소는 [[A사 WAS|<IP-1>]], 절차는 [[없는 절차]]", "버전별 주의점": "확인 필요"})
+    b = main.create(Agent("bot", "full"), type="concept", title="장애 대응",
+                    sections={"정의": "[[접속 구조]] 참고", "버전별 주의점": "확인 필요"})
+    app = build(s, spaces=sp).streamable_http_app()
+    me = _login(app, "me")
+
+    view = me.get("/notes/view", params={"path": a["path"]})
+    t = view.text
+    assert view.status_code == 200 and 'class="tree"' in t and 'aria-current="page"' in t
+    assert 'class="lk-secret"' in t and 'class="lk-missing"' in t
+    assert '<h2 id="h1">' in t and 'href="#h1"' in t  # 목차
+    assert "장애 대응" in t.split('class="side"', 1)[1]  # 백링크
+    assert 'class="tabs"' in t and "/notes/viewer.js" in t
+    g = json.loads(re.search(r'class="gdata">(.*?)</script>', t).group(1))
+    kinds = {n["t"]: n["k"] for n in g["nodes"]}
+    assert kinds == {"접속 구조": "note", "장애 대응": "note", "A사 WAS": "secret", "없는 절차": "missing"}
+    assert len(g["edges"]) == 3 and [n["t"] for n in g["nodes"] if n["c"]] == ["접속 구조"]
+    assert "10.9.8.7" not in t
+
+    page = me.get("/notes/graph", params={"path": b["path"], "depth": "2"})
+    g2 = json.loads(re.search(r'class="gdata">(.*?)</script>', page.text).group(1))
+    assert {n["t"] for n in g2["nodes"]} >= {"장애 대응", "접속 구조", "A사 WAS"}
+    one = me.get("/notes/graph", params={"path": b["path"]}).text
+    g1 = json.loads(re.search(r'class="gdata">(.*?)</script>', one).group(1))
+    assert {n["t"] for n in g1["nodes"]} == {"장애 대응", "접속 구조"}
+    allg = me.get("/notes/graph").text
+    assert "전체 노트" in allg and "10.9.8.7" not in allg
+    assert "function layout" in me.get("/notes/viewer.js").text

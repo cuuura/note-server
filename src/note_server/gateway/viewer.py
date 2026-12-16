@@ -1,6 +1,9 @@
 """노트 보기 웹 앱 (/notes). 사람 계정(검토자)만, 자기 공간의 노트만 본다.
 
-- 읽기 전용: 검색, 최근 노트, 폴더별 목록, 노트 본문(링크 이동, 백링크).
+- 읽기 전용: 검색, 최근 노트, 폴더 트리, 노트 본문(링크 이동, 목차, 백링크), 연결 그래프.
+- PC는 3단(폴더 트리 · 본문 · 그래프·목차·백링크), 휴대폰은 1단 + 아래 탭(노트·검색·그래프·일정·승인).
+- 연결 그래프(/notes/graph): 이 노트 주변(1·2단계) 또는 전체. 점을 누르면 미리보기 뒤 열기.
+  그래프 데이터는 페이지에 JSON으로 넣고 /notes/viewer.js가 그린다(CSP: 같은 출처 스크립트만).
 - 비밀 노트(80-private)는 링크를 따라가면 /notes/secret에서 열린다. 창구 컨테이너에 비밀 노트 폴더를
   읽기 전용으로 마운트했을 때만(NOTE_PRIVATE_DIR·NOTE_SPACES_PRIVATE_DIR). 이 폴더는 볼트 밖이라
   MCP 도구·색인·검색은 여전히 이름만 알고 본문은 못 읽는다. 비밀 노트 화면은 기기 사본을 남기지 않는다(no-store).
@@ -11,13 +14,16 @@
 from __future__ import annotations
 
 import html
+import json
 import re
+import threading
+from collections import deque
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from markdown_it import MarkdownIt
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from ..core.errors import NoteError
 from ..core.schema import (
@@ -34,7 +40,7 @@ from ..core.schema import (
     SEALED_FOLDERS,
 )
 from ..masking.private import _split
-from .review import COOKIE, TYPE_KO, ReviewApp
+from .review import APP_HEAD, COOKIE, TYPE_KO, ReviewApp, _csrf
 
 _MD = MarkdownIt("commonmark", {"html": False}).enable("table").enable("strikethrough")
 _WIKI = re.compile(r"(!?)\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]")
@@ -44,6 +50,10 @@ FOLDERS = [
 ]
 FOLDER_KO = dict(FOLDERS)
 STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집"}
+KIND_KO = {**TYPE_KO, "task": "일정"}
+# 그래프 점 색 묶음(CSS 클래스 g-<묶음>)
+FOLDER_GROUP = {NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS: "customer", HUBS: "hub",
+                LOGS: "log", SCHEDULE: "task", INBOX: "inbox", META: "inbox"}
 
 APP_JS = """'use strict';
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/notes/sw.js', {scope: '/notes'});
@@ -51,7 +61,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/notes/sw.js
 
 # 네트워크 우선. 실패(오프라인)할 때만 기기 사본을 보여 준다. 로그인 화면으로 돌려보내진 응답은 저장하지 않는다.
 SW_JS = """'use strict';
-const CACHE = 'notes-v1';
+const CACHE = 'notes-v2';
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {
@@ -75,6 +85,162 @@ ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect widt
 <path d="M18 16h20l8 8v24H18z" fill="#f6f6f4"/><path d="M24 30h16M24 37h16M24 44h10" stroke="#2f5d50" stroke-width="3"/></svg>"""
 
 
+def _svg(path: str, size: int = 22) -> str:
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{path}</svg>')
+
+
+I_FOLDER = _svg('<path d="M3 7h7l2 2h9v10H3z"/>')
+I_SEARCH = _svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>')
+I_GRAPH = _svg('<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/>'
+               '<path d="M8.2 11l7.6-4M8.2 13l7.6 4"/>')
+I_CAL = _svg('<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>')
+I_CHECK = _svg('<path d="M5 12l5 5L20 7"/>')
+I_BACK = _svg('<path d="M15 5l-7 7 7 7"/>')
+I_LOCK = _svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 12)
+I_TARGET = _svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>')
+
+CSS = """
+:root{color-scheme:light dark;--bg:#f6f6f4;--panel:#fbfbfa;--card:#fff;--fg:#1f2421;--mut:#5b625e;--line:#e2e4df;
+--acc:#2f5d50;--acc-fg:#fff;--soft:#eef1ed;--ok-bg:#dcefe4;--ok-fg:#1d5b3c;--draft-bg:#fbead6;--draft-fg:#8a4a0f;
+--sec-bg:#f3efe6;--sec-fg:#7a4b12;--miss:#9a3412;--code-bg:#1f2421;--code-fg:#e7ece9;--quote:#eef4f1;
+--g-note:#8fb3a5;--g-customer:#6f8fb8;--g-log:#c9a56a;--g-hub:#b9a6d8;--g-project:#d39a8a;--g-task:#9fb0bd;
+--g-inbox:#bfc4c0;--g-edge:#c9cfca}
+@media (prefers-color-scheme:dark){:root{--bg:#161716;--panel:#1b1c1b;--card:#212321;--fg:#e9ece9;--mut:#a3aaa6;
+--line:#333633;--acc:#7fb8a6;--acc-fg:#10201a;--soft:#2a2d2a;--ok-bg:#1f3a2c;--ok-fg:#9fd8b8;--draft-bg:#3d2c18;
+--draft-fg:#f0c08a;--sec-bg:#3a2f1e;--sec-fg:#e8c58e;--miss:#f0a47a;--code-bg:#0f100f;--quote:#1f2a25;--g-edge:#454a46}}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font:16px/1.6 "Pretendard","Noto Sans KR",system-ui,sans-serif}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+button{font:inherit;cursor:pointer}
+.top{display:flex;align-items:center;gap:16px;padding:8px 20px;background:var(--card);border-bottom:1px solid var(--line);
+position:sticky;top:0;z-index:5}
+.brand{display:flex;align-items:center;gap:10px;color:var(--fg);font-weight:700}.brand:hover{text-decoration:none}
+.brand svg{width:28px;height:28px}
+.chip{font-size:12px;color:var(--mut);background:var(--soft);padding:2px 10px;border-radius:99px;font-weight:400}
+.search{flex:1 1 320px;max-width:560px;margin:0 auto}
+.search input,.msearch input{width:100%;height:40px;border:1px solid var(--line);border-radius:8px;padding:0 14px;
+font:inherit;font-size:15px;background:var(--bg);color:inherit}
+.topnav{display:flex;align-items:center;gap:2px;font-size:14px}.topnav a{padding:10px 12px;color:var(--fg)}
+.topnav form{margin:0 0 0 8px}.topnav .who{color:var(--mut);font-size:13px;margin-left:8px}
+.badge{background:#c2410c;color:#fff;font-size:11px;padding:1px 6px;border-radius:99px;margin-left:2px}
+.linkbtn{background:none;border:0;color:var(--acc);padding:10px 4px;font-size:14px}
+.wrap{display:flex;align-items:stretch;min-height:calc(100vh - 57px)}
+.tree{flex:0 0 260px;background:var(--panel);border-right:1px solid var(--line);padding:16px 10px;font-size:14px;
+overflow:auto}
+.tree a,.tree summary{display:flex;justify-content:space-between;gap:6px;padding:6px 8px;border-radius:6px;color:var(--fg);
+cursor:pointer;list-style:none}
+.tree summary::-webkit-details-marker{display:none}.tree summary::before{content:"▸";color:var(--mut);margin-right:4px}
+.tree details[open]>summary::before{content:"▾"}.tree summary span:first-child{flex:1}
+.tree a:hover,.tree summary:hover{background:var(--soft);text-decoration:none}
+.tree .cur{background:var(--acc);color:var(--acc-fg)}.tree .n{color:var(--mut);font-size:12px}
+.tree details details{margin-left:14px}.tree details>a{margin-left:18px}
+.tree .note{margin-top:16px;padding:12px;border-radius:8px;background:var(--soft);font-size:12px;color:var(--mut)}
+main{flex:1 1 560px;min-width:0;padding:28px 40px 64px}.inner{max-width:760px;margin:0 auto}
+.side{flex:0 0 300px;background:var(--panel);border-left:1px solid var(--line);padding:20px 18px;font-size:14px;
+display:flex;flex-direction:column;gap:22px}
+.side h3{font-size:12px;letter-spacing:.5px;color:var(--mut);margin:0 0 8px}
+.side .toc a{display:block;padding:4px 8px;border-radius:6px;color:var(--fg)}.side .toc .l3{padding-left:20px}
+.crumb{font-size:13px;color:var(--mut);display:flex;gap:6px;flex-wrap:wrap}
+h1.title{font-size:30px;line-height:1.3;margin:10px 0 10px;letter-spacing:-.4px}
+.meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:var(--mut)}
+.pill{background:var(--soft);padding:2px 10px;border-radius:99px;color:var(--fg)}
+.pill.verified{background:var(--ok-bg);color:var(--ok-fg);font-weight:500}
+.pill.draft,.pill.new{background:var(--draft-bg);color:var(--draft-fg);font-weight:500}
+details.props{margin:20px 0;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+details.props summary{padding:10px 16px;font-size:13px;font-weight:500;cursor:pointer}
+details.props dl{display:grid;grid-template-columns:110px 1fr;gap:6px 16px;margin:0;padding:4px 16px 14px;font-size:14px}
+details.props dt{color:var(--mut)}details.props dd{margin:0;overflow-wrap:anywhere}
+.body{font-size:16px;line-height:1.8;overflow-wrap:anywhere}.body h1,.body h2{font-size:22px;margin:28px 0 8px}
+.body h3{font-size:18px;margin:22px 0 6px}.body p{margin:0 0 14px}
+.body pre{background:var(--code-bg);color:var(--code-fg);padding:14px 16px;border-radius:8px;overflow-x:auto;font-size:13px}
+.body code{font-size:.9em}.body blockquote{margin:16px 0;padding:10px 16px;background:var(--quote);border-radius:8px}
+.body table{border-collapse:collapse;display:block;overflow-x:auto}.body td,.body th{border:1px solid var(--line);padding:4px 8px}
+a.lk-secret{display:inline-flex;align-items:center;gap:4px;background:var(--sec-bg);color:var(--sec-fg);padding:0 8px;
+border-radius:6px;font-size:.92em}
+a.lk-missing{color:var(--miss);text-decoration:underline dotted}
+.card{display:block;padding:14px 16px;background:var(--card);border:1px solid var(--line);border-radius:12px;color:var(--fg);
+margin:0 0 10px}.card:hover{border-color:var(--acc);text-decoration:none}
+.card .row{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.card b{font-weight:500}
+.card .sm{font-size:13px;color:var(--mut);margin-top:4px;line-height:1.5}.card .tiny{font-size:12px;color:var(--mut);margin-top:6px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px}
+.chips a{padding:6px 12px;border-radius:99px;background:var(--soft);color:var(--fg);font-size:13px;white-space:nowrap}
+.chips a.on{background:var(--acc);color:var(--acc-fg)}
+h2.sec{font-size:13px;color:var(--mut);margin:8px 0 10px;font-weight:500}
+.empty{color:var(--mut)}
+.gbox{position:relative;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;touch-action:none}
+.gbox svg{display:block;width:100%;height:100%;cursor:grab;user-select:none}
+.gbox.mini{height:220px}.gbox .more{position:absolute;right:8px;bottom:6px;font-size:12px}
+svg .e{stroke:var(--g-edge);stroke-width:1.4}svg .e.hl{stroke:var(--acc);stroke-width:2.6}
+svg .nd{stroke:var(--card);stroke-width:1.5;cursor:pointer}svg .nd.c{fill:var(--acc)}
+svg .g-note{fill:var(--g-note)}svg .g-customer{fill:var(--g-customer)}svg .g-log{fill:var(--g-log)}
+svg .g-hub{fill:var(--g-hub)}svg .g-project{fill:var(--g-project)}svg .g-task{fill:var(--g-task)}svg .g-inbox{fill:var(--g-inbox)}
+svg .k-missing{fill:var(--card);stroke:var(--miss);stroke-dasharray:3 2;stroke-width:2}
+svg .k-secret{fill:var(--sec-bg);stroke:var(--sec-fg);stroke-width:2}
+svg .nd.sel{stroke:var(--fg);stroke-width:3}
+svg text{font-size:12px;fill:var(--fg);pointer-events:none;paint-order:stroke;stroke:var(--card);stroke-width:3px}
+svg text.c{font-weight:700}.gbox.mini svg text{font-size:15px}
+.gpage{display:flex;flex-direction:column;height:calc(100vh - 57px)}
+.gbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+.seg{display:inline-flex;background:var(--soft);border-radius:10px;padding:3px}
+.seg a{padding:7px 14px;border-radius:8px;color:var(--mut);font-size:13px}.seg a.on{background:var(--card);color:var(--fg);font-weight:500}
+.gbar .lbl{font-size:12px;color:var(--mut)}.gbar .ttl{font-weight:500;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gpage .gbox{flex:1;border:0;border-radius:0;background:var(--panel)}
+.zoom{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:6px}
+.zoom button{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:20px}
+.legend{position:absolute;left:12px;top:12px;display:flex;flex-direction:column;gap:3px;font-size:11px;background:var(--card);
+border:1px solid var(--line);border-radius:8px;padding:8px 10px;opacity:.95}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:99px;margin-right:6px}
+.hint{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:12px;color:var(--mut);pointer-events:none}
+.sheet{background:var(--card);border-top:1px solid var(--line);border-radius:16px 16px 0 0;padding:10px 16px 16px;
+box-shadow:0 -4px 16px rgba(0,0,0,.08)}.sheet[hidden]{display:none}
+.sheet .row{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.sheet .open{padding:10px 18px;border-radius:10px;background:var(--acc);color:var(--acc-fg);font-weight:500;white-space:nowrap}
+.sheet p{margin:6px 0 0;font-size:13px;color:var(--mut)}
+.mhead,.tabs,.msearch{display:none}
+.btn{display:inline-flex;padding:10px 16px;border-radius:8px;background:var(--acc);color:var(--acc-fg)}
+@media (max-width:1100px){.side{flex-basis:260px}.tree{flex-basis:230px}main{padding:24px 24px 64px}}
+@media (max-width:860px){
+.top{display:none}.mhead{display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--card);
+border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.mhead a,.mhead .ib{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--fg)}
+.mhead .mt{flex:1;min-width:0}.mhead .mt small{display:block;font-size:12px;color:var(--mut);line-height:1.3}
+.mhead .mt b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4}
+.wrap{display:block;min-height:0;padding-bottom:76px}.tree{display:none}
+main{padding:20px 18px}.side{border-left:0;border-top:1px solid var(--line);padding:20px 18px}
+.side .gmini{display:none}h1.title{font-size:24px}
+.msearch{display:block;margin:0 0 12px}
+.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;left:0;right:0;bottom:0;background:var(--card);
+border-top:1px solid var(--line);padding:4px 0 calc(8px + env(safe-area-inset-bottom));z-index:6}
+.tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;font-size:11px;color:var(--mut)}
+.tabs a.on{color:var(--acc);font-weight:500}.tabs a:hover{text-decoration:none}
+.gpage{height:calc(100vh - 57px - 68px)}.legend{display:none}.gbar .dk{display:none}
+}
+"""
+
+
+PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
+           "project": "프로젝트", "hubs": "허브", "related": "관련", "source": "출처", "secrets": "비밀 노트",
+           "owner": "담당", "due": "기한", "date": "날짜", "end": "끝"}
+_EMBED = re.compile(r"!\[\[[^\]]*\]\]")
+
+
+def _plain(text: str) -> str:
+    """요약에서 첨부 임베드는 빼고 [[링크|이름]]은 이름만 남긴다."""
+    text = _EMBED.sub("", text)
+    text = _WIKI.sub(lambda m: (m.group(4) or m.group(2)).strip(), text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _when(v: str) -> str:
+    return str(v)[:16].replace("T", " ")
+
+
+def _day(v: str) -> str:
+    v = str(v or "")
+    return f"{int(v[5:7])}월 {int(v[8:10])}일" if re.match(r"\d{4}-\d\d-\d\d", v) else ""
+
+
 def _links(md: str) -> str:
     def rep(m: re.Match) -> str:
         if m.group(1):  # ![[첨부]] 는 아직 보여 주지 않는다
@@ -85,28 +251,72 @@ def _links(md: str) -> str:
     return _WIKI.sub(rep, md)
 
 
-def _when(v: str) -> str:
-    return str(v)[:16].replace("T", " ")
+_A_OPEN = re.compile(r'<a href="/notes/open\?title=([^"]+)">')
+
+
+def _mark_links(rendered: str, kind) -> str:
+    """노트 링크에 종류 표시: 비밀 노트(자물쇠), 아직 없는 노트(점선)."""
+    def rep(m: re.Match) -> str:
+        k = kind(unquote(html.unescape(m.group(1))))
+        if k == "secret":
+            return f'<a class="lk-secret" href="/notes/open?title={m.group(1)}">{I_LOCK}'
+        if k == "missing":
+            return f'<a class="lk-missing" title="아직 없는 노트" href="/notes/open?title={m.group(1)}">'
+        return m.group(0)
+
+    return _A_OPEN.sub(rep, rendered)
+
+
+_HEAD = re.compile(r"<h([1-4])>(.*?)</h\1>", re.DOTALL)
+
+
+def _outline(rendered: str) -> tuple[str, list[tuple[int, str, str]]]:
+    toc: list[tuple[int, str, str]] = []
+
+    def rep(m: re.Match) -> str:
+        hid = f"h{len(toc) + 1}"
+        text = re.sub(r"<[^>]+>", "", m.group(2))
+        toc.append((int(m.group(1)), hid, text))
+        return f'<h{m.group(1)} id="{hid}">{m.group(2)}</h{m.group(1)}>'
+
+    return _HEAD.sub(rep, rendered), toc
+
+
+def _pill_status(st: str | None) -> str:
+    if not st or st not in STATUS_KO:
+        return ""
+    return f'<span class="pill {html.escape(st)}">{STATUS_KO[st]}</span>'
+
+
+def _json_attr(data) -> str:
+    return json.dumps(data, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
 class Viewer:
     def __init__(self, review: ReviewApp):
         self.r = review
+        self._gcache: dict[int, tuple[tuple, dict]] = {}
+        self._glock = threading.Lock()
 
-    def _row(self, d: dict) -> str:
-        tag = TYPE_KO.get(d.get("type") or "", d.get("type") or "")
-        st = STATUS_KO.get(d.get("status") or "", "")
-        meta = " · ".join(x for x in (st, _when(d.get("updated") or "")) if x)
-        return (f'<a class="card row" href="/notes/view?path={quote(d["path"])}">'
-                + (f'<span class="tag">{html.escape(tag)}</span>' if tag else "")
-                + f'<b>{html.escape(d["title"])}</b>'
-                + (f'<div class="meta">{html.escape((d.get("summary") or "")[:140])}</div>' if d.get("summary") else "")
-                + (f'<div class="meta">{html.escape(meta)}</div>' if meta else "") + "</a>")
+    # --- 공통 ---
+    def _space_label(self, user) -> str:
+        return user.space or self.r.spaces.default
+
+    def _secret_root(self, user) -> Path | None:
+        root = self.r.spaces.paths(user.space).private
+        return root if root is not None and root.is_dir() else None
+
+    def _secret_stems(self, user) -> set[str]:
+        root = self._secret_root(user)
+        if root is None:
+            return set()
+        return {p.stem.lower() for p in root.rglob("*.md")
+                if not any(part.startswith(".") for part in p.relative_to(root).parts)}
 
     def _secret_file(self, user, title: str) -> Path | None:
         """그 회원 공간의 비밀 노트 폴더에서 제목이 같은 .md를 찾는다. 폴더 밖·숨김 파일은 보지 않는다."""
-        root = self.r.spaces.paths(user.space).private
-        if root is None or not root.is_dir():
+        root = self._secret_root(user)
+        if root is None:
             return None
         name = title.strip().removeprefix("[[").removesuffix("]]").split("|", 1)[0].split("#", 1)[0]
         name = name.removesuffix(".md").rsplit("/", 1)[-1].strip()
@@ -122,17 +332,120 @@ class Viewer:
                 return full
         return None
 
-    def _search_box(self, q: str = "") -> str:
-        return ('<form method="get" action="/notes" class="actions" role="search">'
-                f'<input name="q" value="{html.escape(q)}" placeholder="노트 검색" '
-                'aria-label="노트 검색" style="flex:1"><button>검색</button></form>')
+    def _link_kind(self, user, vault):
+        titles = vault.index.titles()
+        secrets: set[str] | None = None
+
+        def kind(title: str) -> str:
+            nonlocal secrets
+            p = titles.get(title.strip().lower())
+            if p and p.split("/", 1)[0] not in SEALED_FOLDERS:
+                return ""
+            if secrets is None:
+                secrets = self._secret_stems(user)
+            name = title.strip().rsplit("/", 1)[-1].removesuffix(".md").lower()
+            return "secret" if name in secrets else "missing"
+
+        return kind
+
+    def _tree(self, vault, current: str = "", folder: str = "") -> str:
+        """폴더 트리. 지금 보는 노트(또는 폴더)가 든 폴더만 펼친다."""
+        items = vault.index.list()
+        root: dict = {}
+        for it in items:
+            parts = it["path"].split("/")
+            node = root
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+            node.setdefault("", []).append(it)
+
+        def count(node: dict) -> int:
+            return len(node.get("", [])) + sum(count(v) for k, v in node.items() if k)
+
+        def render(node: dict, prefix: str, depth: int) -> str:
+            out = []
+            for name in sorted(k for k in node if k):
+                path = f"{prefix}{name}"
+                label = FOLDER_KO.get(name, name) if depth == 0 else name
+                is_open = current.startswith(path + "/") or folder == path or (folder and folder.startswith(path + "/"))
+                out.append(f'<details{" open" if is_open else ""}><summary><span>{html.escape(label)}</span>'
+                           f'<span class="n">{count(node[name])}</span></summary>'
+                           + render(node[name], path + "/", depth + 1) + "</details>")
+            for it in sorted(node.get("", []), key=lambda x: x["title"]):
+                cur = ' class="cur" aria-current="page"' if it["path"] == current else ""
+                out.append(f'<a{cur} href="/notes/view?path={quote(it["path"])}">{html.escape(it["title"])}</a>')
+            return "".join(out)
+
+        order = {f: i for i, (f, _) in enumerate(FOLDERS)}
+        top = {k: root[k] for k in sorted((k for k in root if k), key=lambda k: (order.get(k, 99), k))}
+        body = ""
+        for name, node in top.items():
+            body += render({name: node}, "", 0)
+        if root.get(""):
+            body += render({"": root[""]}, "", 0)
+        return (f'<nav aria-label="폴더" class="tree">{body or "<p class=empty>노트가 없습니다.</p>"}'
+                '<p class="note">자물쇠 링크는 비밀 노트예요. 누르면 열리고, 기기에 사본은 남지 않아요.</p></nav>')
+
+    def _card(self, d: dict) -> str:
+        kind = KIND_KO.get(d.get("type") or "", "")
+        folder = FOLDER_KO.get(d["path"].split("/", 1)[0], "")
+        tiny = " · ".join(x for x in (kind or folder, _day(d.get("updated") or "")) if x)
+        return (f'<a class="card" href="/notes/view?path={quote(d["path"])}"><div class="row">'
+                f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"))}</div>'
+                + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if _plain(d.get("summary") or "") else "")
+                + (f'<div class="tiny">{html.escape(tiny)}</div>' if tiny else "") + "</a>")
+
+    def _shell(self, request: Request, user, title: str, main: str, *, tab: str = "notes", left: str = "",
+               right: str = "", mhead: str = "", status: int = 200, keep_copy: bool = True,
+               wrap: bool = True) -> HTMLResponse:
+        sid = request.cookies.get(COOKIE, "")
+        vault = self.r.vault_for(user)
+        try:
+            drafts = len(vault.drafts())
+        except Exception:  # noqa: BLE001 - 숫자 하나 때문에 화면이 죽지 않게
+            drafts = 0
+        badge = f'<span class="badge">{drafts}</span>' if drafts else ""
+        q = html.escape(request.query_params.get("q", "")) if tab in ("notes", "search") else ""
+        top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>제2의 뇌</span></a>'
+               f'<span class="chip">{html.escape(self._space_label(user))}</span>'
+               f'<form class="search" role="search" method="get" action="/notes"><label class="sr" hidden for="tq">노트 검색</label>'
+               f'<input id="tq" type="search" name="q" value="{q}" placeholder="노트 검색" aria-label="노트 검색"></form>'
+               f'<nav class="topnav" aria-label="메뉴"><a href="/schedule">일정</a><a href="/review">승인{badge}</a>'
+               f'<a href="/notes/graph">그래프</a><span class="who">{html.escape(user.username)}</span>'
+               f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+               f'<button class="linkbtn">로그아웃</button></form></nav></header>')
+        mh = mhead or (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
+                       f'<div class="mt"><b>제2의 뇌</b></div><span class="chip">{html.escape(self._space_label(user))}</span>'
+                       f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                       f'<button class="linkbtn">로그아웃</button></form></header>')
+
+        def t(key: str, href: str, icon: str, label: str) -> str:
+            on = ' class="on" aria-current="page"' if tab == key else ""
+            return f'<a{on} href="{href}">{icon}{label}</a>'
+
+        tabs = ('<nav class="tabs" aria-label="주 메뉴">' + t("notes", "/notes", I_FOLDER, "노트")
+                + t("search", "/notes?s=1", I_SEARCH, "검색") + t("graph", "/notes/graph", I_GRAPH, "그래프")
+                + t("schedule", "/schedule", I_CAL, "일정") + t("review", "/review", I_CHECK, f"승인{' ' + str(drafts) if drafts else ''}")
+                + "</nav>")
+        inner = f"{left}<main>{main}</main>{right}" if wrap else main
+        body = f'{top}{mh}<div class="wrap">{inner}</div>{tabs}' if wrap else f"{top}{mh}{inner}{tabs}"
+        page = (f'<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+                f'<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+                f'<title>{html.escape(title)}</title>{APP_HEAD}<style>{CSS}</style></head><body>{body}</body></html>')
+        headers = {
+            "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+            "script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self'",
+        }
+        if keep_copy and status == 200:
+            headers["X-Note-Page"] = "1"  # 기기 사본으로 남겨도 되는 화면
+        return HTMLResponse(page, status_code=status, headers=headers)
 
     def _respond(self, title: str, body: str, user, request: Request, status: int = 200) -> Response:
-        r = self.r._page(title, body, status, user=user, sid=request.cookies.get(COOKIE, ""), app=True)
-        if status == 200:
-            r.headers["X-Note-Page"] = "1"  # 기기 사본으로 남겨도 되는 화면
-        return r
+        """간단한 안내 화면(오류·없는 노트)."""
+        return self._shell(request, user, title, f'<div class="inner">{body}</div>', status=status)
 
+    # --- 목록 ---
     async def index(self, request: Request) -> Response:
         user = self.r._user(request)
         if not user:
@@ -140,19 +453,22 @@ class Viewer:
         vault = self.r.vault_for(user)
         vault.maybe_sync()
         q = request.query_params.get("q", "").strip()
+        searching = bool(q) or request.query_params.get("s") == "1"
+        counts = {f: len(vault.index.list(folder=f)) for f, _ in FOLDERS}
+        chips = '<div class="chips"><a class="on" href="/notes">전체</a>' + "".join(
+            f'<a href="/notes/folder?f={quote(f)}">{html.escape(label)} {counts[f]}</a>'
+            for f, label in FOLDERS if counts[f]) + "</div>"
+        msearch = (f'<form class="msearch" role="search" method="get" action="/notes">'
+                   f'<input type="search" name="q" value="{html.escape(q)}" placeholder="노트 검색" aria-label="노트 검색"'
+                   f'{" autofocus" if searching and not q else ""}></form>')
         if q:
             res = vault.search(q, limit=50)
-            rows = "".join(self._row(d) for d in res["results"]) or '<p class="meta">찾은 노트가 없습니다.</p>'
-            body = f"{self._search_box(q)}<h1>검색 <small class='meta'>{res['count']}건</small></h1>{rows}"
-            return self._respond(f"검색: {q}", body, user, request)
-        counts = {f: len(vault.index.list(folder=f)) for f, _ in FOLDERS}
-        folders = "".join(
-            f'<a class="tag" href="/notes/folder?f={quote(f)}">{html.escape(label)} {counts[f]}</a>'
-            for f, label in FOLDERS if counts[f]
-        )
-        recent = "".join(self._row(d) for d in vault.index.recent(30)) or '<p class="meta">아직 노트가 없습니다.</p>'
-        body = (f"{self._search_box()}<p>{folders}</p><h1>최근 노트</h1>{recent}")
-        return self._respond("노트", body, user, request)
+            rows = "".join(self._card(d) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
+            main = f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{res["count"]}건</small></h1>{rows}</div>'
+            return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault))
+        recent = "".join(self._card(d) for d in vault.index.recent(30)) or '<p class="empty">아직 노트가 없습니다.</p>'
+        main = f'<div class="inner">{msearch}{chips}<h2 class="sec">최근 노트</h2>{recent}</div>'
+        return self._shell(request, user, "노트", main, tab="search" if searching else "notes", left=self._tree(vault))
 
     async def folder(self, request: Request) -> Response:
         user = self.r._user(request)
@@ -164,10 +480,14 @@ class Viewer:
         vault = self.r.vault_for(user)
         vault.maybe_sync()
         items = vault.index.recent(500, folder=f)
-        rows = "".join(self._row(d) for d in items) or '<p class="meta">노트가 없습니다.</p>'
-        body = (f'<p><a href="/notes">← 노트</a></p><h1>{html.escape(FOLDER_KO[f])} '
-                f"<small class='meta'>{len(items)}건</small></h1>{rows}")
-        return self._respond(FOLDER_KO[f], body, user, request)
+        counts = {k: len(vault.index.list(folder=k)) for k, _ in FOLDERS}
+        chips = '<div class="chips"><a href="/notes">전체</a>' + "".join(
+            f'<a{" class=on" if k == f else ""} href="/notes/folder?f={quote(k)}">{html.escape(label)} {counts[k]}</a>'
+            for k, label in FOLDERS if counts[k]) + "</div>"
+        rows = "".join(self._card(d) for d in items) or '<p class="empty">노트가 없습니다.</p>'
+        main = (f'<div class="inner">{chips}<h1 class="title">{html.escape(FOLDER_KO[f])} '
+                f'<small class="chip">{len(items)}건</small></h1>{rows}</div>')
+        return self._shell(request, user, FOLDER_KO[f], main, left=self._tree(vault, folder=f))
 
     async def open_title(self, request: Request) -> Response:
         user = self.r._user(request)
@@ -182,11 +502,12 @@ class Viewer:
         if (not path or path.split("/", 1)[0] in SEALED_FOLDERS) and self._secret_file(user, title):
             return RedirectResponse(f"/notes/secret?title={quote(title)}", status_code=303)
         if not path:
-            body = (f'<p><a href="/notes">← 노트</a></p><h1>{html.escape(title)}</h1>'
-                    '<p class="meta">아직 없는 노트입니다.</p>')
+            body = (f'<p><a href="/notes">← 노트</a></p><h1 class="title">{html.escape(title)}</h1>'
+                    '<p class="empty">아직 없는 노트입니다.</p>')
             return self._respond("없는 노트", body, user, request, 404)
         return RedirectResponse(f"/notes/view?path={quote(path)}", status_code=303)
 
+    # --- 노트 ---
     async def view(self, request: Request) -> Response:
         user = self.r._user(request)
         if not user:
@@ -195,41 +516,64 @@ class Viewer:
         try:
             data = vault.read(request.query_params.get("path", ""))
         except NoteError as e:
-            body = f'<p><a href="/notes">← 노트</a></p><p class="err">{html.escape(e.message)}</p>'
+            body = f'<p><a href="/notes">← 노트</a></p><p class="empty">{html.escape(e.message)}</p>'
             return self._respond("오류", body, user, request, 404)
-        back = '<p><a href="/notes">← 노트</a></p>'
         if data.get("sealed"):
             if self._secret_file(user, data["title"]):
                 return RedirectResponse(f"/notes/secret?title={quote(data['title'])}", status_code=303)
-            body = (f'{back}<h1>{html.escape(data["title"])}</h1><p class="meta">비밀 노트는 웹에서 보이지 않습니다. '
-                    "옵시디언(기기 동기화)에서 확인하세요.</p>")
+            body = (f'<p><a href="/notes">← 노트</a></p><h1 class="title">{html.escape(data["title"])}</h1>'
+                    '<p class="empty">비밀 노트는 웹에서 보이지 않습니다. 옵시디언(기기 동기화)에서 확인하세요.</p>')
             return self._respond(data["title"], body, user, request)
+        path = data["path"]
+        kind = self._link_kind(user, vault)
         props_d = data["properties"]
         props = "".join(
-            f"<dt>{html.escape(k)}</dt><dd>{_links(html.escape(', '.join(map(str, v)) if isinstance(v, list) else str(v)))}</dd>"
-            for k, v in props_d.items()
+            f"<dt>{html.escape(PROP_KO.get(k, k))}</dt><dd>{_links(html.escape(', '.join(map(str, v)) if isinstance(v, list) else str(v)))}</dd>"
+            for k, v in props_d.items() if k not in ("type", "status")
         )
         # 속성 값 안의 [[링크]]도 누를 수 있게: 이스케이프한 뒤 마크다운 링크 대신 a 태그로 바꾼다
         props = re.sub(r"\[([^\]]+)\]\((/notes/open\?title=[^)]+)\)", r'<a href="\2">\1</a>', props)
-        rendered = _MD.render(_links(data["body"]))
-        status = props_d.get("status")
-        meta = " · ".join(x for x in (
-            TYPE_KO.get(str(props_d.get("type") or ""), ""), STATUS_KO.get(str(status or ""), ""),
-            _when(props_d.get("updated") or props_d.get("created") or ""),
-        ) if x)
-        backlinks = ""
-        if data.get("backlinks"):
-            backlinks = "<h2>이 노트를 가리키는 노트</h2>" + "".join(
-                f'<a class="card row" href="/notes/view?path={quote(p)}">{html.escape(p.rsplit("/", 1)[-1].removesuffix(".md"))}'
-                f'<div class="meta">{html.escape(FOLDER_KO.get(p.split("/", 1)[0], ""))}</div></a>'
-                for p in data["backlinks"]
-            )
-        review = (f' · <a href="/review/note?path={quote(data["path"])}">승인 화면에서 보기</a>'
-                  if status == "draft" else "")
-        body = (f'{back}<h1>{html.escape(data["title"])}</h1><p class="meta">{html.escape(meta)}{review}</p>'
-                f'<details class="card"><summary>속성</summary><dl class="props">{props}</dl></details>'
-                f'<div class="card body">{rendered}</div>{backlinks}')
-        return self._respond(data["title"], body, user, request)
+        props = _mark_links(props, kind)
+        rendered, toc = _outline(_mark_links(_MD.render(_links(data["body"])), kind))
+        status = str(props_d.get("status") or "")
+        typ = str(props_d.get("type") or "")
+        parts = path.split("/")
+        crumb = [f'<a href="/notes/folder?f={quote(parts[0])}">{html.escape(FOLDER_KO.get(parts[0], parts[0]))}</a>'
+                 if parts[0] in FOLDER_KO else html.escape(parts[0])]
+        crumb += [html.escape(p) for p in parts[1:-1]]
+        crumb_html = '<span aria-hidden="true">/</span>'.join(f"<span>{c}</span>" for c in crumb)
+        when = _day(props_d.get("updated") or props_d.get("created") or "")
+        review = (f'<a href="/review/note?path={quote(path)}">승인 화면에서 보기</a>' if status == "draft" else "")
+        meta = (_pill_status(status) + (f'<span class="pill">{html.escape(KIND_KO.get(typ, typ))}</span>' if typ else "")
+                + (f"<span>{when} 수정</span>" if when else "") + review)
+        main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
+                f'<h1 class="title">{html.escape(data["title"])}</h1><div class="meta">{meta}</div>'
+                + (f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
+                   if props else "")
+                + f'<article class="body">{rendered}</article></div>')
+        # 오른쪽: 연결 그래프(PC), 목차, 백링크
+        g = self._subgraph(user, vault, path, depth=1)
+        toc_html = "".join(f'<a class="l{lv}" href="#{hid}">{html.escape(tx)}</a>' for lv, hid, tx in toc if lv <= 3)
+        bl = data.get("backlinks") or []
+        metas = {p: (vault.index.get_meta(p) or {}) for p in bl[:50]}
+        backlinks = "".join(
+            f'<a class="card" href="/notes/view?path={quote(p)}"><b>{html.escape(p.rsplit("/", 1)[-1].removesuffix(".md"))}</b>'
+            f'<div class="tiny">{html.escape(KIND_KO.get(metas[p].get("type") or "", "") or FOLDER_KO.get(p.split("/", 1)[0], ""))}</div></a>'
+            for p in bl[:50])
+        right = ('<aside class="side">'
+                 f'<section class="gmini"><h3>연결 그래프</h3><div class="gbox mini" data-graph="mini">'
+                 f'<script type="application/json" class="gdata">{_json_attr(g)}</script>'
+                 f'<a class="more" href="/notes/graph?path={quote(path)}">크게 보기</a></div></section>'
+                 + (f'<section class="toc"><h3>목차</h3>{toc_html}</section>' if toc_html else "")
+                 + f'<section><h3>이 노트를 가리키는 노트 {len(bl)}</h3>'
+                 + (backlinks or '<p class="empty">아직 없어요.</p>') + "</section></aside>"
+                 '<script src="/notes/viewer.js" defer></script>')
+        folder_label = " / ".join([FOLDER_KO.get(parts[0], parts[0]), *parts[1:-1]])
+        mhead = (f'<header class="mhead"><a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>'
+                 f'<div class="mt"><small>{html.escape(folder_label)}</small><b>{html.escape(data["title"])}</b></div>'
+                 f'<a href="/notes/graph?path={quote(path)}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
+        return self._shell(request, user, data["title"], main, left=self._tree(vault, current=path), right=right,
+                           mhead=mhead)
 
     async def secret(self, request: Request) -> Response:
         """비밀 노트 보기. 사람 계정(로그인)만, 자기 공간의 비밀 노트만. 기기·프록시에 사본을 남기지 않는다."""
@@ -238,27 +582,143 @@ class Viewer:
             return RedirectResponse("/notes", status_code=303)
         title = request.query_params.get("title", "")
         full = self._secret_file(user, title)
+        vault = self.r.vault_for(user)
         if not full:
-            body = (f'<p><a href="/notes">← 노트</a></p><h1>{html.escape(title)}</h1>'
-                    '<p class="meta">비밀 노트를 찾지 못했습니다.</p>')
-            r = self.r._page("없는 노트", body, 404, user=user, sid=request.cookies.get(COOKIE, ""), app=True)
-            r.headers["Cache-Control"] = "no-store"
-            return r
+            body = (f'<p><a href="/notes">← 노트</a></p><h1 class="title">{html.escape(title)}</h1>'
+                    '<p class="empty">비밀 노트를 찾지 못했습니다.</p>')
+            return self._shell(request, user, "없는 노트", f'<div class="inner">{body}</div>', status=404,
+                               keep_copy=False)
         props_d, text = _split(full.read_text(encoding="utf-8"))
         props = "".join(
             f"<dt>{html.escape(str(k))}</dt><dd>"
             + html.escape(", ".join(map(str, v)) if isinstance(v, list) else str(v)) + "</dd>"
             for k, v in props_d.items()
         )
-        rendered = _MD.render(_links(text))
-        body = (f'<p><a href="/notes">← 노트</a></p><h1>{html.escape(full.stem)}</h1>'
-                f'<p class="meta">비밀 노트 · {html.escape(PRIVATE)} · 이 화면은 기기에 사본을 남기지 않습니다.</p>'
-                + (f'<details class="card" open><summary>값</summary><dl class="props">{props}</dl></details>'
-                   if props else "")
-                + f'<div class="card body">{rendered}</div>')
-        r = self.r._page(full.stem, body, 200, user=user, sid=request.cookies.get(COOKIE, ""), app=True)
-        r.headers["Cache-Control"] = "no-store"
-        return r
+        rendered = _mark_links(_MD.render(_links(text)), self._link_kind(user, vault))
+        main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><span>{I_LOCK} 비밀 노트</span>'
+                f'<span>{html.escape(PRIVATE)}</span></nav><h1 class="title">{html.escape(full.stem)}</h1>'
+                '<div class="meta"><span class="pill">이 화면은 기기에 사본을 남기지 않습니다</span></div>'
+                + (f'<details class="props" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
+                + f'<article class="body">{rendered}</article></div>')
+        return self._shell(request, user, full.stem, main, left=self._tree(vault), keep_copy=False)
+
+    # --- 연결 그래프 ---
+    def _graph(self, vault) -> dict:
+        """공간 전체 그래프(노트·링크). 색인이 바뀔 때만 다시 만든다."""
+        key = vault.index.version()
+        with self._glock:
+            hit = self._gcache.get(id(vault))
+            if hit and hit[0] == key:
+                return hit[1]
+        rows = vault.index.link_rows()
+        titles = vault.index.titles()
+        nodes: dict[str, dict] = {}
+        for r in rows:
+            nodes[r["path"]] = {"id": r["path"], "t": r["title"], "k": "note",
+                                "f": FOLDER_GROUP.get(r["path"].split("/", 1)[0], "note"),
+                                "h": f"/notes/view?path={quote(r['path'])}",
+                                "st": STATUS_KO.get(r["status"] or "", ""), "ty": KIND_KO.get(r["type"] or "", ""),
+                                "m": _plain(r["summary"] or "")[:120]}
+        adj: dict[str, set[str]] = {k: set() for k in nodes}
+        for r in rows:
+            for t in r["links"]:
+                p = titles.get(t.lower())
+                if p in nodes:
+                    tid = p
+                else:
+                    tid = "t:" + t.lower()
+                    nodes.setdefault(tid, {"id": tid, "t": t, "k": "ext", "f": "", "st": "", "ty": "", "m": "",
+                                           "h": f"/notes/open?title={quote(t)}"})
+                    adj.setdefault(tid, set())
+                if tid != r["path"]:
+                    adj[r["path"]].add(tid)
+                    adj[tid].add(r["path"])
+        g = {"nodes": nodes, "adj": adj}
+        with self._glock:
+            self._gcache[id(vault)] = (key, g)
+        return g
+
+    def _subgraph(self, user, vault, center: str | None, depth: int = 1, everything: bool = False) -> dict:
+        g = self._graph(vault)
+        nodes, adj = g["nodes"], g["adj"]
+        if everything or not center or center not in nodes:
+            keep = list(nodes)
+        else:
+            seen = {center: 0}
+            dq = deque([center])
+            while dq:
+                cur = dq.popleft()
+                if seen[cur] >= depth:
+                    continue
+                for n in sorted(adj.get(cur, ())):
+                    if n not in seen:
+                        seen[n] = seen[cur] + 1
+                        dq.append(n)
+            keep = list(seen)
+        idx = {k: i for i, k in enumerate(keep)}
+        secrets = None
+        out_nodes = []
+        for k in keep:
+            n = dict(nodes[k])
+            if n["k"] == "ext":
+                if secrets is None:
+                    secrets = self._secret_stems(user)
+                n["k"] = "secret" if n["t"].rsplit("/", 1)[-1].lower() in secrets else "missing"
+                n["ty"] = "비밀 노트" if n["k"] == "secret" else "아직 없는 노트"
+            n["d"] = len(adj.get(k, ()))
+            n["c"] = k == center
+            del n["id"]
+            out_nodes.append(n)
+        edges = sorted({(min(idx[a], idx[b]), max(idx[a], idx[b])) for a in keep for b in adj.get(a, ()) if b in idx})
+        return {"nodes": out_nodes, "edges": [list(e) for e in edges]}
+
+    async def graph(self, request: Request) -> Response:
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes")
+        vault = self.r.vault_for(user)
+        vault.maybe_sync()
+        path = request.query_params.get("path", "")
+        mode = request.query_params.get("mode", "")
+        depth = 2 if request.query_params.get("depth") == "2" else 1
+        g0 = self._graph(vault)
+        center = path if path in g0["nodes"] else None
+        everything = mode == "all" or center is None
+        data = self._subgraph(user, vault, center, depth=depth, everything=everything)
+        title = g0["nodes"][center]["t"] if center else "전체 노트"
+
+        def href(**kw) -> str:
+            q = {"path": path, "mode": mode, "depth": str(depth)}
+            q.update(kw)
+            return "/notes/graph?" + "&".join(f"{k}={quote(v)}" for k, v in q.items() if v)
+
+        seg = ""
+        if center:
+            seg = (f'<span class="seg"><a{" class=on" if not everything else ""} href="{href(mode="")}">이 노트 주변</a>'
+                   f'<a{" class=on" if everything else ""} href="{href(mode="all")}">전체 노트</a></span>')
+            if not everything:
+                seg += (f'<span class="lbl">거리</span><span class="seg"><a{" class=on" if depth == 1 else ""} '
+                        f'href="{href(depth="1")}">1단계</a><a{" class=on" if depth == 2 else ""} '
+                        f'href="{href(depth="2")}">2단계</a></span>')
+        back = (f'<a href="/notes/view?path={quote(path)}" aria-label="노트로 돌아가기">{I_BACK}</a>' if center
+                else f'<a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>')
+        legend = "".join(f'<span><i style="background:var(--g-{k})"></i>{v}</span>' for k, v in (
+            ("note", "노트·개념"), ("customer", "고객사"), ("project", "프로젝트"), ("hub", "허브"), ("log", "일지"),
+            ("task", "일정")))
+        main = (f'<div class="gpage"><div class="gbar"><span class="dk">{back}</span><span class="ttl"><span class="dk">{html.escape(title)} </span>'
+                f'<span class="chip">{len(data["nodes"])}개</span></span>{seg}</div>'
+                f'<div class="gbox" data-graph="full"><script type="application/json" class="gdata">{_json_attr(data)}</script>'
+                f'<div class="legend">{legend}</div><div class="zoom"><button type="button" data-z="in" aria-label="확대">+</button>'
+                f'<button type="button" data-z="out" aria-label="축소">−</button>'
+                f'<button type="button" data-z="fit" aria-label="전체 맞추기">{I_TARGET}</button></div>'
+                '<p class="hint">끌어서 이동, 두 손가락이나 휠로 확대. 점을 누르면 미리보기</p></div>'
+                '<section class="sheet" hidden aria-live="polite"><div class="row"><div><b class="st"></b>'
+                '<div class="tiny sm2"></div></div><a class="open" href="#">열기</a></div><p class="sp"></p>'
+                '<p><a class="center" href="#">이 노트를 가운데로</a></p></section></div>'
+                '<script src="/notes/viewer.js" defer></script>')
+        mhead = (f'<header class="mhead">{back}<div class="mt"><small>연결 그래프</small><b>{html.escape(title)}</b></div>'
+                 '</header>')
+        return self._shell(request, user, f"그래프: {title}", main, tab="graph", mhead=mhead, wrap=False)
 
     # --- 웹 앱 파일 ---
     async def manifest(self, request: Request) -> Response:
@@ -271,6 +731,9 @@ class Viewer:
     async def app_js(self, request: Request) -> Response:
         return Response(APP_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
+    async def viewer_js(self, request: Request) -> Response:
+        return Response(VIEWER_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
     async def sw_js(self, request: Request) -> Response:
         return Response(SW_JS, media_type="text/javascript",
                         headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/notes"})
@@ -280,7 +743,110 @@ class Viewer:
 
     def mount(self, server) -> None:
         for path, fn in (("/notes", self.index), ("/notes/folder", self.folder), ("/notes/open", self.open_title),
-                         ("/notes/view", self.view), ("/notes/secret", self.secret),
-                         ("/notes/manifest.webmanifest", self.manifest),
-                         ("/notes/app.js", self.app_js), ("/notes/sw.js", self.sw_js), ("/notes/icon.svg", self.icon)):
+                         ("/notes/view", self.view), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
+                         ("/notes/manifest.webmanifest", self.manifest), ("/notes/app.js", self.app_js),
+                         ("/notes/viewer.js", self.viewer_js), ("/notes/sw.js", self.sw_js),
+                         ("/notes/icon.svg", self.icon)):
             server.custom_route(path, methods=["GET"], include_in_schema=False)(fn)
+
+
+# 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)
+# 또는 바로 열기(작은 그래프).
+VIEWER_JS = r"""'use strict';
+(function () {
+  const NS = 'http://www.w3.org/2000/svg';
+  function el(name, attrs) { const e = document.createElementNS(NS, name);
+    for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
+  function layout(nodes, edges) {
+    const n = nodes.length, R = Math.max(60, Math.sqrt(n) * 40);
+    nodes.forEach((d, i) => { const a = i * 2.399963, r = d.c ? 0 : R * Math.sqrt((i + 0.5) / n);
+      d.x = Math.cos(a) * r; d.y = Math.sin(a) * r; d.vx = 0; d.vy = 0; });
+    const ticks = n > 400 ? 90 : n > 150 ? 160 : 260, k = 70;
+    for (let t = 0; t < ticks; t++) {
+      const alpha = 1 - t / ticks;
+      for (let i = 0; i < n; i++) { const a = nodes[i];
+        for (let j = i + 1; j < n; j++) { const b = nodes[j];
+          let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy || 0.01;
+          if (d2 > 250000) continue;
+          const f = (k * k) / d2 * 0.08 * alpha; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; } }
+      for (const [i, j] of edges) { const a = nodes[i], b = nodes[j];
+        const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+        const f = (d - k) / d * 0.12 * alpha; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; }
+      for (const d of nodes) { d.vx -= d.x * 0.02 * alpha; d.vy -= d.y * 0.02 * alpha;
+        if (d.c) { d.vx = 0; d.vy = 0; d.x = 0; d.y = 0; continue; }
+        d.x += Math.max(-30, Math.min(30, d.vx)); d.y += Math.max(-30, Math.min(30, d.vy)); d.vx *= 0.5; d.vy *= 0.5; }
+    }
+  }
+  function draw(box) {
+    const data = JSON.parse(box.querySelector('.gdata').textContent);
+    const nodes = data.nodes, edges = data.edges, mini = box.dataset.graph === 'mini';
+    if (!nodes.length) { box.insertAdjacentHTML('afterbegin', '<p class="hint">연결된 노트가 없어요.</p>'); return; }
+    layout(nodes, edges);
+    const svg = el('svg', {role: 'img', 'aria-label': '연결 그래프, 노트 ' + nodes.length + '개'});
+    const view = el('g', {}); svg.appendChild(view);
+    const gE = el('g', {}), gN = el('g', {}), gT = el('g', {}); view.append(gE, gN, gT);
+    const lines = edges.map(([i, j]) => { const l = el('line', {class: 'e', x1: nodes[i].x, y1: nodes[i].y,
+      x2: nodes[j].x, y2: nodes[j].y}); gE.appendChild(l); return l; });
+    const many = nodes.length > 60;
+    const circles = nodes.map((d, i) => {
+      const r = d.c ? 11 : Math.min(9, 4 + Math.sqrt(d.d || 0) * 1.4);
+      const cls = 'nd ' + (d.c ? 'c' : d.k === 'note' ? 'g-' + d.f : 'k-' + d.k);
+      const c = el('circle', {class: cls, cx: d.x, cy: d.y, r: r, tabindex: 0});
+      const tt = el('title', {}); tt.textContent = d.t; c.appendChild(tt);
+      c.addEventListener('click', ev => { ev.stopPropagation(); pick(i); });
+      c.addEventListener('keydown', ev => { if (ev.key === 'Enter') pick(i); });
+      gN.appendChild(c);
+      if (!many || d.c || (d.d || 0) >= 4) { const t = el('text', {x: d.x, y: d.y + r + 13, 'text-anchor': 'middle',
+        class: d.c ? 'c' : ''}); t.textContent = d.t.length > 18 ? d.t.slice(0, 17) + '…' : d.t; gT.appendChild(t); }
+      return c; });
+    box.prepend(svg);
+    let s = 1, tx = 0, ty = 0;
+    function apply() { view.setAttribute('transform', 'translate(' + tx + ',' + ty + ') scale(' + s + ')'); }
+    function fit() { const w = box.clientWidth, h = box.clientHeight;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const d of nodes) { x0 = Math.min(x0, d.x); y0 = Math.min(y0, d.y); x1 = Math.max(x1, d.x); y1 = Math.max(y1, d.y); }
+      const pad = 40; s = Math.min(1.5, (w - pad * 2) / Math.max(1, x1 - x0), (h - pad * 2) / Math.max(1, y1 - y0));
+      tx = w / 2 - (x0 + x1) / 2 * s; ty = h / 2 - (y0 + y1) / 2 * s; apply(); }
+    function zoomAt(f, cx, cy) { const ns = Math.max(0.2, Math.min(5, s * f)); tx = cx - (cx - tx) * ns / s;
+      ty = cy - (cy - ty) * ns / s; s = ns; apply(); }
+    fit(); window.addEventListener('resize', fit);
+    const sheet = box.parentElement.querySelector('.sheet');
+    let sel = -1;
+    function pick(i) {
+      const d = nodes[i];
+      if (mini || !sheet) { location.href = d.h; return; }
+      if (sel >= 0) circles[sel].classList.remove('sel');
+      sel = i; circles[i].classList.add('sel');
+      edges.forEach(([a, b], n) => lines[n].classList.toggle('hl', a === i || b === i));
+      sheet.hidden = false; const hn = box.querySelector('.hint'); if (hn) hn.hidden = true;
+      sheet.querySelector('.st').textContent = d.t;
+      sheet.querySelector('.sm2').textContent = [d.ty, d.st, '연결 ' + (d.d || 0) + '개'].filter(Boolean).join(' · ');
+      sheet.querySelector('.sp').textContent = d.m || '';
+      sheet.querySelector('.open').href = d.h;
+      const c = sheet.querySelector('.center');
+      c.hidden = d.k !== 'note'; c.href = d.k === 'note' ? '/notes/graph?' + d.h.split('?')[1] : '#';
+    }
+    box.querySelectorAll('[data-z]').forEach(b => b.addEventListener('click', () => {
+      const z = b.dataset.z; if (z === 'fit') fit(); else zoomAt(z === 'in' ? 1.3 : 1 / 1.3, box.clientWidth / 2, box.clientHeight / 2); }));
+    svg.addEventListener('wheel', ev => { ev.preventDefault(); const r = svg.getBoundingClientRect();
+      zoomAt(ev.deltaY < 0 ? 1.15 : 1 / 1.15, ev.clientX - r.left, ev.clientY - r.top); }, {passive: false});
+    const pts = new Map(); let last = null, moved = false;
+    svg.addEventListener('pointerdown', ev => { pts.set(ev.pointerId, {x: ev.clientX, y: ev.clientY}); moved = false;
+      last = null; });
+    svg.addEventListener('pointermove', ev => {
+      if (!pts.has(ev.pointerId)) return;
+      const prev = pts.get(ev.pointerId); pts.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
+      if (pts.size === 1) { const dx = ev.clientX - prev.x, dy = ev.clientY - prev.y;
+        if (Math.abs(dx) + Math.abs(dy) > 2) moved = true; tx += dx; ty += dy; apply(); }
+      else if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+        const r = svg.getBoundingClientRect();
+        if (last) zoomAt(d / last, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top); last = d; moved = true; }
+    });
+    const up = ev => { pts.delete(ev.pointerId); if (pts.size < 2) last = null; };
+    svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
+    svg.addEventListener('click', ev => { if (moved) { ev.stopPropagation(); ev.preventDefault(); } }, true);
+  }
+  if (window.innerWidth > 860) document.querySelectorAll('[data-open-wide]').forEach(d => { d.open = true; });
+  document.querySelectorAll('[data-graph]').forEach(draw);
+})();
+"""
