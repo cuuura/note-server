@@ -114,6 +114,8 @@ def current_identity(settings: Settings, accounts=None) -> tuple[Agent, str]:
         user = accounts.get_user(token.subject or "") if accounts else None
         if user is None or user.disabled:
             raise NoteError("unauthenticated", "계정이 없거나 꺼져 있습니다.")
+        if user.reviewer:  # 사람 계정으로 연결한 AI: 따로 정한 등급과 이름(<에이전트>-ai)
+            return Agent(user.ai_name, user.mcp_grade), user.space
         return Agent(user.agent, user.grade), user.space
     claims = dict(token.claims or {})
     if settings.auth_mode == "token":

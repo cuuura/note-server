@@ -51,14 +51,21 @@ def test_admin_create_and_edit(vault, tmp_path):
                                         "grade": "", "password": "", "webdav": "1", "mcp": "1"})
     assert r.status_code == 200 and "한 번만" in r.text
     pw = re.findall(r'class="secret">([^<]+)<', r.text)
-    assert len(pw) == 3
-    m = acc.get_user("mom-mcp")
-    assert m.grade == "draft" and not m.reviewer and m.space == "mom" and acc.authenticate("mom-mcp", pw[2])[0]
-    assert "mom-mcp" in c.get("/admin/user", params={"u": "mom"}).text
-    # 나중에 만들기
-    assert 'value="mcp"' in c.get("/admin/user", params={"u": "me"}).text
+    assert len(pw) == 3 and "mom-ai" in r.text
+    # MCP: 같은 아이디, 따로 만든 비밀번호. 화면 비밀번호로는 MCP 연결이 안 된다
+    assert acc.get_user("mom-mcp") is None and acc.has_mcp("mom")
+    assert acc.authenticate_app("mom", pw[2])[0] and acc.authenticate_app("mom", pw[0])[0] is None
+    assert acc.get_user("mom").ai_name == "mom-ai" and acc.get_user("mom").mcp_grade == "draft"
+    # 나중에 켜기, AI 등급, 끄기
+    assert 'value="mcp"' in c.get("/admin/user", params={"u": "me"}).text and not acc.has_mcp("me")
     r = c.post("/admin/user", data={"csrf": tok, "u": "me", "action": "mcp"})
-    assert acc.get_user("me-mcp").space == "" and "http://localhost/mcp" in r.text
+    assert acc.has_mcp("me") and "http://localhost/mcp" in r.text
+    c.post("/admin/user", data={"csrf": tok, "u": "me", "action": "mcp_grade", "grade": "read"})
+    assert acc.get_user("me").mcp_grade == "read"
+    acc.save_token("s1", "session", "review", "me", [], None, None, None)
+    acc.save_token("a1", "access", "c", "me", [], None, None, None)
+    c.post("/admin/user", data={"csrf": tok, "u": "me", "action": "mcp_off"})
+    assert not acc.has_mcp("me") and acc.load_token("a1", "access") is None and acc.load_token("s1", "session")
     u = acc.get_user("mom")
     assert u.space == "mom" and u.grade == "full" and u.reviewer and not u.admin
     assert (s.spaces_dir / "mom" / "10-notes").is_dir()

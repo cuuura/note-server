@@ -131,10 +131,12 @@ class LocalOAuthProvider:
             self.accounts.drop_pending(pid)
             return RedirectResponse(construct_redirect_uri(params["redirect_uri"], error="access_denied",
                                                            state=params.get("state"), iss=self.public_url), status_code=302)
-        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")))
+        user, why = self.accounts.authenticate_app(str(form.get("username", "")).strip(),
+                                                   str(form.get("password", "")))
         if not user:
             msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
-                   else "아이디나 비밀번호가 맞지 않습니다.")
+                   else "아이디나 비밀번호가 맞지 않습니다. 사람 계정은 화면 로그인 비밀번호가 아니라 "
+                   "회원 관리에서 만든 MCP 비밀번호를 넣어요.")
             return self._page(pid, msg, status=401)
         code = secrets.token_urlsafe(32)
         self.accounts.save_code(code, {

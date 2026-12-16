@@ -150,6 +150,7 @@ def _user(settings, args) -> int:
             for u in acc.list_users():
                 print(f"{u.username}\t{u.grade}\t에이전트={u.agent}\t공간={u.space or settings.default_space}"
                       + ("\t검토자" if u.reviewer else "") + ("\t관리자" if u.admin else "") + ("\tWebDAV" if acc.has_dav(u.username) else "")
+                      + ("\tMCP" if u.reviewer and acc.has_mcp(u.username) else "")
                       + ("\t꺼짐" if u.disabled else ""))
         elif sub == "add" and len(rest) == 2:
             space = _known_space(settings, args.space)
@@ -171,6 +172,13 @@ def _user(settings, args) -> int:
         elif sub == "admin" and len(rest) == 2 and rest[1] in ("on", "off"):
             acc.set_admin(rest[0], rest[1] == "on")
             print(f"관리자 {'지정' if rest[1] == 'on' else '해제'}: {rest[0]} (관리 화면은 /admin)")
+        elif sub == "mcp" and len(rest) in (1, 2) and (len(rest) == 1 or rest[1] == "off"):
+            if len(rest) == 2:
+                acc.clear_mcp(rest[0])
+                print(f"MCP를 끄고 연결된 AI 앱을 끊었습니다: {rest[0]}")
+            else:
+                print(f"MCP 비밀번호({rest[0]}): {acc.set_mcp(rest[0])}\n"
+                      f"AI 앱에는 서버 주소 .../mcp, 로그인 화면에 아이디 {rest[0]}와 이 비밀번호. 다시 보여 주지 않습니다.")
         elif sub in ("disable", "enable") and len(rest) == 1:
             acc.set_disabled(rest[0], sub == "disable")
             print(f"계정을 {'껐습니다(발급된 토큰도 끊음)' if sub == 'disable' else '다시 켰습니다'}: {rest[0]}")
@@ -192,7 +200,7 @@ def _user(settings, args) -> int:
         else:
             print("사용법: note-server user list | add 이름 등급 [--reviewer] [--space 공간] | passwd 이름 "
                   "| grade 이름 등급 | space 이름 공간 | reviewer 이름 on|off | admin 이름 on|off "
-                  "| disable 이름 | enable 이름 | webdav 이름 [off] | del 이름",
+                  "| disable 이름 | enable 이름 | webdav 이름 [off] | mcp 이름 [off] | del 이름",
                   file=sys.stderr)
             return 2
     except ValueError as e:
