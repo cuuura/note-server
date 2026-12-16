@@ -379,3 +379,34 @@ def test_web_graph_filters(vault_dir, tmp_path):
     (vault_dir / "10-notes" / "홀로 노트.md").write_text("---\ntype: reference\n---\n\n혼자\n", encoding="utf-8")
     main.index.sync()
     assert "홀로 노트" in titles() and "홀로 노트" not in titles(show="log,task,missing")
+
+
+def test_web_viewer_embeds_and_files(vault_dir, tmp_path):
+    """![[그림]]은 /notes/file로 보이고, ![[노트#제목]]은 그 부분을 끼워 넣는다. 비밀 노트는 링크만."""
+    priv = tmp_path / "private-main"
+    priv.mkdir()
+    (priv / "A사 WAS.md").write_text("---\ntype: secret\n---\n\n- 10.9.8.7\n", encoding="utf-8")
+    s = _settings(vault_dir, tmp_path, auth_mode="local", private_dir=priv)
+    sp = Spaces(s)
+    acc = Accounts(s.auth_db)
+    acc.add_user("me", PW, "full", reviewer=True)
+    main = sp.vault(None)
+    (vault_dir / "90-meta" / "첨부").mkdir(parents=True, exist_ok=True)
+    (vault_dir / "90-meta" / "첨부" / "구성도.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    (vault_dir / "10-notes").mkdir(exist_ok=True)
+    (vault_dir / "10-notes" / "원본 절차.md").write_text(
+        "---\ntype: reference\n---\n\n## 순서\n재발급 후 적용\n## 기타\n다른 내용\n", encoding="utf-8")
+    (vault_dir / "10-notes" / "모음.md").write_text(
+        "---\ntype: reference\n---\n\n![[구성도.png|300]]\n\n![[원본 절차#순서]]\n\n![[A사 WAS]]\n\n- [ ] 할 일\n",
+        encoding="utf-8")
+    main.index.sync()
+    me = _login(build(s, spaces=sp).streamable_http_app(), "me")
+    t = me.get("/notes/view", params={"path": "10-notes/모음.md"}).text
+    assert '<img class="emb-img" src="/notes/file?name=%EA%B5%AC%EC%84%B1%EB%8F%84.png"' in t and 'width="300"' in t
+    assert "재발급 후 적용" in t and "다른 내용" not in t
+    assert "10.9.8.7" not in t and 'class="lk-secret"' in t
+    assert 'type="checkbox" disabled' in t
+    f = me.get("/notes/file", params={"name": "구성도.png"})
+    assert f.status_code == 200 and f.headers["content-type"] == "image/png"
+    assert me.get("/notes/file", params={"name": "../../etc/passwd"}).status_code == 404
+    assert me.get("/notes/file", params={"name": "모음.md"}).status_code == 404

@@ -9,6 +9,7 @@ dependencies = [
     "pyjwt[crypto]>=2.10",
     "uvicorn>=0.30",
     "markdown-it-py>=3",
+    "latex2mathml>=3.77",
 ]
 
 [project.scripts]

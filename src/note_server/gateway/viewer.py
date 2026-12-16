@@ -21,9 +21,14 @@ from collections import deque
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from markdown_it import MarkdownIt
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
 
 from ..core.errors import NoteError
 from ..core.schema import (
@@ -40,9 +45,11 @@ from ..core.schema import (
     SEALED_FOLDERS,
 )
 from ..masking.private import _split
+from .obsidian_md import IMAGE_EXT, section
+from .obsidian_md import anchor as md_anchor
+from .obsidian_md import render as md_render
 from .review import APP_HEAD, COOKIE, TYPE_KO, ReviewApp, _csrf
 
-_MD = MarkdownIt("commonmark", {"html": False}).enable("table").enable("strikethrough")
 _WIKI = re.compile(r"(!?)\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 FOLDERS = [
     (NOTES, "노트"), (CONCEPTS, "개념"), (PROJECTS, "프로젝트"), (CUSTOMERS, "고객사"), (HUBS, "허브"),
@@ -373,6 +380,34 @@ border-radius:12px;padding:12px;box-shadow:0 6px 20px rgba(0,0,0,.12)}.fchips{di
 .gpanel p{margin:10px 0 0;font-size:12px;color:var(--mut)}
 .fchips a{padding:6px 12px;border-radius:99px;background:var(--soft);color:var(--mut);font-size:13px;text-decoration:line-through}
 .fchips a.on{background:var(--acc);color:var(--acc-fg);text-decoration:none}.fchips a:hover{text-decoration:none;filter:brightness(.97)}
+/* 옵시디언 문법 */
+.body ul,.body ol{padding-left:1.6em}.body li{margin:2px 0}
+.body li.task{list-style:none;margin-left:-1.4em}.body li.task>input,.body li.task>p>input{width:16px;height:16px;margin:0 6px 0 0;
+vertical-align:-2px;accent-color:var(--acc)}.body li.task.done{color:var(--mut);text-decoration:line-through}
+.tbox{display:inline-block;width:14px;height:14px;border:1.5px solid var(--mut);border-radius:3px;margin:0 7px 0 1px;vertical-align:-2px}
+.tbox.doing{background:linear-gradient(90deg,var(--acc) 50%,transparent 50%)}.tbox.cancel{background:var(--soft)}
+.body li.task.cancel{color:var(--mut);text-decoration:line-through}
+.body mark{background:#fff3a3;color:inherit;padding:0 2px;border-radius:3px}
+.body .tag{display:inline-block;background:var(--soft);color:var(--acc);font-size:.85em;padding:0 8px;border-radius:99px}
+.body h1 .anc,.body h2 .anc,.body h3 .anc,.body h4 .anc{position:relative;top:-70px}
+.callout{--c:#4a7bd0;--cb:rgba(74,123,208,.08);margin:16px 0;border-left:4px solid var(--c);background:var(--cb);border-radius:8px;
+padding:10px 16px}.callout .ct{font-weight:600;color:var(--c);display:flex;align-items:center;gap:8px;list-style:none;cursor:default}
+details.callout .ct{cursor:pointer}details.callout .ct::-webkit-details-marker{display:none}
+details.callout .ct::after{content:"▸";margin-left:auto;font-weight:400}details.callout[open] .ct::after{content:"▾"}
+.callout .ci{width:8px;height:8px;border-radius:99px;background:var(--c)}.callout .cb{margin-top:6px}.callout .cb>:last-child{margin-bottom:0}
+.c-teal{--c:#1f8a7a;--cb:rgba(31,138,122,.08)}.c-ok{--c:#2f8a4a;--cb:rgba(47,138,74,.08)}.c-warn{--c:#c07a12;--cb:rgba(192,122,18,.09)}
+.c-err{--c:#c2410c;--cb:rgba(194,65,12,.08)}.c-purple{--c:#7c5cc4;--cb:rgba(124,92,196,.08)}.c-gray{--c:#6b716d;--cb:rgba(107,113,109,.08)}
+.fnref a{font-size:.75em;padding:0 2px}.footnotes{margin-top:32px;padding-top:12px;border-top:1px solid var(--line);font-size:14px;color:var(--mut)}
+.footnotes ol{padding-left:1.4em}.fnback{margin-left:4px}
+.math{overflow-x:auto}div.math{margin:14px 0;text-align:center;font-size:1.1em}code.math,pre.math{color:var(--fg)}
+.embed{border-left:3px solid var(--acc);background:var(--card);border-radius:0 8px 8px 0;margin:14px 0;padding:6px 16px 2px;
+border-top:1px solid var(--line);border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.embed .eh{display:block;font-size:12px;color:var(--mut);margin:2px 0 4px}.embed .eb{font-size:15px}
+.emb-img{max-width:100%;height:auto;border-radius:8px;display:block;margin:8px 0}
+.emb-base{display:flex;flex-direction:column;gap:2px;border:1px dashed var(--line);border-radius:10px;padding:12px 16px;margin:14px 0;
+background:var(--panel)}.emb-base span{font-size:12px;color:var(--mut)}
+.emb-miss{font-size:13px;color:var(--miss)}
+@media (prefers-color-scheme:dark){.body mark{background:#5a4d12}}
 .mhead,.tabs,.msearch{display:none}
 .btn{display:inline-flex;padding:10px 16px;border-radius:8px;background:var(--acc);color:var(--acc-fg)}
 @media (max-width:1100px){.side{flex-basis:260px}.tree{flex-basis:230px}main{padding:24px 24px 64px}}
@@ -454,7 +489,7 @@ def _links(md: str) -> str:
     return _WIKI.sub(rep, md)
 
 
-_A_OPEN = re.compile(r'<a href="/notes/open\?title=([^"]+)">')
+_A_OPEN = re.compile(r'<a href="/notes/open\?title=([^"#]+)((?:#[^"]*)?)">')
 
 
 def _mark_links(rendered: str, kind) -> str:
@@ -462,9 +497,9 @@ def _mark_links(rendered: str, kind) -> str:
     def rep(m: re.Match) -> str:
         k = kind(unquote(html.unescape(m.group(1))))
         if k == "secret":
-            return f'<a class="lk-secret" href="/notes/open?title={m.group(1)}">{I_LOCK}'
+            return f'<a class="lk-secret" href="/notes/open?title={m.group(1)}{m.group(2)}">{I_LOCK}'
         if k == "missing":
-            return f'<a class="lk-missing" title="아직 없는 노트" href="/notes/open?title={m.group(1)}">'
+            return f'<a class="lk-missing" title="아직 없는 노트" href="/notes/open?title={m.group(1)}{m.group(2)}">'
         return m.group(0)
 
     return _A_OPEN.sub(rep, rendered)
@@ -480,7 +515,9 @@ def _outline(rendered: str) -> tuple[str, list[tuple[int, str, str]]]:
         hid = f"h{len(toc) + 1}"
         text = re.sub(r"<[^>]+>", "", m.group(2))
         toc.append((int(m.group(1)), hid, text))
-        return f'<h{m.group(1)} id="{hid}">{m.group(2)}</h{m.group(1)}>'
+        slug = html.escape(md_anchor(html.unescape(text)), quote=True)
+        # [[노트#제목]] 링크가 찾아올 수 있게 제목 글자로 된 표시도 둔다
+        return f'<h{m.group(1)} id="{hid}"><span class="anc" id="{slug}"></span>{m.group(2)}</h{m.group(1)}>'
 
     return _HEAD.sub(rep, rendered), toc
 
@@ -535,6 +572,83 @@ class Viewer:
             if base in full.parents and full.is_file():
                 return full
         return None
+
+    def _attachments(self, vault, refresh: bool = False) -> dict[str, Path]:
+        """볼트 안 그림 파일: 이름(소문자)·볼트 기준 경로 → 파일. 비밀 폴더와 .으로 시작하는 폴더는 뺀다."""
+        key = (id(vault), "att")
+        hit = self._gcache.get(key)  # type: ignore[call-overload]
+        if hit and not refresh and hit[0] == vault.index.version():
+            return hit[1]
+        root = vault.root
+        found: dict[str, Path] = {}
+        for f in root.rglob("*"):
+            rel = f.relative_to(root)
+            if (rel.parts[0] in SEALED_FOLDERS or any(p.startswith(".") for p in rel.parts)
+                    or f.suffix.lower().lstrip(".") not in IMAGE_EXT or not f.is_file()):
+                continue
+            found.setdefault(f.name.lower(), f)
+            found[rel.as_posix().lower()] = f
+        self._gcache[key] = (vault.index.version(), found)  # type: ignore[index]
+        return found
+
+    def _attachment(self, vault, name: str) -> Path | None:
+        name = name.strip().lstrip("/").lower()
+        for refresh in (False, True):
+            f = self._attachments(vault, refresh).get(name) or self._attachments(vault).get(name.rsplit("/", 1)[-1])
+            if f:
+                return f
+        return None
+
+    def _embed_fn(self, user, vault, kind):
+        """![[...]] 끼워 넣기: 그림은 그림으로, 노트는 내용(또는 그 제목 부분)으로. 비밀·없는 노트는 링크만."""
+        def embed(target: str, heading: str, size: str, depth: int) -> str | None:
+            name = target.rsplit("/", 1)[-1]
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            if ext in IMAGE_EXT:
+                if not self._attachment(vault, target):
+                    return f'<span class="emb-miss">그림을 찾을 수 없어요: {html.escape(target)}</span>'
+                w = re.match(r"(\d{1,4})(?:x\d{1,4})?$", size)
+                return (f'<img class="emb-img" src="/notes/file?name={quote(target)}" alt="{html.escape(name)}" '
+                        f'loading="lazy"{f' width="{w.group(1)}"' if w else ""}>')
+            if (ext and ext != "md") or depth >= 2 or not target:
+                return None
+            target_ = target.removesuffix(".md")
+            if kind(target_):  # 비밀·없는 노트
+                return None
+            path = vault.index.path_of(target_)
+            if not path:
+                return None
+            try:
+                data = vault.read(path)
+            except NoteError:
+                return None
+            if data.get("sealed"):
+                return None
+            body = data["body"] if not heading else section(data["body"], heading)
+            if body is None:
+                return None
+            inner = md_render(body, embed, depth + 1)
+            label = html.escape(data["title"]) + (f" › {html.escape(heading.lstrip('^'))}" if heading else "")
+            return (f'<div class="embed"><a class="eh" href="/notes/view?path={quote(path)}">{label}</a>'
+                    f'<div class="eb">{inner}</div></div>')
+
+        return embed
+
+    async def file(self, request: Request) -> Response:
+        """본문에 끼워 넣은 그림 파일. 로그인한 사람의 공간 볼트에서만 찾는다."""
+        user = self.r._user(request)
+        if not user:
+            return Response("login required", status_code=401)
+        vault = self.r.vault_for(user)
+        f = self._attachment(vault, request.query_params.get("name", ""))
+        if not f:
+            return Response("not found", status_code=404)
+        ext = f.suffix.lower().lstrip(".")
+        mt = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp",
+              "bmp": "image/bmp", "avif": "image/avif"}[ext]
+        return FileResponse(f, media_type=mt, headers={
+            "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'", "Referrer-Policy": "no-referrer"})
 
     def _link_kind(self, user, vault):
         titles = vault.index.titles()
@@ -789,7 +903,7 @@ class Viewer:
         # 속성 값 안의 [[링크]]도 누를 수 있게: 이스케이프한 뒤 마크다운 링크 대신 a 태그로 바꾼다
         props = re.sub(r"\[([^\]]+)\]\((/notes/open\?title=[^)]+)\)", r'<a href="\2">\1</a>', props)
         props = _mark_links(props, kind)
-        rendered, toc = _outline(_mark_links(_MD.render(_links(data["body"])), kind))
+        rendered, toc = _outline(_mark_links(md_render(data["body"], self._embed_fn(user, vault, kind)), kind))
         status = str(props_d.get("status") or "")
         typ = str(props_d.get("type") or "")
         parts = path.split("/")
@@ -849,7 +963,7 @@ class Viewer:
             + html.escape(", ".join(map(str, v)) if isinstance(v, list) else str(v)) + "</dd>"
             for k, v in props_d.items()
         )
-        rendered = _mark_links(_MD.render(_links(text)), self._link_kind(user, vault))
+        rendered = _mark_links(md_render(text), self._link_kind(user, vault))
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><span>{I_LOCK} 비밀 노트</span>'
                 f'<span>{html.escape(PRIVATE)}</span></nav><h1 class="title">{html.escape(full.stem)}</h1>'
                 '<div class="meta"><span class="pill">이 화면은 기기에 사본을 남기지 않습니다</span></div>'
@@ -1050,7 +1164,7 @@ class Viewer:
         for path, fn in (("/notes", self.index), ("/notes/folder", self.folder), ("/notes/open", self.open_title),
                          ("/notes/view", self.view), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
                          ("/notes/manifest.webmanifest", self.manifest), ("/notes/app.js", self.app_js),
-                         ("/notes/viewer.js", self.viewer_js), ("/notes/sw.js", self.sw_js),
+                         ("/notes/viewer.js", self.viewer_js), ("/notes/file", self.file), ("/notes/sw.js", self.sw_js),
                          ("/notes/icon.svg", self.icon), ("/notes/push.js", self.push_js),
                          *((f"/notes/{n}", self.png) for n in PNGS)):
             server.custom_route(path, methods=["GET"], include_in_schema=False)(fn)

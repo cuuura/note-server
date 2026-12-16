@@ -14,7 +14,6 @@ import html
 import re
 from urllib.parse import quote
 
-from markdown_it import MarkdownIt
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
@@ -22,11 +21,10 @@ from ..core.errors import NoteError
 from ..core.spaces import Spaces
 from ..core.vault import Vault
 from .accounts import Accounts, User
+from .obsidian_md import render as md_render
 
 COOKIE = "note_review"
 NEXT_PAGES = ("/review", "/schedule", "/notes", "/alerts")  # 로그인 뒤 돌아갈 수 있는 곳
-_MD = MarkdownIt("commonmark", {"html": False}).enable("table")
-_WIKI = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 TYPE_KO = {
     "howto": "절차", "troubleshooting": "장애", "decision": "결정", "reference": "참고", "project": "프로젝트",
     "log": "일지", "meeting": "회의", "entity": "서버·시스템", "customer": "고객사", "concept": "개념",
@@ -69,14 +67,6 @@ def _ago(v: str) -> str:
 
 def _csrf(sid: str) -> str:
     return hashlib.sha256(("csrf:" + sid).encode()).hexdigest()[:32]
-
-
-def _wikilinks(md: str) -> str:
-    def rep(m: re.Match) -> str:
-        target, label = m.group(1).strip(), (m.group(2) or m.group(1)).strip()
-        return f"[{label}](/review/open?title={quote(target)})"
-
-    return _WIKI.sub(rep, md)
 
 
 class ReviewApp:
@@ -296,8 +286,7 @@ cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 
             f"<dt>{html.escape(k)}</dt><dd>{html.escape(', '.join(map(str, v)) if isinstance(v, list) else str(v))}</dd>"
             for k, v in props_d.items() if k not in ("type", "status")
         )
-        body = re.sub(r"!\[\[[^\]]*\.base(?:#[^\]]*)?\]\]", "", data["body"])  # Bases 표는 옵시디언에서만 보인다
-        rendered = _MD.render(_wikilinks(body.replace("![[", "[[")))
+        rendered = md_render(data["body"])
         err = f'<p class="flash err">{html.escape(error)}</p>' if error else ""
         status = props_d.get("status")
         kind = TYPE_KO.get(str(props_d.get("type") or ""), str(props_d.get("type") or ""))
