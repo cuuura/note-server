@@ -307,6 +307,16 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .wcard.late{border-left-color:#c2410c}
 .v-day .inner{max-width:760px;margin:0}
 .foot{font-size:12px;color:var(--mut);margin:20px 0 0}
+.lint p.note{font-size:13px;color:var(--mut);margin:0 0 16px}.stats div.bad b{color:#c0392b}
+.lsec{margin:0 0 12px;border:1px solid var(--line);background:var(--card);border-radius:12px}
+.lsec summary{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;cursor:pointer;font-weight:500;font-size:15px}
+.lsec summary .n{font-size:13px;padding:1px 10px;border-radius:99px;background:var(--soft);color:var(--fg)}
+.lsec.warn{border-color:#f3c3bc}.lsec.warn summary .n{background:#fde7e4;color:#9f1f13}
+.lsec.clean summary{color:var(--mut);font-weight:400}.lsec .desc{font-size:13px;color:var(--mut);margin:0 16px 10px}
+.lsec .card.li{margin:0 12px 8px;padding:10px 14px}.lsec .card.li .tiny{line-height:1.6;word-break:break-all}
+.lsec>.none{margin:0 16px 12px}
+.lintline{font-size:13px;margin:-8px 0 16px}.lintline a{color:var(--mut)}.lintline.warn a{color:#c0392b;font-weight:500}
+@media (prefers-color-scheme:dark){.lsec.warn{border-color:#5a2a22}.lsec.warn summary .n{background:#3a1d19;color:#f4a596}}
 .mhead,.tabs,.msearch{display:none}
 .btn{display:inline-flex;padding:10px 16px;border-radius:8px;background:var(--acc);color:var(--acc-fg)}
 @media (max-width:1100px){.side{flex-basis:260px}.tree{flex-basis:230px}main{padding:24px 24px 64px}}
@@ -545,6 +555,7 @@ class Viewer:
                f'<input id="tq" class="si" type="search" name="q" value="{q}" placeholder="노트 검색" aria-label="노트 검색"></form>'
                f'<nav class="topnav" aria-label="메뉴"><a href="/notes"{" class=on" if tab in ("notes", "search") else ""}>노트</a>'
                f'<a href="/notes/graph"{" class=on" if tab == "graph" else ""}>그래프</a><a href="/schedule"{" class=on" if tab == "schedule" else ""}>일정</a>'
+               f'<a href="/notes/lint"{" class=on" if tab == "lint" else ""}>점검</a>'
                f'<a href="/review"{" class=on" if tab == "review" else ""}>승인{badge}</a>'
                f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
@@ -610,8 +621,27 @@ class Viewer:
                  f'<div><b>{counts.get(CUSTOMERS, 0)}</b><span>고객사</span></div>'
                  f'<div><b>{counts.get(LOGS, 0)}</b><span>일지</span></div>'
                  f'<div><b>{len(drafts)}</b><span>승인 대기</span></div></div>')
-        main = (f'<div class="inner">{msearch}{banner}{stats}{chips}<h2 class="sec">최근 노트</h2>{recent}</div>')
+        lint = self._lint_line(vault)
+        main = (f'<div class="inner">{msearch}{banner}{stats}{lint}{chips}<h2 class="sec">최근 노트</h2>{recent}</div>')
         return self._shell(request, user, "노트", main, tab="search" if searching else "notes", left=self._tree(vault))
+
+    @staticmethod
+    def _lint_line(vault) -> str:
+        """첫 화면의 점검 한 줄. 고쳐야 할 노트가 있으면 눈에 띄게."""
+        from ..linter import load_report
+
+        data = load_report(vault)
+        if not data:
+            return ""
+        rep = data["report"]
+        warn = len(rep.get("broken_frontmatter") or {}) + len(rep.get("violations") or {})
+        total = warn + sum(len(rep.get(k) or {}) for k in
+                           ("ghost_candidates", "duplicates", "orphans", "big_hubs", "too_common"))
+        if not total:
+            return '<p class="lintline"><a href="/notes/lint">볼트 점검: 살펴볼 항목 없음 ✓</a></p>'
+        msg = f"고쳐야 할 노트 {warn}건 · " if warn else ""
+        return (f'<p class="lintline{" warn" if warn else ""}"><a href="/notes/lint">볼트 점검: {msg}'
+                f'살펴볼 항목 {total}건 →</a></p>')
 
     async def folder(self, request: Request) -> Response:
         user = self.r._user(request)

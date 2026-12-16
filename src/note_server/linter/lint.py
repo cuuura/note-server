@@ -2,17 +2,19 @@
 
 1. 정규화: 마지막 수정 후 조용한 시간이 지난 노트만, 바뀌는 게 있을 때만 쓴다.
 2. 자동 링크: 기본은 보고 전용(report). apply일 때만 본문을 고친다. verified 노트는 보고만 한다.
-3. 점검 보고: 90-meta/린터 보고.md 에 쓴다. 내용이 같으면 다시 쓰지 않는다.
+3. 점검 보고: 볼트의 .note-server/lint.json 에 쓴다(git·WebDAV·색인 밖). 웹 화면 /notes/lint 가 읽는다.
+   예전 보고 노트(90-meta/린터 보고.md)가 남아 있으면 지운다.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from ..core.checks import check_note
@@ -24,7 +26,8 @@ from .autolink import Term, link_first
 from .bases import ensure_bases
 
 AUTHOR = "linter"
-REPORT_PATH = f"{META}/린터 보고.md"
+OLD_REPORT_PATH = f"{META}/린터 보고.md"
+REPORT_FILE = ".note-server/lint.json"
 EXCLUDE_PATH = f"{META}/자동 링크 제외어.md"
 
 PROP_ORDER = (
@@ -224,7 +227,7 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
             continue
         errs = check_note(d.note, folder_titles=folder_titles, mask_allow=vault.mask_allow)
         if errs:
-            violations[d.rel] = sorted({e.code for e in errs})
+            violations[d.rel] = sorted({e.message for e in errs})
 
     orphans = [
         d.rel for d in docs
@@ -261,43 +264,32 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
         "too_common": too_common,
         "autolink": {"mode": opts.autolink, "candidates": res.linked},
     }
-    res.report_written = _write_report(vault, res.report)
+    res.report_written = _write_report(vault, res.report, now)
+    vault.system_remove(OLD_REPORT_PATH, AUTHOR, "lint: 보고 노트 지움(웹 화면으로 옮김)")
     return res
 
 
-def _md(report: dict) -> str:
-    def plain(rel: str) -> str:
-        return PurePosixPath(rel).stem
-
-    out = []
-    sec = report
-    out.append("## 깨진 프론트매터")
-    out += [f"- {plain(r)} ({r}): {e}" for r, e in sec["broken_frontmatter"].items()] or ["- 없음"]
-    out.append("\n## 규칙 위반")
-    out += [f"- [[{plain(r)}]]: {', '.join(c)}" for r, c in sec["violations"].items()] or ["- 없음"]
-    out.append("\n## 만들 후보 (3곳 이상에서 가리키는 없는 노트)")
-    out += [f"- {k}: {len(v)}곳" for k, v in sec["ghost_candidates"].items()] or ["- 없음"]
-    out.append("\n## 고아 노트")
-    out += [f"- [[{plain(r)}]]" for r in sec["orphans"]] or ["- 없음"]
-    out.append("\n## 중복 의심")
-    out += [f"- {' / '.join(plain(r) for r in g)}" for g in sec["duplicates"]] or ["- 없음"]
-    out.append("\n## 분할 후보 허브")
-    out += [f"- [[{h}]]: {n}개" for h, n in sec["big_hubs"].items()] or ["- 없음"]
-    out.append("\n## 너무 흔한 개념 (자동 링크에서 빠짐, 버전별 노트로 나누기 검토)")
-    out += [f"- [[{t}]]: 백링크 {v['backlinks']}, 허브 {v['hubs']}" for t, v in sec["too_common"].items()] or ["- 없음"]
-    al = sec["autolink"]
-    out.append(f"\n## 자동 링크 ({'적용' if al['mode'] == 'apply' else '보고 전용'})")
-    out += [f"- {plain(r)}: {', '.join(t)}" for r, t in al["candidates"].items()] or ["- 없음"]
-    return "\n".join(out) + "\n"
+def _write_report(vault: Vault, report: dict, now: float) -> bool:
+    """보고를 JSON으로 쓴다. 점검 시각은 매번 바뀌고, 내용이 바뀌었으면 True."""
+    p = vault.root / REPORT_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    gi = p.parent / ".gitignore"
+    if not gi.exists():
+        gi.write_text("*\n", encoding="utf-8")
+    old = load_report(vault)
+    changed = old is None or old.get("report") != report
+    changed_at = now if changed or not old else old.get("changed_at", now)
+    data = {"checked_at": now, "changed_at": changed_at, "report": report}
+    tmp = p.with_name(f".tmp-{os.getpid()}-{p.name}")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
+    return changed
 
 
-def _write_report(vault: Vault, report: dict) -> bool:
-    body = _md(report)
-    p = vault.root / REPORT_PATH
-    if p.exists():
-        old = p.read_text(encoding="utf-8")
-        if old.split("\n", 4)[-1] == body:
-            return False
-    stamp = time.strftime("%Y-%m-%d %H:%M")
-    text = f"# 린터 보고\n\n{stamp} 기준. 린터가 매번 새로 쓴다.\n\n{body}"
-    return vault.system_write(REPORT_PATH, text, AUTHOR, "lint: 보고 갱신", expect=None)
+def load_report(vault: Vault) -> dict | None:
+    """린터가 마지막으로 쓴 보고. 아직 없거나 읽을 수 없으면 None."""
+    try:
+        data = json.loads((vault.root / REPORT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("report"), dict) else None

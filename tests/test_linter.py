@@ -2,7 +2,7 @@ import subprocess
 import time
 
 from note_server.core.note import Note, body_links
-from note_server.linter import LintOptions, run
+from note_server.linter import LintOptions, load_report, run
 from note_server.linter.autolink import Term, link_first
 
 from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
@@ -65,8 +65,12 @@ def test_report_mode_normalizes_but_does_not_link(vault, full, vault_dir):
     assert "[[Oracle" not in text.split("---", 2)[2]
     assert res.linked[r["path"]] == ["Oracle"]  # Oracle 19c는 속성(applies_to)에 이미 있음
     assert "linter lint: 형식 정리" in _author_log(vault_dir)
-    report = (vault_dir / "90-meta" / "린터 보고.md").read_text(encoding="utf-8")
-    assert "보고 전용" in report and "DB 이관 절차: Oracle" in report
+    report = load_report(vault)["report"]
+    assert report["autolink"] == {"mode": "report", "candidates": {r["path"]: ["Oracle"]}}
+    assert not (vault_dir / "90-meta" / "린터 보고.md").exists()
+    status = subprocess.run(["git", "-C", str(vault_dir), "status", "--porcelain"],
+                            capture_output=True, text=True, check=True).stdout
+    assert ".note-server/" not in status  # 보고 파일은 git에 안 들어간다
 
 
 def test_apply_mode_links_and_skips_recent_files(vault, full, vault_dir):
@@ -103,7 +107,7 @@ def test_report_findings(vault, full, vault_dir):
     assert "10-notes/깨진 노트.md" in rep["broken_frontmatter"]
     assert rep["ghost_candidates"]["없는 노트"] == [f"10-notes/참조 {i}.md" for i in range(3)]
     assert ["10-notes/DB 이관절차.md", "10-notes/DB-이관 절차.md"] in rep["duplicates"]
-    assert "missing_property" in rep["violations"]["10-notes/외딴 메모.md"]
+    assert "reference 노트에는 'hubs' 속성이 필요합니다." in rep["violations"]["10-notes/외딴 메모.md"]
 
 
 def test_big_hub_and_too_common(vault, full, vault_dir):
@@ -131,3 +135,28 @@ def test_bases_created_and_hub_embed(vault, full, vault_dir):
     assert "![[허브 노트.base]]" in text
     rep = run(vault, LintOptions(), now=LATER).report
     assert "허브 노트.base" not in rep["ghosts"]
+
+
+def test_old_report_note_is_removed(vault, vault_dir):
+    (vault_dir / "90-meta").mkdir(exist_ok=True)
+    (vault_dir / "90-meta" / "린터 보고.md").write_text("# 린터 보고\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(vault_dir), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(vault_dir), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "old"],
+                   check=True)
+    run(vault, LintOptions(), now=LATER)
+    assert not (vault_dir / "90-meta" / "린터 보고.md").exists()
+    assert "linter lint: 보고 노트 지움" in _author_log(vault_dir)
+
+
+def test_lint_page(vault, full, vault_dir, tmp_path):
+    from .test_review import PW, _client
+
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    assert "아직 점검 결과가 없어요" in c.get("/notes/lint").text
+    (vault_dir / "10-notes").mkdir(exist_ok=True)
+    (vault_dir / "10-notes" / "깨진 노트.md").write_text("---\ntype: [\n---\n본문\n", encoding="utf-8")
+    run(vault, LintOptions(), now=LATER)
+    page = c.get("/notes/lint").text
+    assert "볼트 점검" in page and "깨진 프론트매터" in page and "깨진 노트" in page
+    assert "고쳐야 할 노트" in c.get("/notes").text

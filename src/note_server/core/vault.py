@@ -226,6 +226,29 @@ class Vault:
             self._write(rel, full, text, Agent(author, "full"), message)
             return True
 
+    def system_remove(self, rel: str, author: str, message: str) -> bool:
+        """서버 내부 작업용 지우기(90-meta만). 지웠으면 True."""
+        if not rel.startswith("90-meta/"):
+            raise NoteError("forbidden", "서버 내부 지우기는 90-meta에서만 합니다.")
+        rel, full = self._resolve(rel, keep_ext=not rel.endswith(".md"))
+        with self._write_lock():
+            if not full.exists():
+                return False
+            full.unlink()
+            self.index.update(rel)
+            if self.git:
+                env = {**os.environ, "GIT_COMMITTER_NAME": "note-server",
+                       "GIT_COMMITTER_EMAIL": "note-server@vault.local"}
+                tracked = subprocess.run(["git", "-C", str(self.root), "ls-files", "--error-unmatch", "--", rel],
+                                         env=env, capture_output=True, check=False).returncode == 0
+                if tracked:
+                    subprocess.run(["git", "-C", str(self.root), "rm", "-q", "--cached", "--", rel],
+                                   check=True, env=env, capture_output=True)
+                    subprocess.run(["git", "-C", str(self.root), "commit", "-q", "--author",
+                                    f"{author} <{author}@agent.vault.local>", "-m", message, "--", rel],
+                                   check=True, env=env, capture_output=True)
+            return True
+
     # --- 읽기 ---
     def read(self, ref: str) -> dict[str, Any]:
         rel = self.locate(ref)
