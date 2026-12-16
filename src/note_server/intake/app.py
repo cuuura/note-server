@@ -34,6 +34,7 @@ from starlette.routing import Route
 
 from ..config import Settings
 from ..core.errors import NoteError
+from ..core.note import close_fences
 from ..core.schema import INBOX
 from ..core.spaces import SpacePaths, Spaces
 from ..core.vault import Vault
@@ -305,7 +306,7 @@ class IntakeApp:
                 except CheckFailed:
                     ai_state = "failed"
             if name == "memo.txt":
-                parts.append(("지시", masked_text.strip()))
+                parts.append(("지시", close_fences(masked_text.strip())))  # 안 닫힌 ``` 가 뒤 섹션을 삼키지 않게
             else:
                 parts.append((f"첨부: {masker.mask(name)}", _fence(masked_text)))
         if attachments:

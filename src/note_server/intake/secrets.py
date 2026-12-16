@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from ..core.note import link_targets, version_hash
+from ..core.note import close_fences, link_targets, version_hash
 from ..core.schema import INBOX, META, PRIVATE
 from ..core.vault import Vault
 from ..masking.detect import detect
@@ -198,7 +198,7 @@ class SecretFlow:
             else:
                 new_fm = fm
         if inbox:
-            new_body = _LEGEND_SECTION.sub("", new_body).rstrip()
+            new_body = close_fences(_LEGEND_SECTION.sub("", new_body).rstrip())
             leg = legend(new_body, {})
             if leg:
                 new_body += f"\n\n## {LEGEND}\n\n{leg}"

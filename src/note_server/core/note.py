@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+from markdown_it import MarkdownIt
 
 _FM_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 _SECTION_RE = re.compile(r"^## +(.+?)\s*$", re.MULTILINE)
@@ -102,6 +103,32 @@ def code_spans(text: str) -> list[tuple[int, int]]:
     if start is not None:
         spans.append((start, len(text)))
     return spans
+
+
+_CM = MarkdownIt("commonmark")
+
+
+def close_fences(text: str) -> str:
+    """닫히지 않은 채 글 끝까지 이어지는 코드 블록(```)을 닫는다.
+
+    그대로 두면 뒤에 붙이는 '## 가린 값' 같은 섹션까지 코드로 보인다.
+    목록 안(- ```)에서 연 블록도 마크다운 해석기 기준으로 찾아 같은 들여쓰기로 닫는다.
+    """
+    lines = text.rstrip().split("\n")
+    n = len(lines)
+    for t in reversed(_CM.parse("\n".join(lines))):
+        if t.type != "fence" or not t.map or t.map[1] < n:
+            continue
+        start, end = t.map
+        last = lines[end - 1].strip() if end - start >= 2 else ""
+        ch = t.markup[0]
+        if last and set(last) == {ch} and len(last) >= len(t.markup):
+            return text  # 닫혀 있다
+        head = lines[start]
+        # 여는 줄의 앞부분(들여쓰기, > 인용)은 살리고 목록 기호(- , 1. )는 같은 폭의 공백으로
+        pad = re.sub(r"(?:[-*+]|\d+[.)])(?=\s)", lambda m: " " * len(m.group()), head[:head.find(t.markup)])
+        return text.rstrip() + f"\n{pad}{t.markup}" + ("\n" if text.endswith("\n") else "")
+    return text
 
 
 def _section_headings(body: str) -> list[re.Match]:

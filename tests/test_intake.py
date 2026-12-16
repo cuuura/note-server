@@ -98,3 +98,27 @@ def test_collect_shares_login_and_layout(vault, full, vault_dir, tmp_path):
     sid = app.accounts.new_session("me")
     c2 = TestClient(app.app(), base_url="http://localhost", cookies={"note_review": sid})
     assert 'name="memo"' in c2.get("/collect").text
+
+
+def test_unclosed_code_block_does_not_swallow_legend(vault, full, vault_dir, tmp_path):
+    """메모 끝의 코드 블록이 안 닫혀 있어도 '가린 값' 목록은 코드 밖에 붙는다."""
+    from markdown_it import MarkdownIt
+
+    app, _ = _app(vault, tmp_path)
+    memo = "점검 명령어 정리\n\n## 6. 월간점검 명령어\n\n- \n```\nssh admin@10.20.3.15\nls -al /was_src\n"
+    res = app.process("me", memo, "", [])
+    text = (vault_dir / res["path"]).read_text(encoding="utf-8")
+    assert "10.20.3.15" not in text and "## 가린 값" in text
+    heads = [t for t in MarkdownIt("commonmark").parse(text.split("\n---\n", 1)[1]) if t.type == "inline"]
+    assert any(t.content == "가린 값" for t in heads)
+
+
+def test_close_fences():
+    from note_server.core.note import close_fences
+
+    assert close_fences("a\n```\nls\n") == "a\n```\nls\n```\n"
+    assert close_fences("a\n```\nls\n```\n") == "a\n```\nls\n```\n"
+    assert close_fences("- ```bash\n  ls") == "- ```bash\n  ls\n  ```"
+    assert close_fences("> ```\n> ls\n") == "> ```\n> ls\n> ```\n"
+    assert close_fences("a\n````\nls\n```\n") == "a\n````\nls\n```\n````\n"
+    assert close_fences("x `y` z") == "x `y` z"
