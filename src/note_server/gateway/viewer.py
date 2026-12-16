@@ -592,7 +592,17 @@ padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
            "project": "프로젝트", "hubs": "허브", "related": "관련", "source": "출처", "secrets": "비밀 노트",
-           "owner": "담당", "due": "기한", "date": "날짜", "end": "끝"}
+           "owner": "담당", "due": "기한", "date": "날짜", "end": "끝", "state": "상태", "author": "작성",
+           "priority": "중요도", "category": "구분", "links": "링크", "internal_due": "내부 마감",
+           "condition": "마감 조건", "done_check": "완료 확인 문구", "due_basis": "마감 근거", "estimated": "추정 기한",
+           "number": "업무 번호", "completed": "완료 시각", "remind": "알림"}
+# 일정 속성 값의 한국어 표시
+TASK_VALUE_KO = {
+    "state": {"todo": "할 일", "doing": "진행 중", "done": "끝남", "hold": "보류"},
+    "priority": {"low": "낮음", "normal": "일반", "high": "중요", "urgent": "매우 중요"},
+    "due_basis": {"user": "사용자 지정", "source": "원문 명시", "rule": "반복 규칙", "unknown": "출처 미확인"},
+    "estimated": {True: "예", False: "아니요"},
+}
 _EMBED = re.compile(r"!\[\[[^\]]*\]\]")
 
 
@@ -1093,8 +1103,17 @@ class Viewer:
         path = data["path"]
         kind = self._link_kind(user, vault)
         props_d = data["properties"]
+        is_task = props_d.get("type") == "task"
+
+        def _val(k, v):
+            if is_task and k in TASK_VALUE_KO:
+                v = TASK_VALUE_KO[k].get(v, v)
+            if is_task and k == "number":
+                v = f"#{v}"
+            return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
+
         props = "".join(
-            f"<dt>{html.escape(PROP_KO.get(k, k))}</dt><dd>{_links(html.escape(', '.join(map(str, v)) if isinstance(v, list) else str(v)))}</dd>"
+            f"<dt>{html.escape(PROP_KO.get(k, k))}</dt><dd>{_links(html.escape(_val(k, v)))}</dd>"
             for k, v in props_d.items() if k not in ("type", "status")
         )
         # 속성 값 안의 [[링크]]도 누를 수 있게: 이스케이프한 뒤 마크다운 링크 대신 a 태그로 바꾼다
@@ -1110,6 +1129,9 @@ class Viewer:
         crumb_html = '<span aria-hidden="true">/</span>'.join(f"<span>{c}</span>" for c in crumb)
         when = _day(props_d.get("updated") or props_d.get("created") or "")
         review = (f'<a href="/review/note?path={quote(path)}">승인 화면에서 보기</a>' if status == "draft" else "")
+        if typ == "task":  # 일정은 승인 대상이 아니고 웹에서 바로 고친다
+            review = (f'<a class="pri" href="/schedule/edit?path={quote(path)}">일정 편집</a>'
+                      f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
         meta = (_pill_status(status) + (f'<span class="pill">{html.escape(KIND_KO.get(typ, typ))}</span>' if typ else "")
                 + (f"<span>{when} 수정</span>" if when else "") + review)
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'

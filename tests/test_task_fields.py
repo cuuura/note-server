@@ -114,3 +114,13 @@ def test_edit_and_settings_pages(vault, full, tmp_path):
     assert "일정 1건 이름 변경" in r.text
     assert [x["name"] for x in vault.sched.categories()] == ["업무", "회의", "사적", "점검"]
     assert vault.read("B사 점검")["properties"]["category"] == "사적"
+
+
+def test_note_view_task_has_edit_and_korean_values(vault, full, tmp_path):
+    r = vault.create(full, type="task", title="C사 점검", properties={"due": "2026-12-18", "state": "doing",
+                                                                   "priority": "high"}, sections={"내용": "x"})
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/notes"})
+    page = c.get("/notes/view", params={"path": r["path"]}).text
+    assert "일정 편집" in page and "/schedule/edit?path=" in page
+    assert "진행 중" in page and "중요" in page and "#1" in page
