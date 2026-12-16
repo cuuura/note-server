@@ -134,7 +134,7 @@ if ('serviceWorker' in navigator) {
       h.style.left = '0px'; h.style.top = '0px'; (document.querySelector('dialog[open]') || document.body).appendChild(h);
       const w = h.offsetWidth, ht = h.offsetHeight;
       // 위 → 아래 → 더 위·아래 순서로, 이미 띄운 표시와 겹치지 않는 자리를 찾는다
-      const xs = [r.left, r.left + r.width / 2 - w / 2], ys = [r.top - ht - 2, r.bottom + 2, r.top - 2 * ht - 4, r.bottom + ht + 4];
+      const xs = [r.left, r.left + r.width / 2 - w / 2], ys = [r.top - ht + 3, r.bottom - 3, r.top - 2 * ht + 2, r.bottom + ht - 2];
       let pos = null;
       for (const y of ys) { for (const x0 of xs) {
         const x = Math.min(Math.max(4, x0), innerWidth - w - 4), yy = Math.min(Math.max(4, y), innerHeight - ht - 4);
@@ -745,9 +745,8 @@ align-items:center;justify-content:center;text-align:center;padding:20px;border-
 .cmodal .mdone button{padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;cursor:pointer}
 .cmodal .mdone button.pri{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
 @media (max-width:640px){dialog.cmodal{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;margin:0}}
-.kh{position:fixed;z-index:100;pointer-events:none;background:#1f2421;color:#fff;font:600 11px/1 system-ui,sans-serif;padding:4px 6px;
-border-radius:5px;box-shadow:0 2px 8px rgba(0,0,0,.3);white-space:nowrap}
-.kh small{opacity:.7;font-weight:400;margin-left:4px}
+.kh{position:fixed;z-index:100;pointer-events:none;background:rgba(31,36,33,.82);color:#fff;
+font:500 9.5px/1.25 ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 4px;border-radius:3px;white-space:nowrap;letter-spacing:-.2px}
 kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--card)}
 
 .tvr{position:absolute;opacity:0;pointer-events:none}
