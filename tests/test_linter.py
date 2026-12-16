@@ -122,6 +122,7 @@ def test_bases_created_and_hub_embed(vault, full, vault_dir):
     run(vault, LintOptions(), now=LATER)
     assert (vault_dir / "90-meta" / "대시보드.base").exists()
     assert (vault_dir / "90-meta" / "허브 노트.base").exists()
+    assert (vault_dir / "90-meta" / "수집함.base").exists()
     (vault_dir / "90-meta" / "대시보드.base").write_text("filters: {}\n", encoding="utf-8")
     run(vault, LintOptions(), now=LATER)  # 사람이 고친 것은 덮지 않는다
     assert (vault_dir / "90-meta" / "대시보드.base").read_text(encoding="utf-8") == "filters: {}\n"

@@ -6,6 +6,7 @@
 - 일정.base: 일정(task) 노트의 오늘·이번 주·기한 지남·칸반·달력·전체 보기.
   달력 보기(type: calendar)는 Calendar Bases 플러그인이 있는 기기에서만 보이고, 나머지는 기본 기능이다.
   date·end·due 속성 유형이 날짜여야 날짜 비교와 달력이 된다.
+- 수집함.base: 아직 정리 안 된 수집함 노트(기본 보기)와 정리된 노트. 정리된(done) 노트는 첫 보기에서 숨는다.
 """
 
 from __future__ import annotations
@@ -214,6 +215,36 @@ views:
     groupBy:
       property: state
       direction: ASC
+""",
+    "수집함.base": """filters:
+  and:
+    - 'file.inFolder("00-inbox")'
+views:
+  - type: table
+    name: 정리 대기
+    filters:
+      and:
+        - 'status != "done"'
+    order:
+      - file.name
+      - source
+      - author
+      - file.ctime
+    sort:
+      - property: file.ctime
+        direction: DESC
+  - type: table
+    name: 정리됨
+    filters:
+      and:
+        - 'status == "done"'
+    order:
+      - file.name
+      - notes
+      - file.mtime
+    sort:
+      - property: file.mtime
+        direction: DESC
 """,
 }
 

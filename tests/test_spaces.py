@@ -310,3 +310,38 @@ def test_web_viewer_graph_and_layout(vault_dir, tmp_path):
     allg = me.get("/notes/graph").text
     assert "전체 노트" in allg and "10.9.8.7" not in allg
     assert "function layout" in me.get("/notes/viewer.js").text
+
+
+def test_web_viewer_hides_done_inbox_notes(vault_dir, tmp_path):
+    """정리된(done) 수집함 노트는 트리·목록·개수·그래프에서 숨고, 수집함의 '보기'로만 나온다."""
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    sp = Spaces(s)
+    acc = Accounts(s.auth_db)
+    acc.add_user("me", PW, "full", reviewer=True)
+    main = sp.vault(None)
+    made = main.create(Agent("bot", "full"), type="concept", title="정리 결과",
+                       sections={"정의": "[[수집 끝남]]에서 정리", "버전별 주의점": "확인 필요"})
+    inbox = vault_dir / "00-inbox"
+    inbox.mkdir(exist_ok=True)
+    (inbox / "수집 끝남.md").write_text(
+        "---\ntype: inbox\nstatus: done\nnotes: ['[[정리 결과]]']\n---\n\n메모\n", encoding="utf-8")
+    (inbox / "수집 대기.md").write_text("---\ntype: inbox\nstatus: new\n---\n\n메모\n", encoding="utf-8")
+    main.index.sync()
+    app = build(s, spaces=sp).streamable_http_app()
+    me = _login(app, "me")
+
+    home = me.get("/notes").text
+    assert "수집 대기" in home and "수집 끝남" not in home and "수집함 1</a>" in home
+    box = me.get("/notes/folder", params={"f": "00-inbox"}).text
+    assert "수집 대기" in box and "수집 끝남" not in box.split('class="inner"', 1)[1]
+    assert "정리된 노트 1건은 숨겼어요" in box
+    shown = me.get("/notes/folder", params={"f": "00-inbox", "done": "1"}).text
+    assert "수집 끝남" in shown.split('class="inner"', 1)[1] and "정리됨" in shown
+    allg = me.get("/notes/graph").text
+    g = json.loads(re.search(r'class="gdata">(.*?)</script>', allg).group(1))
+    assert "수집 끝남" not in {n["t"] for n in g["nodes"]}
+    view = me.get("/notes/view", params={"path": made["path"]}).text
+    g1 = json.loads(re.search(r'class="gdata">(.*?)</script>', view).group(1))
+    assert {n["t"] for n in g1["nodes"]} == {"정리 결과"}
+    own = me.get("/notes/view", params={"path": "00-inbox/수집 끝남.md"})
+    assert own.status_code == 200 and "수집 끝남" in own.text

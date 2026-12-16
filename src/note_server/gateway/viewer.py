@@ -49,7 +49,12 @@ FOLDERS = [
     (LOGS, "일지"), (SCHEDULE, "일정"), (INBOX, "수집함"), (META, "관리"),
 ]
 FOLDER_KO = dict(FOLDERS)
-STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집"}
+STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집", "done": "정리됨"}
+
+
+def _tucked(it: dict) -> bool:
+    """정리가 끝난(done) 수집함 노트. 목록·트리·그래프에서는 숨기고, 수집함 화면의 '정리된 노트 보기'로만 본다."""
+    return it.get("status") == "done" and it["path"].startswith(INBOX + "/")
 KIND_KO = {**TYPE_KO, "task": "일정"}
 # 그래프 점 색 묶음(CSS 클래스 g-<묶음>)
 FOLDER_GROUP = {NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS: "customer", HUBS: "hub",
@@ -364,7 +369,7 @@ class Viewer:
 
     def _tree(self, vault, current: str = "", folder: str = "") -> str:
         """폴더 트리. 지금 보는 노트(또는 폴더)가 든 폴더만 펼친다."""
-        items = vault.index.list()
+        items = [it for it in vault.index.list() if not _tucked(it) or it["path"] == current]
         root: dict = {}
         for it in items:
             parts = it["path"].split("/")
@@ -399,6 +404,11 @@ class Viewer:
             body += render({"": root[""]}, "", 0)
         return (f'<nav aria-label="폴더" class="tree"><div class="head">폴더</div>{body or "<p class=empty>노트가 없습니다.</p>"}'
                 '<p class="note">자물쇠 링크는 비밀 노트예요. 누르면 열리고, 기기에 사본은 남지 않아요.</p></nav>')
+
+    @staticmethod
+    def _counts(vault) -> dict[str, int]:
+        """폴더별 노트 수. 정리된 수집함 노트는 세지 않는다."""
+        return {f: sum(1 for it in vault.index.list(folder=f) if not _tucked(it)) for f, _ in FOLDERS}
 
     def _card(self, d: dict) -> str:
         kind = KIND_KO.get(d.get("type") or "", "")
@@ -470,7 +480,7 @@ class Viewer:
         vault.maybe_sync()
         q = request.query_params.get("q", "").strip()
         searching = bool(q) or request.query_params.get("s") == "1"
-        counts = {f: len(vault.index.list(folder=f)) for f, _ in FOLDERS}
+        counts = self._counts(vault)
         chips = '<div class="chips"><a class="on" href="/notes">전체</a>' + "".join(
             f'<a href="/notes/folder?f={quote(f)}">{html.escape(label)} {counts[f]}</a>'
             for f, label in FOLDERS if counts[f]) + "</div>"
@@ -482,7 +492,7 @@ class Viewer:
             rows = "".join(self._card(d) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
             main = f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{res["count"]}건</small></h1>{rows}</div>'
             return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault))
-        recent = "".join(self._card(d) for d in vault.index.recent(30)) or '<p class="empty">아직 노트가 없습니다.</p>'
+        recent = "".join(self._card(d) for d in [d for d in vault.index.recent(60) if not _tucked(d)][:30]) or '<p class="empty">아직 노트가 없습니다.</p>'
         drafts = vault.drafts()
         total = sum(counts.values())
         banner = (f'<div class="banner"><span>승인을 기다리는 초안이 {len(drafts)}건 있어요</span>'
@@ -504,13 +514,22 @@ class Viewer:
         vault = self.r.vault_for(user)
         vault.maybe_sync()
         items = vault.index.recent(500, folder=f)
-        counts = {k: len(vault.index.list(folder=k)) for k, _ in FOLDERS}
+        show_done = request.query_params.get("done") == "1"
+        tucked = sum(1 for d in items if _tucked(d))
+        if not show_done:
+            items = [d for d in items if not _tucked(d)]
+        counts = self._counts(vault)
         chips = '<div class="chips"><a href="/notes">전체</a>' + "".join(
             f'<a{" class=on" if k == f else ""} href="/notes/folder?f={quote(k)}">{html.escape(label)} {counts[k]}</a>'
             for k, label in FOLDERS if counts[k]) + "</div>"
         rows = "".join(self._card(d) for d in items) or '<p class="empty">노트가 없습니다.</p>'
+        toggle = ""
+        if tucked:
+            toggle = (f'<p class="note"><a href="/notes/folder?f={quote(f)}">정리된 노트 숨기기</a></p>' if show_done else
+                      f'<p class="note">정리된 노트 {tucked}건은 숨겼어요. '
+                      f'<a href="/notes/folder?f={quote(f)}&amp;done=1">보기</a></p>')
         main = (f'<div class="inner">{chips}<h1 class="title">{html.escape(FOLDER_KO[f])} '
-                f'<small class="chip">{len(items)}건</small></h1>{rows}</div>')
+                f'<small class="chip">{len(items)}건</small></h1>{toggle}{rows}</div>')
         return self._shell(request, user, FOLDER_KO[f], main, left=self._tree(vault, folder=f))
 
     async def open_title(self, request: Request) -> Response:
@@ -657,16 +676,18 @@ class Viewer:
                 if tid != r["path"]:
                     adj[r["path"]].add(tid)
                     adj[tid].add(r["path"])
-        g = {"nodes": nodes, "adj": adj}
+        g = {"nodes": nodes, "adj": adj, "hidden": {r["path"] for r in rows if _tucked(r)}}
         with self._glock:
             self._gcache[id(vault)] = (key, g)
         return g
 
     def _subgraph(self, user, vault, center: str | None, depth: int = 1, everything: bool = False) -> dict:
         g = self._graph(vault)
-        nodes, adj = g["nodes"], g["adj"]
+        nodes, hidden = g["nodes"], g["hidden"] - {center}
+        # 정리된 수집함 노트는 빼고 잇는다(그 노트를 직접 볼 때만 가운데에 둔다).
+        adj = {k: {n for n in v if n not in hidden} for k, v in g["adj"].items() if k not in hidden}
         if everything or not center or center not in nodes:
-            keep = list(nodes)
+            keep = [k for k in nodes if k not in hidden and (nodes[k]["k"] == "note" or adj.get(k))]
         else:
             seen = {center: 0}
             dq = deque([center])
