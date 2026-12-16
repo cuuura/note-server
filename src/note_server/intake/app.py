@@ -517,6 +517,10 @@ class IntakeApp:
                 n = self.flow.migrate()
                 if n:
                     print(f"예전 수집함 노트 비밀값 정리: {n}건", flush=True)
+                else:  # 시작할 때마다 수집함 노트를 지금 규칙(링크·가린 값 목록·닫힌 코드 블록)으로 맞춘다
+                    fixed = self.flow.reconcile()
+                    if fixed:
+                        print(f"수집함 노트 다시 맞춤: {fixed}건", flush=True)
             except Exception as e:  # noqa: BLE001
                 print(f"비밀값 정리 오류: {type(e).__name__}: {e}", flush=True)
             while every > 0:

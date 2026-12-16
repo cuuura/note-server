@@ -153,3 +153,20 @@ def test_ai_note_name_with_value_is_rejected(vault, vault_dir, tmp_path):
     app.checker = LocalChecker("http://pc:11434", "m", opener=FakeOllama(notes={"ip": "A사 10.9.8.7 서버"}))
     r = app.process("me", "새 서버 10.9.8.7", "", [])
     assert "[[미분류|<IP-1>]]" in (vault_dir / r["path"]).read_text(encoding="utf-8")
+
+
+def test_reconcile_moves_legend_out_of_unclosed_code_block(vault, vault_dir, tmp_path):
+    """예전에 '가린 값'이 안 닫힌 코드 블록 안에 붙은 수집함 노트도 다시 맞추면 코드 밖으로 나온다."""
+    app, _ = _app(vault, tmp_path)
+    r = app.process("me", "명령어\n\n```\nssh 10.20.3.15\n```", "", [])
+    p = vault_dir / r["path"]
+    good = p.read_text(encoding="utf-8")
+    # 예전 모양 흉내: 닫는 ``` 없이 바로 가린 값 목록
+    broken = good.replace("\n```\n\n## 가린 값", "\n\n## 가린 값")
+    assert broken != good
+    from note_server.core.note import version_hash
+
+    vault.system_write(r["path"], broken, "test <t@t>", "예전 모양", expect=version_hash(good.encode("utf-8")))
+    assert app.flow.reconcile() >= 1
+    fixed = p.read_text(encoding="utf-8")
+    assert "ssh [[" in fixed and "\n```\n\n## 가린 값" in fixed
