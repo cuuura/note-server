@@ -83,3 +83,18 @@ def test_source_link_marks_inbox_done(vault, full, vault_dir, tmp_path):
     assert "status: done" in t and "[[오류 정리 절차]]" in t
     found = vault.search("", type="inbox", status="new")
     assert found["count"] == 0
+
+
+def test_collect_shares_login_and_layout(vault, full, vault_dir, tmp_path):
+    """수집 로그인은 노트 보기와 같은 세션 쿠키를 쓰고, 화면 틀(위 메뉴·아래 탭)도 같다."""
+    app, s = _app(vault, tmp_path)
+    c = TestClient(app.app(), base_url="http://localhost")
+    assert "새로 넣기(수집) · 로그인이 필요해요" in c.get("/collect").text
+    r = c.post("/collect/login", data={"username": "me", "password": PW}, follow_redirects=False)
+    assert "note_review=" in r.headers["set-cookie"] and "Path=/" in r.headers["set-cookie"]
+    page = c.get("/collect").text
+    assert 'class="newbtn on"' in page and 'class="tabs"' in page and 'href="/review"' in page
+    # 창구에서 로그인한 세션 쿠키만 있어도 열린다
+    sid = app.accounts.new_session("me")
+    c2 = TestClient(app.app(), base_url="http://localhost", cookies={"note_review": sid})
+    assert 'name="memo"' in c2.get("/collect").text

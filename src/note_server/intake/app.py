@@ -38,19 +38,32 @@ from ..core.schema import INBOX
 from ..core.spaces import SpacePaths, Spaces
 from ..core.vault import Vault
 from ..gateway.accounts import Accounts
+from ..gateway.review import login_page
+from ..gateway.viewer import CSS as VIEW_CSS
+from ..gateway.viewer import I_CAL, I_CHECK, I_FOLDER, I_GRAPH, I_PLUS, I_SEARCH, ICON
 from ..masking.llm import CheckFailed, LocalChecker, interactive
 from ..masking.mask import link
 from ..masking.private import PrivateStore
 from .migrate import ImportQueue, unpack
 from .secrets import SecretFlow, _dump
 
-COOKIE = "note_collect"
+COOKIE = "note_collect"  # 예전 수집 전용 로그인(남아 있으면 계속 받아 준다)
+SHARED = "note_review"  # 노트 보기·승인·일정과 같은 로그인
 MAX_FILE = 5 * 1024 * 1024
 MAX_FILES = 10
 MAX_IMPORT = 200 * 1024 * 1024
 MAX_IMPORT_FILES = 2000
 TEXT_EXT = {".txt", ".log", ".md", ".conf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".xml", ".properties",
             ".sql", ".sh", ".csv", ".java", ".js", ".py", ".out", ".err"}
+
+
+def _sid(accounts: Accounts, request: Request) -> str:
+    """같은 계정 파일의 세션이면 창구 로그인(note_review)도 그대로 쓴다."""
+    for name in (SHARED, COOKIE):
+        sid = request.cookies.get(name, "")
+        if sid and accounts.session_user(sid):
+            return sid
+    return ""
 
 
 def _csrf(sid: str) -> str:
@@ -123,55 +136,77 @@ class IntakeApp:
             self.flow.checker = value
 
     # --- 화면 ---
-    def _page(self, body: str, status: int = 200) -> HTMLResponse:
+    def _page(self, body: str, status: int = 200, sid: str = "") -> HTMLResponse:
+        """노트 보기와 같은 화면 틀(위 메뉴, 휴대폰 아래 탭)."""
+        user = self.accounts.session_user(sid) if sid else None
+        top = mh = tabs = ""
+        if user:
+            out = (f'<form method="post" action="/collect/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                   '<button class="linkbtn">로그아웃</button></form>')
+            top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>제2의 뇌</span></a>'
+                   f'<form class="search" role="search" method="get" action="/notes">{I_SEARCH}'
+                   '<input class="si" type="search" name="q" placeholder="노트 검색" aria-label="노트 검색"></form>'
+                   '<nav class="topnav" aria-label="메뉴"><a href="/notes">노트</a><a href="/notes/graph">그래프</a>'
+                   '<a href="/schedule">일정</a><a href="/notes/lint">점검</a><a href="/review">승인</a>'
+                   f'<a class="newbtn on" href="/collect" aria-current="page">{I_PLUS}새로 넣기</a>'
+                   f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
+                   f'{out}</nav></header>')
+            mh = (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
+                  f'<div class="mt"><small>제2의 뇌</small><b>새로 넣기</b></div>{out}</header>')
+            tabs = ('<nav class="tabs" aria-label="주 메뉴">'
+                    + "".join(f'<a href="{h}">{i}{t}</a>' for h, i, t in (
+                        ("/notes", I_FOLDER, "노트"), ("/notes?s=1", I_SEARCH, "검색"), ("/notes/graph", I_GRAPH, "그래프"),
+                        ("/schedule", I_CAL, "일정"), ("/review", I_CHECK, "승인")))
+                    + "</nav>")
         return HTMLResponse(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>수집</title>
-<style>
-:root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1d1d1b;--mut:#6b6b66;--line:#d9d9d4;--acc:#2f5d50;--err:#a33}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#161615;--card:#20201e;--fg:#ececea;--mut:#a3a39d;--line:#3a3a37;--acc:#7fb8a6;--err:#e88}}}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,sans-serif}}
-main{{max-width:640px;margin:0 auto;padding:16px}}.card{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:12px 0}}
-label{{display:block;margin:12px 0 4px;font-size:14px}}input,textarea,select{{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font:inherit}}
-button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color:var(--card);font:inherit;cursor:pointer;margin-top:12px}}
-.meta{{color:var(--mut);font-size:14px}}.err{{color:var(--err)}}a{{color:var(--acc)}}
-</style></head><body><main>{body}</main></body></html>""", status_code=status, headers={
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>새로 넣기 · 제2의 뇌</title>
+<meta name="theme-color" content="#2f5d50"><link rel="icon" href="/notes/icon.svg"><style>{VIEW_CSS}</style></head>
+<body>{top}{mh}<div class="wrap"><main><div class="inner">{body}</div></main></div>{tabs}
+<div class="busy" hidden role="status" aria-live="polite"><div class="bx"><span class="spin" aria-hidden="true"></span>
+<b class="bt">넣는 중이에요</b><p class="bm">민감한 값을 찾아 가리고 있어요. 로컬 AI가 확인하는 동안 1~2분 걸릴 수 있어요.</p>
+<p class="bs"></p></div></div><script src="/collect/collect.js" defer></script></body></html>""",
+                            status_code=status, headers={
             "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src 'self'; "
+                                       "script-src 'self'",
         })
 
+    async def script(self, request: Request) -> Response:
+        return Response(COLLECT_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
     def _login(self, error: str = "", status: int = 200) -> HTMLResponse:
-        err = f'<p class="err">{html.escape(error)}</p>' if error else ""
-        return self._page(f"""<div class="card" style="max-width:360px;margin:15vh auto"><h1 style="font-size:20px;margin-top:0">수집</h1>{err}
-<form method="post" action="/collect/login"><label>아이디<input name="username" autocomplete="username" required autofocus></label>
-<label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
-<button>로그인</button></form></div>""", status)
+        return login_page("새로 넣기(수집)", "/collect/login", error=error, status=status)
 
     def _user(self, request: Request):
-        return self.accounts.session_user(request.cookies.get(COOKIE, ""))
+        sid = _sid(self.accounts, request)
+        return self.accounts.session_user(sid) if sid else None
 
     def _form(self, sid: str, notice: str = "") -> HTMLResponse:
         projects = [p["title"] for p in self.vault.index.list(type="project")]
         opts = '<option value="">(고르지 않음)</option>' + "".join(
             f'<option>{html.escape(t)}</option>' for t in projects)
-        return self._page(f"""<h1>수집함에 넣기</h1>{notice}
-<p class="meta">원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봅니다. 무엇을 남길지 한 줄 적어 주면 그대로 처리됩니다.</p>
-<form class="card" method="post" action="/collect" enctype="multipart/form-data">
+        return self._page(f"""<div class="phead"><h1 class="title">새로 넣기</h1></div>
+<p class="lead">메모·로그·설정·사진을 넣으면 수집함에 들어가요. 원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봐요.
+무엇을 남길지 한 줄 적어 주면 그대로 처리돼요.</p>{notice}
+<form class="form" method="post" action="/collect" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{_csrf(sid)}">
-<label>종류</label><select name="kind"><option value="note">일반 자료 (수집함으로)</option>
-<option value="logic">핵심 로직 (비밀 노트로만 보관, AI에게 보이지 않음)</option></select>
-<label>핵심 로직 이름 (핵심 로직일 때만. 예: A사 로그인 로직)</label><input name="logic_title">
-<label>메모와 지시 (예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로. 핵심 로직이면 로직 본문)</label><textarea name="memo" rows="6"></textarea>
-<label>프로젝트</label><select name="project">{opts}</select>
-<label>파일 (로그·설정·텍스트, 사진. 최대 {MAX_FILES}개, 각 5MB)</label><input type="file" name="files" multiple>
-<button>넣기</button></form>
-<p><a href="/collect/import">기존 노트 이관 →</a></p>
-<form method="post" action="/collect/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}"><button style="background:none;color:var(--acc);padding:0">로그아웃</button></form>""")
+<label>종류</label><div class="kinds">
+<label><input type="radio" name="kind" value="note" checked><span><b>일반 자료</b><span>수집함으로 들어가 노트로 정리돼요</span></span></label>
+<label><input type="radio" name="kind" value="logic"><span><b>핵심 로직</b><span>비밀 노트로만 보관, AI에게 안 보여요</span></span></label></div>
+<label for="memo">메모와 지시 <small>예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로. 핵심 로직이면 로직 본문</small></label>
+<textarea id="memo" name="memo" rows="6"></textarea>
+<label for="lt">핵심 로직 이름 <small>핵심 로직일 때만. 예: A사 로그인 로직</small></label><input id="lt" name="logic_title">
+<label for="pj">프로젝트</label><select id="pj" name="project">{opts}</select>
+<label for="fs">파일 <small>로그·설정·텍스트, 사진. 최대 {MAX_FILES}개, 각 5MB</small></label>
+<div class="drop"><input id="fs" type="file" name="files" multiple></div>
+<button class="go">넣기</button></form>
+<p class="foot"><a href="/collect/import">기존 노트 이관 →</a></p>""", sid=sid)
 
     # --- 라우트 ---
     async def index(self, request: Request) -> Response:
         if not self._user(request):
             return self._login()
-        return self._form(request.cookies.get(COOKIE, ""))
+        return self._form(_sid(self.accounts, request))
 
     async def login(self, request: Request) -> Response:
         form = await request.form()
@@ -181,43 +216,45 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
                                else "아이디나 비밀번호가 맞지 않거나, 수집 권한이 없는 계정입니다.", 401)
         sid = self.accounts.new_session(user.username)
         r = RedirectResponse("/collect", status_code=303)
-        r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/collect", httponly=True, secure=self.secure,
-                     samesite="strict")
+        # 노트 보기·승인·일정과 같은 로그인으로 둔다(같은 계정 파일의 세션)
+        r.set_cookie(SHARED, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure, samesite="lax")
+        r.delete_cookie(COOKIE, path="/collect")
         return r
 
     async def logout(self, request: Request) -> Response:
-        sid = request.cookies.get(COOKIE, "")
+        sid = _sid(self.accounts, request)
         form = await request.form()
         if sid and hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
             self.accounts.drop_token(sid)
         r = RedirectResponse("/collect", status_code=303)
         r.delete_cookie(COOKIE, path="/collect")
+        r.delete_cookie(SHARED, path="/")
         return r
 
     async def submit(self, request: Request) -> Response:
         user = self._user(request)
         if not user:
             return RedirectResponse("/collect", status_code=303)
-        sid = request.cookies.get(COOKIE, "")
+        sid = _sid(self.accounts, request)
         form = await request.form(max_files=MAX_FILES, max_part_size=MAX_FILE)
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
-            return self._form(sid, '<p class="err">요청이 만료됐습니다. 다시 넣어 주세요.</p>')
+            return self._form(sid, '<p class="flash err">요청이 만료됐습니다. 다시 넣어 주세요.</p>')
         memo = str(form.get("memo", "")).strip()
         project = str(form.get("project", "")).strip()
         uploads = [f for f in form.getlist("files") if getattr(f, "filename", "")]
         if not memo and not uploads:
-            return self._form(sid, '<p class="err">메모나 파일을 넣어 주세요.</p>')
+            return self._form(sid, '<p class="flash err">메모나 파일을 넣어 주세요.</p>')
         files = []
         for f in uploads:
             data = await f.read()
             if len(data) > MAX_FILE:
-                return self._form(sid, f'<p class="err">{html.escape(f.filename)}: 5MB를 넘습니다.</p>')
+                return self._form(sid, f'<p class="flash err">{html.escape(f.filename)}: 5MB를 넘습니다.</p>')
             files.append((_safe_name(f.filename), data))
         if str(form.get("kind", "")) == "logic":
             res = self.add_logic(user.username, str(form.get("logic_title", "")), memo, files)
             if "error" in res:
-                return self._form(sid, f'<p class="err">{html.escape(res["error"])}</p>')
-            return self._form(sid, f'<div class="card">핵심 로직으로 보관했습니다: <b>{html.escape(res["title"])}</b><br>'
+                return self._form(sid, f'<p class="flash err">{html.escape(res["error"])}</p>')
+            return self._form(sid, f'<div class="okbox">✓ 핵심 로직으로 보관했습니다: <b>{html.escape(res["title"])}</b><br>'
                                    '<span class="meta">볼트와 AI에는 들어가지 않습니다. 수집물에 다시 나오면 이 노트 링크로 바뀝니다.'
                                    '</span></div>')
         if project not in {p["title"] for p in self.vault.index.list(type="project")}:
@@ -226,7 +263,7 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
         res = await run_in_threadpool(self.process_interactive, user.username, memo, project, files)
         ai = {"failed": " 로컬 AI가 응답하지 않아 새 값은 미분류에 적었습니다(PC가 켜지면 자동 정리).",
               "off": ""}.get(res["ai"], "")
-        return self._form(sid, f'<div class="card">넣었습니다: <b>{html.escape(res["title"])}</b><br>'
+        return self._form(sid, f'<div class="okbox">✓ 넣었습니다: <b>{html.escape(res["title"])}</b><br>'
                                f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}'
                                + "</span></div>")
 
@@ -340,47 +377,50 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
             if held:
                 retry = (f'<form method="post" action="/collect/import/retry"><input type="hidden" name="csrf" '
                          f'value="{_csrf(sid)}"><input type="hidden" name="batch" value="{html.escape(b["id"])}">'
-                         f'<button>보류 {len(held)}건 다시 시도</button></form>'
+                         f'<button class="gh">보류 {len(held)}건 다시 시도</button></form>'
                          f'<p class="meta">{html.escape(held[0].get("note", ""))}</p>')
             rows.append(f'<div class="card"><b>{html.escape(b["created"][:16].replace("T", " "))}</b> '
                         f'<span class="meta">{html.escape(b["user"])}</span><br>{html.escape(summary)}{retry}</div>')
         if not self.checker:
-            ai = '<p class="err">로컬 AI가 설정되지 않아 이관을 받을 수 없습니다(NOTE_LLM_URL, NOTE_LLM_MODEL).</p>'
+            ai = '<p class="flash err">로컬 AI가 설정되지 않아 이관을 받을 수 없습니다(NOTE_LLM_URL, NOTE_LLM_MODEL).</p>'
         elif self.checker.ping():
-            ai = f'<p class="meta">로컬 AI 연결됨: {html.escape(self.settings.llm_model)}</p>'
+            ai = f'<p class="flash">로컬 AI 연결됨: {html.escape(self.settings.llm_model)}</p>'
         else:
-            ai = ('<p class="err">지금 로컬 AI에 연결되지 않습니다. 올리면 보류됐다가, '
+            ai = ('<p class="flash err">지금 로컬 AI에 연결되지 않습니다. 올리면 보류됐다가, '
                   'PC와 Ollama를 켠 뒤 다시 시도할 수 있습니다.</p>')
         projects = [p["title"] for p in self.vault.index.list(type="project")]
         opts = '<option value="">(고르지 않음)</option>' + "".join(
             f'<option>{html.escape(t)}</option>' for t in projects)
         history = "".join(rows) or '<p class="meta">아직 없습니다.</p>'
         return self._page(
-            f'<p><a href="/collect">← 수집</a></p><h1>기존 노트 이관</h1>{notice}{ai}'
-            '<p class="meta">옛 노트(.md 여러 개나 폴더째 묶은 zip)를 올리면 한 건씩 규칙 마스킹과 로컬 AI 검사를 거쳐 '
-            '가린 사본만 수집함에 들어갑니다. 원본은 서버의 원본 폴더에만 남고, 노트가 아닌 파일은 원본에만 보관합니다.</p>'
-            '<form class="card" method="post" action="/collect/import" enctype="multipart/form-data">'
+            f'<a class="crumb" href="/collect">← 새로 넣기</a><div class="phead"><h1 class="title">기존 노트 이관</h1></div>'
+            f'{notice}{ai}'
+            '<p class="lead">옛 노트(.md 여러 개나 폴더째 묶은 zip)를 올리면 한 건씩 규칙 마스킹과 로컬 AI 검사를 거쳐 '
+            '가린 사본만 수집함에 들어가요. 원본은 서버의 원본 폴더에만 남고, 노트가 아닌 파일은 원본에만 보관해요.</p>'
+            '<form class="form" method="post" action="/collect/import" enctype="multipart/form-data">'
             f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
-            f'<label>프로젝트 (모두 한 프로젝트일 때만)</label><select name="project">{opts}</select>'
-            '<label>파일 (.md, .txt, .zip. 합계 200MB)</label><input type="file" name="files" multiple required>'
-            '<button>올리기</button></form>'
-            f'<h2>진행 상황</h2>{history}<p class="meta">새로 고침하면 갱신됩니다.</p>')
+            f'<label for="pj">프로젝트 <small>모두 한 프로젝트일 때만</small></label><select id="pj" name="project">{opts}</select>'
+            '<label for="fs">파일 <small>.md, .txt, .zip. 합계 200MB</small></label>'
+            '<div class="drop"><input id="fs" type="file" name="files" multiple required></div>'
+            '<button class="go">올리기</button></form>'
+            f'<h2 class="sec" style="margin-top:28px">진행 상황</h2><div class="hist">{history}</div>'
+            '<p class="foot">새로 고침하면 갱신돼요.</p>', sid=sid)
 
     async def import_index(self, request: Request) -> Response:
         if not self._user(request):
             return RedirectResponse("/collect", status_code=303)
-        return await run_in_threadpool(self._import_page, request.cookies.get(COOKIE, ""))
+        return await run_in_threadpool(self._import_page, _sid(self.accounts, request))
 
     async def import_submit(self, request: Request) -> Response:
         user = self._user(request)
         if not user:
             return RedirectResponse("/collect", status_code=303)
-        sid = request.cookies.get(COOKIE, "")
+        sid = _sid(self.accounts, request)
         form = await request.form(max_files=MAX_IMPORT_FILES, max_part_size=MAX_IMPORT)
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
-            return await run_in_threadpool(self._import_page, sid, '<p class="err">요청이 만료됐습니다. 다시 올려 주세요.</p>')
+            return await run_in_threadpool(self._import_page, sid, '<p class="flash err">요청이 만료됐습니다. 다시 올려 주세요.</p>')
         if not self.checker:
-            return await run_in_threadpool(self._import_page, sid, '<p class="err">로컬 AI가 설정되지 않았습니다.</p>')
+            return await run_in_threadpool(self._import_page, sid, '<p class="flash err">로컬 AI가 설정되지 않았습니다.</p>')
         files, size = [], 0
         for f in form.getlist("files"):
             if getattr(f, "filename", ""):
@@ -388,13 +428,13 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
                 size += len(data)
                 files.append((f.filename, data))
         if size > MAX_IMPORT:
-            return await run_in_threadpool(self._import_page, sid, '<p class="err">합계 200MB를 넘습니다. 나눠서 올려 주세요.</p>')
+            return await run_in_threadpool(self._import_page, sid, '<p class="flash err">합계 200MB를 넘습니다. 나눠서 올려 주세요.</p>')
         try:
             entries, bad = unpack(files)
         except ValueError as e:
-            return await run_in_threadpool(self._import_page, sid, f'<p class="err">{html.escape(str(e))}</p>')
+            return await run_in_threadpool(self._import_page, sid, f'<p class="flash err">{html.escape(str(e))}</p>')
         if not entries:
-            return await run_in_threadpool(self._import_page, sid, '<p class="err">올릴 노트가 없습니다.</p>')
+            return await run_in_threadpool(self._import_page, sid, '<p class="flash err">올릴 노트가 없습니다.</p>')
         project = str(form.get("project", "")).strip()
         if project not in {p["title"] for p in self.vault.index.list(type="project")}:
             project = ""
@@ -408,7 +448,7 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
 
     async def import_retry(self, request: Request) -> Response:
         user = self._user(request)
-        sid = request.cookies.get(COOKIE, "")
+        sid = _sid(self.accounts, request)
         form = await request.form()
         if user and hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
             await run_in_threadpool(self.queue.retry, str(form.get("batch", "")))
@@ -498,6 +538,7 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
             Route("/collect/login", self.login, methods=["POST"]),
             Route("/collect/logout", self.logout, methods=["POST"]),
             Route("/collect/health", self.health, methods=["GET"]),
+            Route("/collect/collect.js", self.script, methods=["GET"]),
             Route("/collect/import", self.import_index, methods=["GET"]),
             Route("/collect/import", self.import_submit, methods=["POST"]),
             Route("/collect/import/retry", self.import_retry, methods=["POST"]),
@@ -551,11 +592,11 @@ class IntakeRouter:
 
     def _route(self, handler: str):
         async def endpoint(request: Request) -> Response:
-            user = self.accounts.session_user(request.cookies.get(COOKIE, ""))
+            user = self.accounts.session_user(_sid(self.accounts, request))
             try:
                 app = self.space_app(user.space if user else None)
             except NoteError as e:
-                return self.space_app(None)._page(f'<p class="err">{html.escape(e.message)}</p>', 404)
+                return self.space_app(None)._page(f'<p class="flash err">{html.escape(e.message)}</p>', 404)
             return await getattr(app, handler)(request)
 
         return endpoint
@@ -568,7 +609,37 @@ class IntakeRouter:
             Route("/collect/login", r("login"), methods=["POST"]),
             Route("/collect/logout", r("logout"), methods=["POST"]),
             Route("/collect/health", r("health"), methods=["GET"]),
+            Route("/collect/collect.js", r("script"), methods=["GET"]),
             Route("/collect/import", r("import_index"), methods=["GET"]),
             Route("/collect/import", r("import_submit"), methods=["POST"]),
             Route("/collect/import/retry", r("import_retry"), methods=["POST"]),
         ])
+
+
+# 넣는 동안 로딩 가림막: 두 번 누르기를 막고, 지난 시간을 보여 준다(로컬 AI 확인이 길 수 있다).
+COLLECT_JS = r"""'use strict';
+(function () {
+  const busy = document.querySelector('.busy');
+  if (!busy) return;
+  let timer = null;
+  document.querySelectorAll('form.form').forEach(f => f.addEventListener('submit', ev => {
+    if (f.dataset.sent) { ev.preventDefault(); return; }
+    f.dataset.sent = '1';
+    f.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    const imp = f.action.indexOf('/import') >= 0;
+    busy.querySelector('.bt').textContent = imp ? '올리는 중이에요' : '넣는 중이에요';
+    if (imp) busy.querySelector('.bm').textContent = '파일을 올리고 있어요. 이관은 올린 뒤 한 건씩 차례로 처리돼요.';
+    busy.hidden = false;
+    const t0 = Date.now(), st = busy.querySelector('.bs');
+    timer = setInterval(() => {
+      const s = Math.floor((Date.now() - t0) / 1000);
+      st.textContent = s + '초 지남' + (s >= 60 ? ' · 아직 처리 중이에요. 창을 닫지 말아 주세요' : '');
+    }, 1000);
+  }));
+  window.addEventListener('pageshow', () => {  // 뒤로 가기로 돌아왔을 때 가림막이 남지 않게
+    busy.hidden = true; if (timer) clearInterval(timer);
+    document.querySelectorAll('form.form').forEach(f => { delete f.dataset.sent;
+      f.querySelectorAll('button').forEach(b => { b.disabled = false; }); });
+  });
+})();
+"""

@@ -153,6 +153,7 @@ I_SEARCH = _svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>')
 I_GRAPH = _svg('<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/>'
                '<path d="M8.2 11l7.6-4M8.2 13l7.6 4"/>')
 I_CAL = _svg('<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>')
+I_PLUS = _svg('<path d="M12 5v14M5 12h14"/>', 18)
 I_CHECK = _svg('<path d="M5 12l5 5L20 7"/>')
 I_BACK = _svg('<path d="M15 5l-7 7 7 7"/>')
 I_LOCK = _svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 12)
@@ -408,6 +409,32 @@ border-top:1px solid var(--line);border-right:1px solid var(--line);border-botto
 background:var(--panel)}.emb-base span{font-size:12px;color:var(--mut)}
 .emb-miss{font-size:13px;color:var(--miss)}
 @media (prefers-color-scheme:dark){.body mark{background:#5a4d12}}
+.newbtn{display:inline-flex;align-items:center;gap:4px;margin-left:8px;padding:7px 14px 7px 10px!important;border-radius:99px!important;
+background:var(--acc);color:var(--acc-fg)!important;font-weight:500}.newbtn:hover{background:var(--acc)!important;filter:brightness(1.08)}
+.newbtn.on{box-shadow:0 0 0 3px var(--soft)}
+.mhead a.newm{width:34px;height:34px;flex:none;border-radius:99px;background:var(--acc);color:var(--acc-fg);margin:0 2px}
+/* 수집 */
+.form label{display:block;margin:16px 0 6px;font-size:13px;font-weight:500}.form label small{color:var(--mut);font-weight:400}
+.form input:not([type=checkbox]):not([type=radio]),.form textarea,.form select{width:100%;padding:10px 12px;border:1px solid var(--line);
+border-radius:8px;background:var(--card);color:inherit;font:inherit;font-size:15px}
+.form input:focus,.form textarea:focus,.form select:focus{outline:2px solid var(--acc);outline-offset:0;border-color:transparent}
+.form .kinds{display:grid;grid-template-columns:1fr 1fr;gap:8px}.form .kinds label{margin:0;display:flex;gap:10px;align-items:flex-start;
+padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);cursor:pointer;font-weight:400}
+.form .kinds label:has(input:checked){border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.form .kinds b{display:block;font-weight:600}.form .kinds span{font-size:12px;color:var(--mut)}
+.form .kinds input{accent-color:var(--acc);margin-top:4px}
+.form .go{margin-top:20px;width:100%;padding:12px;border:0;border-radius:10px;background:var(--acc);color:var(--acc-fg);font-weight:600;font-size:15px}
+.form .drop{border:1.5px dashed var(--line);border-radius:10px;padding:14px;background:var(--panel)}
+.okbox{padding:14px 16px;border-radius:12px;background:var(--ok-bg);color:var(--ok-fg);margin:0 0 16px}.okbox .meta{color:inherit;opacity:.85}
+.hist .card{cursor:default}.hist .card:hover{border-color:var(--line);box-shadow:none}
+.busy{position:fixed;inset:0;z-index:50;background:rgba(20,24,22,.45);display:flex;align-items:center;justify-content:center;padding:24px}
+.busy[hidden]{display:none}.busy .bx{background:var(--card);border-radius:16px;padding:28px 28px 22px;max-width:360px;width:100%;text-align:center;
+box-shadow:0 12px 40px rgba(0,0,0,.2)}.busy .bt{display:block;font-size:17px;margin-top:14px}
+.busy .bm{font-size:14px;color:var(--mut);margin:8px 0 0}.busy .bs{font-size:12px;color:var(--mut);margin:10px 0 0;min-height:1em}
+.spin{display:inline-block;width:40px;height:40px;border-radius:99px;border:4px solid var(--soft);border-top-color:var(--acc);
+animation:spin .9s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:2.4s}}
+.form button:disabled{opacity:.6;cursor:wait}
 .mhead,.tabs,.msearch{display:none}
 .btn{display:inline-flex;padding:10px 16px;border-radius:8px;background:var(--acc);color:var(--acc-fg)}
 @media (max-width:1100px){.side{flex-basis:260px}.tree{flex-basis:230px}main{padding:24px 24px 64px}}
@@ -744,11 +771,13 @@ class Viewer:
                f'<a href="/notes/graph"{" class=on" if tab == "graph" else ""}>그래프</a><a href="/schedule"{" class=on" if tab == "schedule" else ""}>일정</a>'
                f'<a href="/notes/lint"{" class=on" if tab == "lint" else ""}>점검</a>'
                f'<a href="/review"{" class=on" if tab == "review" else ""}>승인{badge}</a>{bell}'
+               f'<a class="newbtn" href="/collect">{I_PLUS}새로 넣기</a>'
                f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                f'<button class="linkbtn">로그아웃</button></form></nav></header>')
         mh = mhead or (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
                        f'<div class="mt"><b>제2의 뇌</b></div><span class="chip">{html.escape(self._space_label(user))}</span>{bell}'
+                       f'<a class="ib newm" href="/collect" aria-label="새로 넣기">{I_PLUS}</a>'
                        f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                        f'<button class="linkbtn">로그아웃</button></form></header>')
 

@@ -30,9 +30,9 @@ from ..masking.private import UNSORTED, PrivateStore
 AUTHOR = "note-intake"
 LEGEND = "가린 값"
 MIGRATION_MARK = ".secret-migration-v2"
-_FENCE = re.compile(r"^(~{3,}|`{3,})[^\n]*\n(.*?)\n\1[ \t]*$", re.S | re.M)
-_ORDER = re.compile(r"^## 지시\n\n(.*?)(?=\n## |\Z)", re.S | re.M)
-_LEGEND_SECTION = re.compile(r"\n*## " + LEGEND + r"\n.*?(?=\n## |\Z)", re.S)
+_FENCE = re.compile(r"^(~{3,}|`{3,})[^\n]*\n(.*?)\n\1[ \t]*$", re.DOTALL | re.MULTILINE)
+_ORDER = re.compile(r"^## 지시\n\n(.*?)(?=\n## |\Z)", re.DOTALL | re.MULTILINE)
+_LEGEND_SECTION = re.compile(r"\n*## " + LEGEND + r"\n.*?(?=\n## |\Z)", re.DOTALL)
 
 Mapping = dict[str, "tuple[str, str] | None"]
 

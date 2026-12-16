@@ -69,6 +69,39 @@ def _csrf(sid: str) -> str:
     return hashlib.sha256(("csrf:" + sid).encode()).hexdigest()[:32]
 
 
+def login_page(where: str, action: str, *, error: str = "", status: int = 200, next_: str = "") -> HTMLResponse:
+    """사람 화면 공통 로그인 화면(노트 보기·승인·일정은 창구, 수집은 수집 컨테이너가 띄운다)."""
+    err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
+    hidden = f'<input type="hidden" name="next" value="{html.escape(next_)}">' if next_ else ""
+    page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>로그인 · 제2의 뇌</title>
+<meta name="theme-color" content="#2f5d50"><link rel="icon" href="/notes/icon.svg"><style>
+:root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1f2421;--mut:#5b625e;--line:#d7dad4;--acc:#2f5d50;--acc-fg:#fff;--err:#b42318}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#161716;--card:#212321;--fg:#e9ece9;--mut:#a3aaa6;--line:#3a3d3a;--acc:#7fb8a6;--acc-fg:#10201a;--err:#f08a7a}}}}
+*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;
+background:var(--bg);color:var(--fg);font:16px/1.6 "Pretendard","Noto Sans KR",system-ui,sans-serif}}
+.box{{width:100%;max-width:380px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:36px 32px;
+box-shadow:0 8px 30px rgba(0,0,0,.06)}}
+.brand{{display:flex;align-items:center;gap:12px;margin-bottom:6px}}.brand svg{{width:40px;height:40px}}
+h1{{font-size:22px;margin:0}}.sub{{color:var(--mut);font-size:14px;margin:0 0 24px}}
+label{{display:block;font-size:13px;font-weight:500;margin:0 0 6px}}
+input{{width:100%;height:46px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;
+font:inherit;margin:0 0 16px}}input:focus{{outline:2px solid var(--acc);outline-offset:1px;border-color:transparent}}
+button{{width:100%;height:48px;border:0;border-radius:10px;background:var(--acc);color:var(--acc-fg);font:inherit;font-weight:600;
+cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 16px}}
+.foot{{color:var(--mut);font-size:12px;text-align:center;margin:20px 0 0}}
+</style></head><body><main class="box"><div class="brand">{BRAND_ICON}<h1>제2의 뇌</h1></div>
+<p class="sub">{where} · 로그인이 필요해요</p>{err}
+<form method="post" action="{action}">{hidden}
+<label for="u">아이디</label><input id="u" name="username" autocomplete="username" required autofocus>
+<label for="p">비밀번호</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+<button>로그인</button></form><p class="foot">노트 보기 · 승인 · 일정 · 수집이 같은 계정을 써요</p></main></body></html>"""
+    return HTMLResponse(page, status_code=status, headers={
+        "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src 'self'",
+    })
+
+
 class ReviewApp:
     """사람 화면(승인·일정·노트 보기)의 공통 부분. 로그인한 계정의 공간 볼트만 쓴다."""
 
@@ -96,36 +129,9 @@ class ReviewApp:
         return self.accounts.session_user(request.cookies.get(COOKIE, ""))
 
     def _login_page(self, error: str = "", status: int = 200, next_: str = "/review") -> HTMLResponse:
-        err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
         nxt = next_ if next_ in NEXT_PAGES else "/review"
-        where = {"/notes": "노트 보기", "/schedule": "일정", "/review": "노트 검토", "/alerts": "알림"}[nxt]
-        page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>로그인 · 제2의 뇌</title>
-<meta name="theme-color" content="#2f5d50"><link rel="icon" href="/notes/icon.svg"><style>
-:root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1f2421;--mut:#5b625e;--line:#d7dad4;--acc:#2f5d50;--acc-fg:#fff;--err:#b42318}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#161716;--card:#212321;--fg:#e9ece9;--mut:#a3aaa6;--line:#3a3d3a;--acc:#7fb8a6;--acc-fg:#10201a;--err:#f08a7a}}}}
-*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;
-background:var(--bg);color:var(--fg);font:16px/1.6 "Pretendard","Noto Sans KR",system-ui,sans-serif}}
-.box{{width:100%;max-width:380px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:36px 32px;
-box-shadow:0 8px 30px rgba(0,0,0,.06)}}
-.brand{{display:flex;align-items:center;gap:12px;margin-bottom:6px}}.brand svg{{width:40px;height:40px}}
-h1{{font-size:22px;margin:0}}.sub{{color:var(--mut);font-size:14px;margin:0 0 24px}}
-label{{display:block;font-size:13px;font-weight:500;margin:0 0 6px}}
-input{{width:100%;height:46px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;
-font:inherit;margin:0 0 16px}}input:focus{{outline:2px solid var(--acc);outline-offset:1px;border-color:transparent}}
-button{{width:100%;height:48px;border:0;border-radius:10px;background:var(--acc);color:var(--acc-fg);font:inherit;font-weight:600;
-cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 16px}}
-.foot{{color:var(--mut);font-size:12px;text-align:center;margin:20px 0 0}}
-</style></head><body><main class="box"><div class="brand">{BRAND_ICON}<h1>제2의 뇌</h1></div>
-<p class="sub">{where} · 로그인이 필요해요</p>{err}
-<form method="post" action="/review/login"><input type="hidden" name="next" value="{nxt}">
-<label for="u">아이디</label><input id="u" name="username" autocomplete="username" required autofocus>
-<label for="p">비밀번호</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-<button>로그인</button></form><p class="foot">노트 보기 · 승인 · 일정이 같은 계정을 써요</p></main></body></html>"""
-        return HTMLResponse(page, status_code=status, headers={
-            "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src 'self'",
-        })
+        where = {"/notes": "노트 보기", "/schedule": "일정", "/review": "노트 검토", "/alerts": "알림"}.get(nxt, "노트 보기")
+        return login_page(where, "/review/login", error=error, status=status, next_=nxt)
 
     def _check_csrf(self, sid: str, form) -> bool:
         return hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid))
