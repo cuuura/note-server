@@ -46,9 +46,16 @@ def test_review_flow(vault, full, vault_dir, tmp_path):
     assert "## 검토 의견" in text and "me: 되돌리기 절차 보강" in text and "status: draft" in text
     note = c.get("/review/note", params={"path": r["path"]}).text
     version = re.search(r'name="version" value="([^"]+)"', note).group(1)
-    c.post("/review/note", data={"csrf": token, "path": r["path"], "version": version, "action": "approve"})
+    assert note.index('value="comment"') < note.index('value="approve"')  # 두 버튼은 따로 떨어진 상자
+    assert note.count('<form method="post" action="/review/note"') >= 2
+    done = c.post("/review/note", data={"csrf": token, "path": r["path"], "version": version, "action": "approve"})
     assert "status: verified" in (vault_dir / r["path"]).read_text(encoding="utf-8")
-    assert "검토할 초안이 없습니다" in c.get("/review").text
+    assert "검토할 초안이 없습니다" in done.text and "승인했어요" in done.text and 'value="reopen"' in done.text
+    # 잘못 누른 승인 되돌리기
+    v2 = re.search(r'name="version" value="([^"]+)"', done.text).group(1)
+    c.post("/review/note", data={"csrf": token, "path": r["path"], "version": v2, "action": "reopen"})
+    assert "status: draft" in (vault_dir / r["path"]).read_text(encoding="utf-8")
+    assert "DB 이관 절차" in c.get("/review").text
 
 
 def test_bulk_approve(vault, full, vault_dir, tmp_path):

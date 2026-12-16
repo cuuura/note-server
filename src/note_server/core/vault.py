@@ -786,9 +786,16 @@ class Vault:
             if version_hash(data) != base_hash:
                 raise NoteError("conflict", "검토하는 사이 노트가 바뀌었습니다. 다시 열어 주세요.")
             note = _parse(data, rel)
+            now = self._now().isoformat(timespec="seconds")
+            if action == "reopen":  # 잘못 누른 승인 되돌리기: 다시 초안으로
+                if note.properties.get("status") != "verified":
+                    raise NoteError("not_verified", "검증됨(verified) 노트만 되돌릴 수 있습니다.")
+                note.properties["status"] = "draft"
+                note.properties["updated"] = now
+                version = self._write(rel, full, note.render(), who, f"승인 취소: {rel}")
+                return {"ok": True, "path": rel, "version": version, "status": "draft"}
             if note.properties.get("status") != "draft":
                 raise NoteError("not_draft", "초안(draft)만 검토할 수 있습니다.")
-            now = self._now().isoformat(timespec="seconds")
             if action == "approve":
                 note.properties["status"] = "verified"
                 msg = f"승인: {rel}"
@@ -804,7 +811,7 @@ class Vault:
                     note.sections.append(Section("검토 의견", line))
                 msg = f"검토 의견: {rel}"
             else:
-                raise NoteError("bad_action", "approve 또는 comment만 됩니다.")
+                raise NoteError("bad_action", "approve, comment, reopen만 됩니다.")
             note.properties["updated"] = now
             version = self._write(rel, full, note.render(), who, msg)
         return {"ok": True, "path": rel, "version": version, "status": note.properties["status"]}

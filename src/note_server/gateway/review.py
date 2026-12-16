@@ -143,7 +143,7 @@ class ReviewApp:
             return self._login_page()
         sid = request.cookies.get(COOKIE, "")
         all_items = self.vault_for(user).drafts()
-        notice = self._bulk_notice(request.query_params)
+        notice = self._bulk_notice(request.query_params) + self._approved_notice(request.query_params, sid)
         kind = request.query_params.get("type", "")
         counts: dict[str, int] = {}
         for d in all_items:
@@ -178,6 +178,18 @@ class ReviewApp:
                 f'<form method="post" action="/review/bulk"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                 f'{bar}{rows}</form></div>')
         return self.ui(request, user, "승인 대기", body, tab="review")
+
+    @staticmethod
+    def _approved_notice(q, sid: str) -> str:
+        path, ver = q.get("approved", ""), q.get("v", "")
+        if not path or not ver:
+            return ""
+        title = path.rsplit("/", 1)[-1].removesuffix(".md")
+        return (f'<div class="flash undo" role="status"><span>✓ 승인했어요: <b>{html.escape(title)}</b></span>'
+                f'<form method="post" action="/review/note"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                f'<input type="hidden" name="path" value="{html.escape(path)}">'
+                f'<input type="hidden" name="version" value="{html.escape(ver)}">'
+                '<button class="gh" name="action" value="reopen">되돌리기</button></form></div>')
 
     @staticmethod
     def _bulk_notice(q) -> str:
@@ -268,8 +280,9 @@ class ReviewApp:
                 try:
                     res = self.vault_for(user).review(user.username, path=path, base_hash=str(form.get("version", "")),
                                             action=str(form.get("action", "")), comment=str(form.get("comment", "")))
-                    if res["status"] == "verified":
-                        return RedirectResponse("/review", status_code=303)
+                    if res["status"] == "verified":  # 목록으로 가되, 잘못 눌렀으면 바로 되돌릴 수 있게
+                        return RedirectResponse(f"/review?approved={quote(res['path'])}&v={res['version']}",
+                                                status_code=303)
                     return RedirectResponse(f"/review/note?path={quote(res['path'])}", status_code=303)
                 except NoteError as e:
                     error = e.message
@@ -308,12 +321,15 @@ class ReviewApp:
             hidden = (f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
                       f'<input type="hidden" name="path" value="{html.escape(data["path"])}">'
                       f'<input type="hidden" name="version" value="{html.escape(data["version"])}">')
-            side = f"""<aside class="side rvside"><form method="post" action="/review/note" class="rvbox">{hidden}
-<h3>검토</h3><label for="cm">의견</label>
-<textarea id="cm" name="comment" rows="5" placeholder="고칠 점을 적으면 노트의 '검토 의견' 섹션에 남고, 에이전트가 읽고 고쳐요"></textarea>
-<button class="pri" name="action" value="approve">승인 (검증됨)</button>
-<button class="gh" name="action" value="comment">의견만 남기기</button>
-<p class="tiny">승인하면 이 노트가 '검증됨'이 되고 목록에서 빠져요.</p></form></aside>"""
+            side = f"""<aside class="side rvside"><div class="rvwrap">
+<form method="post" action="/review/note" class="rvbox rv-c">{hidden}
+<h3>의견 남기기</h3><label for="cm">고칠 점</label>
+<textarea id="cm" name="comment" rows="5" required placeholder="고칠 점을 적으면 노트의 '검토 의견' 섹션에 남고, 에이전트가 읽고 고쳐요"></textarea>
+<button class="gh" name="action" value="comment">의견 남기기</button>
+<p class="tiny">노트는 초안으로 남아요.</p></form>
+<form method="post" action="/review/note" class="rvbox rv-a">{hidden}
+<h3>승인</h3><p class="tiny">내용이 맞으면 승인하세요. '검증됨'이 되고 목록에서 빠져요. 잘못 눌렀으면 목록 위에서 바로 되돌릴 수 있어요.</p>
+<button class="pri approve" name="action" value="approve">✓ 승인 (검증됨)</button></form></div></aside>"""
         else:
             side = ('<aside class="side rvside"><div class="rvbox"><h3>검토</h3><p class="tiny">이미 처리된 노트예요.</p>'
                     f'<a class="btn" href="/notes/view?path={quote(data["path"])}">노트 보기에서 열기</a></div></aside>')
