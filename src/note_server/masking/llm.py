@@ -8,12 +8,20 @@
    값을 직접 봐야 하므로 사전 값을 보낸다. 모델은 집 안에서만 돈다.
 
 모델이 응답하지 않으면 CheckFailed를 낸다.
+
+로컬 AI는 PC 한 대에서 한 번에 한 건씩 돈다. 그래서 같은 주소로 가는 호출은 프로세스 전체에서 한 줄로
+세운다(공간이 여럿이어도, 수집·이관·재검사가 겹쳐도). 사람이 기다리는 수집 제출(interactive)은
+뒤에서 도는 이관·재검사보다 먼저 들어간다. 응답 제한 시간(timeout)은 차례가 온 뒤부터 잰다.
+줄에서 너무 오래 기다리면(queue_wait) CheckFailed로 끝낸다.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -101,6 +109,60 @@ class CheckFailed(Exception):
     pass
 
 
+class Gate:
+    """로컬 AI 호출 줄. 한 번에 한 건. 앞줄(interactive)이 기다리면 뒷줄은 비켜 준다."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._busy = False
+        self._front = 0  # 기다리는 앞줄 수
+
+    @contextlib.contextmanager
+    def slot(self, wait: float, front: bool = False):
+        deadline = time.monotonic() + wait
+        with self._cond:
+            if front:
+                self._front += 1
+            try:
+                while self._busy or (not front and self._front):
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise CheckFailed("로컬 AI 차례를 기다리다 시간 초과")
+                    self._cond.wait(left)
+                self._busy = True
+            finally:
+                if front:
+                    self._front -= 1
+                    self._cond.notify_all()
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._busy = False
+                self._cond.notify_all()
+
+
+_gates: dict[str, Gate] = {}
+_gates_lock = threading.Lock()
+_local = threading.local()
+
+
+def gate_for(url: str) -> Gate:
+    with _gates_lock:
+        return _gates.setdefault(url, Gate())
+
+
+@contextlib.contextmanager
+def interactive():
+    """이 안에서 부른 로컬 AI 호출은 앞줄에 선다(사람이 화면에서 기다리는 요청)."""
+    prev = getattr(_local, "front", False)
+    _local.front = True
+    try:
+        yield
+    finally:
+        _local.front = prev
+
+
 def _chunks(text: str, size: int = _CHUNK) -> list[str]:
     out, cur = [], ""
     for line in text.splitlines(keepends=True):
@@ -114,10 +176,13 @@ def _chunks(text: str, size: int = _CHUNK) -> list[str]:
 
 
 class LocalChecker:
-    def __init__(self, url: str, model: str, timeout: float = 120.0, opener=None):
+    def __init__(self, url: str, model: str, timeout: float = 120.0, opener=None,
+                 queue_wait: float | None = None, gate: Gate | None = None):
         self.url = url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.queue_wait = timeout if queue_wait is None else queue_wait
+        self.gate = gate or gate_for(self.url)
         self._open = opener or urllib.request.urlopen
 
     def _chat(self, prompt: str, schema: dict) -> list:
@@ -128,7 +193,8 @@ class LocalChecker:
         }).encode()
         req = urllib.request.Request(self.url + "/api/chat", data=body, headers={"Content-Type": "application/json"})
         try:
-            with self._open(req, timeout=self.timeout) as r:
+            with (self.gate.slot(self.queue_wait, front=getattr(_local, "front", False)),
+                  self._open(req, timeout=self.timeout) as r):
                 data = json.loads(r.read().decode())
             items = json.loads(data["message"]["content"]).get("items", [])
         except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError, AttributeError) as e:

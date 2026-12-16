@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import (
     HTMLResponse,
@@ -37,7 +38,7 @@ from ..core.schema import INBOX
 from ..core.spaces import SpacePaths, Spaces
 from ..core.vault import Vault
 from ..gateway.accounts import Accounts
-from ..masking.llm import CheckFailed, LocalChecker
+from ..masking.llm import CheckFailed, LocalChecker, interactive
 from ..masking.mask import link
 from ..masking.private import PrivateStore
 from .migrate import ImportQueue, unpack
@@ -103,6 +104,7 @@ class IntakeApp:
         self._checker = (LocalChecker(settings.llm_url, settings.llm_model, settings.llm_timeout)
                         if settings.llm_url and settings.llm_model else None)
         self.queue = ImportQueue(self.raw, self.tz)
+        self._submit_lock = threading.Lock()
         self.flow = SecretFlow(self.private, self.vault, self.raw, self._checker, settings.mask_allow, self.tz)
         # WebDAV가 80-private를 볼트 안에 겹쳐 보여 줄 자리. 창구에서는 빈 폴더로 보인다.
         try:
@@ -218,8 +220,10 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
             return self._form(sid, f'<div class="card">핵심 로직으로 보관했습니다: <b>{html.escape(res["title"])}</b><br>'
                                    '<span class="meta">볼트와 AI에는 들어가지 않습니다. 수집물에 다시 나오면 이 노트 링크로 바뀝니다.'
                                    '</span></div>')
-        res = self.process(user.username, memo, project if project in {
-            p["title"] for p in self.vault.index.list(type="project")} else "", files)
+        if project not in {p["title"] for p in self.vault.index.list(type="project")}:
+            project = ""
+        # 로컬 AI를 기다리는 동안 서버 전체가 멈추지 않도록 따로 돌린다
+        res = await run_in_threadpool(self.process_interactive, user.username, memo, project, files)
         ai = {"failed": " 로컬 AI가 응답하지 않아 새 값은 미분류에 적었습니다(PC가 켜지면 자동 정리).",
               "off": ""}.get(res["ai"], "")
         return self._form(sid, f'<div class="card">넣었습니다: <b>{html.escape(res["title"])}</b><br>'
@@ -295,6 +299,11 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
         self.vault.system_write(rel, text, username, f"수집: {rel}", expect=None)
         return {"path": rel, "title": title, "raw": rid, "masked": masker.total, "ai": ai_state}
 
+    def process_interactive(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]]) -> dict:
+        """화면에서 기다리는 수집 제출. 같은 공간의 제출은 한 건씩, 로컬 AI 줄에서는 앞에 선다."""
+        with self._submit_lock, interactive():
+            return self.process(username, memo, project, files)
+
     def add_logic(self, username: str, title: str, memo: str, files: list[tuple[str, bytes]]) -> dict:
         """핵심 로직: 원본 폴더와 80-private에만 둔다."""
         texts = [memo] if memo.strip() else []
@@ -360,7 +369,7 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
     async def import_index(self, request: Request) -> Response:
         if not self._user(request):
             return RedirectResponse("/collect", status_code=303)
-        return self._import_page(request.cookies.get(COOKIE, ""))
+        return await run_in_threadpool(self._import_page, request.cookies.get(COOKIE, ""))
 
     async def import_submit(self, request: Request) -> Response:
         user = self._user(request)
@@ -369,9 +378,9 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
         sid = request.cookies.get(COOKIE, "")
         form = await request.form(max_files=MAX_IMPORT_FILES, max_part_size=MAX_IMPORT)
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
-            return self._import_page(sid, '<p class="err">요청이 만료됐습니다. 다시 올려 주세요.</p>')
+            return await run_in_threadpool(self._import_page, sid, '<p class="err">요청이 만료됐습니다. 다시 올려 주세요.</p>')
         if not self.checker:
-            return self._import_page(sid, '<p class="err">로컬 AI가 설정되지 않았습니다.</p>')
+            return await run_in_threadpool(self._import_page, sid, '<p class="err">로컬 AI가 설정되지 않았습니다.</p>')
         files, size = [], 0
         for f in form.getlist("files"):
             if getattr(f, "filename", ""):
@@ -379,29 +388,30 @@ button{{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color
                 size += len(data)
                 files.append((f.filename, data))
         if size > MAX_IMPORT:
-            return self._import_page(sid, '<p class="err">합계 200MB를 넘습니다. 나눠서 올려 주세요.</p>')
+            return await run_in_threadpool(self._import_page, sid, '<p class="err">합계 200MB를 넘습니다. 나눠서 올려 주세요.</p>')
         try:
             entries, bad = unpack(files)
         except ValueError as e:
-            return self._import_page(sid, f'<p class="err">{html.escape(str(e))}</p>')
+            return await run_in_threadpool(self._import_page, sid, f'<p class="err">{html.escape(str(e))}</p>')
         if not entries:
-            return self._import_page(sid, '<p class="err">올릴 노트가 없습니다.</p>')
+            return await run_in_threadpool(self._import_page, sid, '<p class="err">올릴 노트가 없습니다.</p>')
         project = str(form.get("project", "")).strip()
         if project not in {p["title"] for p in self.vault.index.list(type="project")}:
             project = ""
-        state = self.queue.add(user.username, project, entries)
+        # 이관 일꾼이 AI를 기다리는 동안 대기열을 잡고 있으므로 따로 돌린다
+        state = await run_in_threadpool(self.queue.add, user.username, project, entries)
         n = sum(1 for it in state["items"] if it["status"] == "pending")
         note = f"노트 {n}건을 받았습니다. 차례로 처리합니다."
         if bad:
             note += " 열지 못한 파일: " + ", ".join(bad)
-        return self._import_page(sid, f'<div class="card">{html.escape(note)}</div>')
+        return await run_in_threadpool(self._import_page, sid, f'<div class="card">{html.escape(note)}</div>')
 
     async def import_retry(self, request: Request) -> Response:
         user = self._user(request)
         sid = request.cookies.get(COOKIE, "")
         form = await request.form()
         if user and hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
-            self.queue.retry(str(form.get("batch", "")))
+            await run_in_threadpool(self.queue.retry, str(form.get("batch", "")))
         return RedirectResponse("/collect/import", status_code=303)
 
     def _unique_inbox(self, title: str) -> tuple[str, str]:
