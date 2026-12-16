@@ -21,6 +21,7 @@ services:
       NOTE_SECRET_HASHES: /data/secret-hashes.txt
       # 회원 공간: 기본 공간(main)은 위 /vault, 다른 회원은 /spaces/<공간 이름>
       NOTE_SPACES_DIR: /spaces
+      NOTE_DEFAULT_SPACE: ${NOTE_DEFAULT_SPACE:-main}
       # 비밀 노트: 웹 보기(/notes/secret)에서만 읽는다(읽기 전용). MCP 도구는 이 폴더를 보지 않는다.
       NOTE_PRIVATE_DIR: /private
       NOTE_SPACES_PRIVATE_DIR: /spaces-private
@@ -47,6 +48,7 @@ services:
       NOTE_LINT_AUTOLINK: ${NOTE_LINT_AUTOLINK:-report}
       NOTE_LINT_QUIET_MINUTES: ${NOTE_LINT_QUIET_MINUTES:-10}
       NOTE_SPACES_DIR: /spaces
+      NOTE_DEFAULT_SPACE: ${NOTE_DEFAULT_SPACE:-main}
     volumes:
       - ${WORK_VAULT_PATH}:/vault
       - ${SPACES_PATH}:/spaces
@@ -69,6 +71,7 @@ services:
       # 다른 회원 공간의 채팅방: 공간:채팅ID,공간:채팅ID (비면 그 공간은 알림 없음)
       NOTE_TELEGRAM_CHATS: ${NOTE_TELEGRAM_CHATS:-}
       NOTE_SPACES_DIR: /spaces
+      NOTE_DEFAULT_SPACE: ${NOTE_DEFAULT_SPACE:-main}
       NOTE_REMIND_DAILY: ${NOTE_REMIND_DAILY:-08:30}
       NOTE_REMIND_START_BEFORE: ${NOTE_REMIND_START_BEFORE:-30m}
       NOTE_REMIND_DUE_BEFORE: ${NOTE_REMIND_DUE_BEFORE:-1d}
@@ -94,6 +97,7 @@ services:
       NOTE_VAULT: /vault
       NOTE_PRIVATE_DIR: /private
       NOTE_SPACES_DIR: /spaces
+      NOTE_DEFAULT_SPACE: ${NOTE_DEFAULT_SPACE:-main}
       NOTE_SPACES_PRIVATE_DIR: /spaces-private
       NOTE_INDEX: /data/index.sqlite3
       NOTE_AUTH_DB: /data/auth.sqlite3
@@ -135,6 +139,7 @@ services:
       NOTE_LLM_TIMEOUT: ${NOTE_LLM_TIMEOUT:-180}
       NOTE_RECHECK_MINUTES: ${NOTE_RECHECK_MINUTES:-30}
       NOTE_SPACES_DIR: /spaces
+      NOTE_DEFAULT_SPACE: ${NOTE_DEFAULT_SPACE:-main}
       NOTE_SPACES_PRIVATE_DIR: /spaces-private
       NOTE_SPACES_RAW_DIR: /spaces-raw
     volumes:

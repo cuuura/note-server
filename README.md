@@ -92,7 +92,7 @@ note-server user list
 
 회원마다 공간 하나를 쓴다. 공간마다 볼트, 비밀 노트(80-private), 수집 원본, 색인, 비밀값 해시 목록이 따로 있고, 계정(사람 계정과 그 회원의 에이전트 계정)은 자기 공간만 본다. MCP 도구, 승인 화면, 일정 페이지, 노트 보기, 수집 페이지 모두 로그인한 계정의 공간으로만 간다.
 
-- 기본 공간(`main`, `NOTE_DEFAULT_SPACE`)은 지금까지 쓰던 경로(`NOTE_VAULT`, `NOTE_PRIVATE_DIR`, `NOTE_RAW_DIR`) 그대로다. 기존 계정은 모두 기본 공간이다.
+- 기본 공간(`NOTE_DEFAULT_SPACE`, 기본값 `main`)은 `NOTE_VAULT`, `NOTE_PRIVATE_DIR`, `NOTE_RAW_DIR` 경로를 쓴다. 기존 계정은 모두 기본 공간이다. 기본 공간 폴더를 다른 회원과 같은 루트 밑에 둘 때는 폴더 이름을 `NOTE_DEFAULT_SPACE`와 같게 한다(예: `spaces/<기본 공간 이름>`). 이름이 다르면 같은 볼트가 회원 공간으로 한 번 더 잡힌다.
 - 다른 공간은 `NOTE_SPACES_DIR/<이름>`(볼트), `NOTE_SPACES_PRIVATE_DIR/<이름>`, `NOTE_SPACES_RAW_DIR/<이름>`. 색인과 해시 목록은 `NOTE_INDEX`·`NOTE_SECRET_HASHES` 폴더의 `spaces/<이름>/` 아래.
 - 창구 컨테이너에는 원본 루트를 마운트하지 않는다. 비밀 노트 루트는 웹 보기용으로 읽기 전용 마운트한다(기본 공간과 같다).
 
