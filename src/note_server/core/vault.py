@@ -22,6 +22,7 @@ from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
+from .schedule_settings import ScheduleSettings, holidays_between
 from .schedule import (
     DONE_MARK,
     RANGES,
@@ -70,6 +71,22 @@ def _parse(data: bytes, rel: str) -> Note:
         raise NoteError("broken_note", f"노트 형식이 깨져 읽을 수 없습니다: {rel}", details={"reason": str(e)[:200]}) from e
 
 
+TASK_EXTRA = ("priority", "category", "related", "links", "internal_due", "condition", "done_check", "due_basis",
+              "estimated", "project", "customer")
+
+
+def _same(old: Any, new: Any) -> bool:
+    """편집 화면이 보낸 값이 지금 값과 같은지(날짜는 저장 형식으로 비교)."""
+    if new in ("", None, []) and old in ("", None, []):
+        return True
+    try:
+        if isinstance(new, str) and old is not None and not isinstance(old, (list, bool)):
+            return str(_fmt(parse_when(new))) == str(_fmt(parse_when(old)))
+    except ValueError:
+        pass
+    return _fmt(old) == _fmt(new)
+
+
 def _normalize_dates(props: dict[str, Any]) -> None:
     """일정 날짜 속성을 저장 형식으로 바꾼다. 못 읽는 값은 그대로 두어 검사에서 걸리게 한다."""
     for k in DATE_PROPS:
@@ -111,10 +128,23 @@ class Vault:
         self._mutex = threading.Lock()
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
+        self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 업무 번호
         self.index.sync()
         self._last_sync = time.monotonic()
 
     # --- 공통 ---
+    def _check_category(self, value: Any) -> list[NoteError]:
+        if value in (None, ""):
+            return []
+        names = [c["name"] for c in self.sched.categories()]
+        if str(value) in names:
+            return []
+        return [NoteError(
+            "unknown_category", f"없는 업무 구분입니다: {value}",
+            fix=f"list_categories의 이름 중 하나를 쓰세요({', '.join(names) or '없음'}). 새 구분은 사용자에게 확인한 뒤 "
+                "set_categories로 추가합니다.", details={"property": "category", "categories": names},
+        )]
+
     def _now(self) -> datetime:
         return datetime.now(self.tz)
 
@@ -377,6 +407,8 @@ class Vault:
                 filled["state"] = "todo"
 
         errs = check_title(title, dated=spec.dated_name)
+        if type == "task":
+            errs.extend(self._check_category(props.get("category")))
         existing = self.index.titles()
         clash = existing.get(title.lower())
         if clash and type == "task":
@@ -411,6 +443,10 @@ class Vault:
 
         ordered: dict[str, Any] = {"type": type}
         ordered.update(props)
+        if type == "task":
+            ordered["number"] = 0  # 검사를 통과하면 아래에서 진짜 번호를 넣는다
+            if ordered.get("state") == "done":
+                ordered["completed"] = now.isoformat(timespec="minutes")
         ordered.update({
             "status": "draft", "author": agent.name,
             "created": now.date().isoformat(), "updated": now.isoformat(timespec="seconds"),
@@ -436,6 +472,8 @@ class Vault:
         self._writable(rel)
         if full.exists():
             raise NoteError("duplicate", f"파일이 이미 있습니다: {rel}")
+        if type == "task":
+            note.properties["number"] = filled["number"] = self.sched.take_number()
         version = self._write(rel, full, note.render(), agent, f"{message}: {rel}")
         done = self._mark_inbox_done(props.get("source"), title)
         if done:
@@ -585,13 +623,33 @@ class Vault:
         owner: str | None = None,
         remind: str | None = None,
         memo: str = "",
+        extra: dict[str, Any] | None = None,
+        base_hash: str | None = None,
     ) -> dict[str, Any]:
         """일정의 상태·날짜·담당·알림을 바꾼다. 일정은 진행 상황이라 작성자·검증 여부와 상관없이
-        draft 등급이면 바꿀 수 있다. 값을 ""로 주면 지운다(end, due, owner, date)."""
+        draft 등급이면 바꿀 수 있다. 값을 ""로 주면 지운다(end, due, owner, date).
+        extra: 그 밖의 일정 값(priority, category, related, links, internal_due, condition, done_check,
+        due_basis, estimated, project, customer). project·customer·related는 링크 괄호 없이 줘도 된다.
+        base_hash를 주면 그사이 다른 곳에서 바뀌었을 때 거부한다(웹 편집 화면)."""
         agent.require("draft")
         changes = {k: v for k, v in (("state", state), ("date", date), ("end", end), ("due", due), ("owner", owner),
                                            ("remind", remind))
                    if v is not None}
+        for k, v in (extra or {}).items():
+            if k not in TASK_EXTRA:
+                raise NoteError("bad_request", f"일정에서 바꿀 수 없는 값입니다: {k}")
+            if v is None:
+                continue
+            if k in ("project", "customer") and v != "":
+                v = v if str(v).startswith("[[") else f"[[{v}]]"
+            if k == "related" and v not in ("", []):
+                items = v if isinstance(v, list) else [x for x in str(v).splitlines() if x.strip()]
+                v = [x if str(x).startswith("[[") else f"[[{str(x).strip()}]]" for x in items]
+            if k == "links" and isinstance(v, str) and v != "":
+                v = [x.strip() for x in v.splitlines() if x.strip()]
+            if v == []:
+                v = ""
+            changes[k] = v
         if not changes and not memo.strip():
             raise NoteError("bad_request", "바꿀 값이 없습니다.")
         if state is not None and state not in TASK_STATES:
@@ -603,6 +661,18 @@ class Vault:
             note = _parse(full.read_bytes(), rel)
             if note.properties.get("type") != "task":
                 raise NoteError("not_task", "일정(task) 노트가 아닙니다.", fix="search(type='task')나 list_schedule로 찾으세요.")
+            if base_hash and base_hash != version_hash(full.read_bytes()):
+                raise NoteError("conflict", "그사이 다른 곳(에이전트 등)에서 이 일정이 바뀌었습니다.",
+                                fix="다시 열어 바뀐 내용을 확인한 뒤 고치세요.")
+            if "category" in changes:
+                cat_errs = self._check_category(changes["category"])
+                if cat_errs:
+                    raise Problems(cat_errs)
+            # 실제로 바뀌는 값만 남긴다(편집 화면은 모든 칸을 보낸다)
+            changes = {k: v for k, v in changes.items() if _same(note.properties.get(k), v) is False}
+            if not changes and not memo.strip():
+                return {"ok": True, "path": rel, "version": version_hash(full.read_bytes()), "unchanged": True,
+                        "properties": {k: _fmt(note.properties.get(k)) for k in ("state", "date", "end", "due")}}
             before = {k: note.properties.get(k) for k in changes}
             for k, v in changes.items():
                 if v == "":
@@ -611,6 +681,11 @@ class Vault:
                     note.properties[k] = v
             _normalize_dates(note.properties)
             now = self._now()
+            if "state" in changes:
+                if note.properties.get("state") == "done":
+                    note.properties["completed"] = now.isoformat(timespec="minutes")
+                else:
+                    note.properties.pop("completed", None)  # 완료 취소: 이전 완료는 진행 기록에 남는다
             desc = ", ".join(f"{k}: {_fmt(before[k])} → {_fmt(note.properties.get(k))}" for k in changes)
             line = f"- {now.strftime('%Y-%m-%d %H:%M')} {agent.name}: " + "; ".join(x for x in (desc, memo.strip()) if x)
             sec = note.section("진행 기록")
@@ -623,12 +698,47 @@ class Vault:
             version = self._write(rel, full, note.render(), agent, f"update_task: {rel}")
             out = {"ok": True, "path": rel, "version": version,
                    "properties": {k: _fmt(note.properties.get(k))
-                                  for k in ("state", "date", "end", "due", "owner", "remind")}}
+                                  for k in ("state", "date", "end", "due", "owner", "remind", *changes)
+                                  if note.properties.get(k) not in (None, "")}}
             if "state" in changes:
                 checked = self._sync_meeting_checkbox(note, PurePosixPath(rel).stem, note.properties.get("state") == "done")
                 if checked:
                     out["meeting_updated"] = checked
         return out
+
+    def set_categories(self, agent: Agent, categories: list[dict[str, str]], rename: dict[str, str]) -> dict[str, Any]:
+        """업무 구분 목록을 바꾼다. rename(옛→새)은 그 구분을 쓰던 일정도 바꾼다. 끝나지 않은 일정이 쓰는 구분은
+        목록에서 뺄 수 없다."""
+        agent.require("draft")
+        names = {str(c.get("name") or "").strip() for c in categories}
+        for old, new in rename.items():
+            if new not in names:
+                raise NoteError("bad_request", f"새 이름 '{new}'이 categories에 없습니다.")
+        self.maybe_sync()
+        moved, in_use = [], {}
+        for m in self.index.list(type="task"):
+            try:
+                pr = _parse(self._resolve(m["path"])[1].read_bytes(), m["path"]).properties
+            except (NoteError, OSError):
+                continue
+            cat = str(pr.get("category") or "")
+            if not cat:
+                continue
+            if cat in rename and rename[cat] != cat:
+                moved.append((m["path"], rename[cat]))
+            elif cat not in names and pr.get("state") != "done":
+                in_use.setdefault(cat, []).append(m["title"])
+        if in_use:
+            raise NoteError("category_in_use", "끝나지 않은 일정이 쓰는 구분은 뺄 수 없습니다: " + ", ".join(in_use),
+                            fix="rename으로 다른 구분에 옮기거나, 목록에 남겨 두세요.",
+                            details={"in_use": {k: v[:5] for k, v in in_use.items()}})
+        try:
+            saved = self.sched.set_categories(categories)
+        except ValueError as e:
+            raise NoteError("bad_request", str(e)) from None
+        for path, new in moved:
+            self.update_task(agent, task=path, extra={"category": new}, memo="구분 이름 변경")
+        return {"ok": True, "categories": saved, "renamed_tasks": len(moved)}
 
     def postpone_task(self, agent: Agent, *, task: str, days: int, memo: str = "") -> dict[str, Any]:
         """일정을 미룬다. 기준(기한, 없으면 시작)이 이미 지났으면 오늘부터 센다.
@@ -699,8 +809,11 @@ class Vault:
         owner: str | None = None,
         query: str | None = None,
         include_done: bool = False,
+        category: str | None = None,
+        priority: str | None = None,
     ) -> dict[str, Any]:
-        """기간에 걸친 일정. 기간을 안 주면 이번 주. range='overdue'면 기한이 지났는데 안 끝난 일."""
+        """기간에 걸친 일정. 기간을 안 주면 이번 주. range='overdue'면 기한이 지났는데 안 끝난 일.
+        결과의 holidays는 기간 안 공휴일(공간의 거주 국가 기준)."""
         self.maybe_sync()
         today = self._now().date()
         overdue_only = range == "overdue"
@@ -737,12 +850,18 @@ class Vault:
                 continue
             if query and not all(q.lower() in m["title"].lower() for q in query.split()):
                 continue
+            if category and str(pr.get("category") or "") != category:
+                continue
+            if priority and str(pr.get("priority") or "normal") != priority:
+                continue
             span = task_span(pr)
             if not span:
                 continue
             row = {
                 "title": m["title"], "path": m["path"], "state": st,
-                **{k: _fmt(pr.get(k)) for k in ("date", "end", "due", "owner") if pr.get(k) not in (None, "")},
+                **{k: _fmt(pr.get(k)) for k in ("date", "end", "due", "owner", "number", "priority", "category",
+                                                 "internal_due", "estimated", "completed")
+                   if pr.get(k) not in (None, "", False)},
                 **{k: link_targets(pr.get(k))[0] for k in ("customer", "project") if link_targets(pr.get(k))},
                 "status": pr.get("status"),
             }
@@ -769,6 +888,10 @@ class Vault:
         }
         if not overdue_only and overdue:
             out["overdue"] = overdue
+        if not overdue_only and (hi - lo).days <= 400:
+            country = self.sched.country
+            out["country"] = country
+            out["holidays"] = holidays_between(country, lo, hi)
         return out
 
     # --- 사람의 검토 (승인 화면) ---

@@ -83,6 +83,10 @@ TYPES: dict[str, TypeSpec] = {
             "일정·할 일. 약속처럼 때가 정해진 일정은 date(시작)와 end(끝), 기한이 있는 할 일은 due. "
             "둘 중 하나는 꼭 있어야 한다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM. "
             "state는 todo·doing·done·hold. 담당은 owner(본인은 \"나\"). 이름: 고객사 + 대상 + 할 일 명사형 (예: A사 정기 점검). "
+            "선택 값: priority(low·normal·high·urgent), category(업무 구분, list_categories의 이름), "
+            "related(관련 노트 링크 목록), links(웹 주소 목록, 10개까지), internal_due(내부 취합 마감), "
+            "condition(마감 조건), done_check(완료 확인 문구), due_basis(user·source·rule·unknown), estimated(추정 기한이면 true). "
+            "number(업무 번호)와 completed(완료 시각)는 서버가 넣는다. "
             "자료에서 일정을 뽑는 규칙은 get_guidelines의 일정 항목. "
             "만들기·상태 변경·기간 조회는 create_task·update_task·list_schedule 도구를 쓴다."
         ),
@@ -116,19 +120,30 @@ TYPES: dict[str, TypeSpec] = {
 STATUS_VALUES = ("draft", "verified", "outdated")
 PROJECT_STATES = ("active", "done", "hold")
 TASK_STATES = ("todo", "doing", "done", "hold")
-# 날짜 값을 담는 속성 (task)
-DATE_PROPS = ("date", "end", "due")
+# 날짜 값을 담는 속성 (task). internal_due는 내부 취합 마감
+DATE_PROPS = ("date", "end", "due", "internal_due")
+TASK_PRIORITIES = ("low", "normal", "high", "urgent")  # 낮음·일반·중요·매우 중요
+PRIORITY_KO = {"low": "낮음", "normal": "일반", "high": "중요", "urgent": "매우 중요"}
+DUE_BASES = ("user", "source", "rule", "unknown")  # 사용자 지정·원문 명시·반복 규칙·출처 미확인
+DUE_BASIS_KO = {"user": "사용자 지정", "source": "원문 명시", "rule": "반복 규칙", "unknown": "출처 미확인"}
+# 일정의 글 값 (링크로 만들지 않는다)
+TASK_TEXT_PROPS = {"priority": 0, "category": 30, "condition": 500, "done_check": 500, "due_basis": 0}
+MAX_TASK_LINKS = 10
 
 # 서버만 쓰는 속성
-SERVER_PROPS = {"type", "status", "created", "updated", "author"}
+SERVER_PROPS = {"type", "status", "created", "updated", "author", "completed", "number"}
 # 에이전트가 쓸 수 있는 속성 (종류와 무관)
 AGENT_PROPS = {
     "summary", "aliases", "tags", "hubs", "applies_to", "related", "source",
     "project", "customer", "state", "period", "date", "end", "due", "owner", "remind", "credentials", "replaced_by",
+    # 일정(task)
+    "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated",
 }
 ALL_PROPS = SERVER_PROPS | AGENT_PROPS
 # 날짜·작성자·상태는 링크로 만들지 않는다
-NO_LINK_PROPS = {"summary", "date", "end", "due", "remind", "period", "state", "credentials", "tags", "aliases"}
+NO_LINK_PROPS = {"summary", "date", "end", "due", "remind", "period", "state", "credentials", "tags", "aliases",
+                 "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated",
+                 "completed", "number"}
 
 
 # 서버가 노트 맨 앞에 넣는 Bases 뷰 (90-meta/*.base). 목록은 손으로 쓰지 않는다.

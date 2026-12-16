@@ -1,0 +1,116 @@
+import re
+
+import pytest
+
+from note_server.core.errors import NoteError, Problems
+from note_server.core.schedule_settings import holidays_between
+
+from .test_review import PW, _client
+
+
+def test_holidays_kr_and_other_country():
+    from datetime import date
+
+    kr = {h["date"]: h["name"] for h in holidays_between("KR", date(2026, 2, 1), date(2026, 3, 5))}
+    assert kr["2026-02-17"] == "설날" and "대체" in kr["2026-03-02"]
+    us = {h["date"] for h in holidays_between("US", date(2026, 7, 1), date(2026, 7, 31))}
+    assert "2026-07-03" in us or "2026-07-04" in us
+    assert holidays_between("", date(2026, 1, 1), date(2026, 12, 31)) == []
+
+
+def test_task_new_fields_number_and_completed(vault, full):
+    r = vault.create(full, type="task", title="A사 견적서 보내기", properties={
+        "due": "2026-12-18", "priority": "high", "category": "업무", "internal_due": "2026-12-17",
+        "condition": "결재 후", "done_check": "회신 확인", "due_basis": "source", "estimated": True,
+        "links": ["https://example.com/a", "[요청 메일](https://mail.example.com/x)"],
+        "related": ["[[A사 차세대 시스템 구축]]"], "project": "[[A사 차세대 시스템 구축]]",
+    }, sections={"내용": "x"})
+    assert r["filled_by_server"]["number"] == 1
+    r2 = vault.create(full, type="task", title="둘째 일", properties={"due": "2026-12-19"}, sections={"내용": "x"})
+    assert r2["filled_by_server"]["number"] == 2
+    n = vault.read("A사 견적서 보내기")["properties"]
+    assert n["priority"] == "high" and n["customer"] == "[[A사]]" and n["number"] == 1
+    # 없는 구분, 잘못된 링크·중요도
+    with pytest.raises(Problems) as e:
+        vault.create(full, type="task", title="셋째 일", properties={
+            "due": "2026-12-19", "category": "없는구분", "links": ["ftp://x"], "priority": "top"},
+            sections={"내용": "x"})
+    codes = {p.code for p in e.value.items}
+    assert {"unknown_category", "bad_property"} <= codes
+    assert vault.create(full, type="task", title="넷째 일", properties={"due": "2026-12-19"},
+                        sections={"내용": "x"})["filled_by_server"]["number"] == 3  # 실패한 것은 번호를 안 씀
+    # 완료 시각
+    vault.update_task(full, task="둘째 일", state="done")
+    assert vault.read("둘째 일")["properties"].get("completed")
+    vault.update_task(full, task="둘째 일", state="todo")
+    p = vault.read("둘째 일")
+    assert "completed" not in p["properties"] and "done → todo" in p["body"]
+    # 목록 필터·필드·공휴일
+    out = vault.schedule(start="2026-12-14", end="2026-12-31", category="업무")
+    assert [i["title"] for i in out["items"]] == ["A사 견적서 보내기"]
+    it = out["items"][0]
+    assert it["priority"] == "high" and it["number"] == 1 and it["estimated"] is True
+    assert {"date": "2026-12-25", "name": "기독탄신일"} in out["holidays"]
+    # 편집 충돌
+    with pytest.raises(NoteError) as c:
+        vault.update_task(full, task="둘째 일", extra={"priority": "low"}, base_hash="old")
+    assert c.value.code == "conflict"
+
+
+def test_set_categories_rename_and_in_use(vault, full):
+    vault.create(full, type="task", title="회의 준비", properties={"due": "2099-01-05", "category": "회의"},
+                 sections={"내용": "x"})
+    with pytest.raises(NoteError) as e:
+        vault.set_categories(full, [{"name": "업무"}], {})
+    assert e.value.code == "category_in_use"
+    r = vault.set_categories(full, [{"name": "업무", "color": "#112233"}, {"name": "미팅"}], {"회의": "미팅"})
+    assert r["renamed_tasks"] == 1 and vault.read("회의 준비")["properties"]["category"] == "미팅"
+    assert vault.sched.color_of("업무") == "#112233"
+
+
+def test_edit_and_settings_pages(vault, full, tmp_path):
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/schedule"})
+    page = c.get("/schedule/edit", params={"d": "2026-12-21"}).text
+    assert "새 일정" in page and 'value="2026-12-21"' in page and "A사 차세대 시스템 구축" in page  # 프로젝트 목록
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    r = c.post("/schedule/edit", data={
+        "csrf": csrf, "path": "", "version": "", "back": "/schedule?view=day&d=2026-12-21",
+        "title": "B사 점검", "state": "todo", "priority": "urgent", "category": "업무", "due_d": "2026-12-21",
+        "due_t": "15:00", "project": "A사 차세대 시스템 구축", "related_add": "데이터베이스",
+        "links": "https://example.com", "estimated": "true", "details": "정기 점검"})
+    assert "B사 점검: 추가(#1)" in r.text
+    n = vault.read("B사 점검")
+    pr = n["properties"]
+    assert pr["due"] == "2026-12-21T15:00" and pr["priority"] == "urgent" and pr["related"] == ["[[데이터베이스]]"]
+    assert pr["customer"] == "[[A사]]" and pr["estimated"] is True
+    # 편집: 버전이 맞으면 저장, 다르면 충돌
+    page = c.get("/schedule/edit", params={"path": n["path"]}).text
+    ver = re.search(r'name="version" value="([^"]+)"', page).group(1)
+    base = {"csrf": csrf, "path": n["path"], "back": "/schedule", "state": "doing", "priority": "urgent",
+            "category": "개인", "due_d": "2026-12-22", "due_t": "", "project": "A사 차세대 시스템 구축",
+            "customer": "A사", "related": "데이터베이스", "links": ""}
+    r = c.post("/schedule/edit", data={**base, "version": ver})
+    assert "B사 점검: 저장" in r.text
+    pr = vault.read("B사 점검")["properties"]
+    assert pr["state"] == "doing" and pr["category"] == "개인" and "links" not in pr and str(pr["due"]) == "2026-12-22"
+    r = c.post("/schedule/edit", data={**base, "version": ver, "state": "hold"})
+    assert "바뀌었습니다" in r.text
+    # 화면: 구분 칩·번호·공휴일
+    month = c.get("/schedule", params={"view": "month", "d": "2026-12-01"}).text
+    assert "기독탄신일" in month and "B사 점검" in month
+    day = c.get("/schedule", params={"view": "day", "d": "2026-12-22", "cat": "개인"}).text
+    assert "#1" in day and "개인" in day
+    assert "B사 점검" not in c.get("/schedule", params={"view": "day", "d": "2026-12-22", "cat": "업무"}).text
+    # 설정: 나라 바꾸기, 구분 이름 바꾸기
+    s = c.get("/schedule/settings").text
+    assert "대한민국" in s
+    c.post("/schedule/settings", data={"csrf": csrf, "action": "country", "country": "JP"})
+    assert vault.sched.country == "JP"
+    assert "기독탄신일" not in c.get("/schedule", params={"view": "month", "d": "2026-12-01"}).text
+    r = c.post("/schedule/settings", data={
+        "csrf": csrf, "action": "categories", "old": ["업무", "회의", "개인", ""],
+        "name": ["업무", "회의", "사적", "점검"], "color": ["#2f5d50", "#6f8fb8", "#c9a56a", "#aa3300"]})
+    assert "일정 1건 이름 변경" in r.text
+    assert [x["name"] for x in vault.sched.categories()] == ["업무", "회의", "사적", "점검"]
+    assert vault.read("B사 점검")["properties"]["category"] == "사적"

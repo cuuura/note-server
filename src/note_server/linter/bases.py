@@ -124,6 +124,12 @@ properties:
     displayName: 상태
   owner:
     displayName: 담당
+  number:
+    displayName: 번호
+  category:
+    displayName: 구분
+  priority:
+    displayName: 중요도
 views:
   - type: table
     name: 오늘
@@ -201,8 +207,11 @@ views:
   - type: table
     name: 전체
     order:
+      - number
       - file.name
       - state
+      - category
+      - priority
       - formula.일자
       - end
       - due

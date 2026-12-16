@@ -12,6 +12,10 @@ from .schedule import day_of, parse_remind, parse_when
 from .schema import (
     ALL_PROPS,
     DATE_PROPS,
+    DUE_BASES,
+    MAX_TASK_LINKS,
+    TASK_PRIORITIES,
+    TASK_TEXT_PROPS,
     NO_LINK_PROPS,
     PROJECT_STATES,
     STATUS_VALUES,
@@ -48,6 +52,16 @@ def check_title(title: str, *, dated: bool) -> list[NoteError]:
     return errs
 
 
+_MDLINK = re.compile(r"^\[([^\]]{1,100})\]\((https?://[^\s)]{1,2000})\)$")
+
+
+def task_link_ok(v: str) -> bool:
+    v = v.strip()
+    m = _MDLINK.match(v)
+    url = m.group(2) if m else v
+    return bool(re.match(r"^https?://[^\s]{1,2000}$", url))
+
+
 def _check_task(pr: dict) -> list[NoteError]:
     errs = []
     if pr.get("state") not in (None, *TASK_STATES):
@@ -76,6 +90,31 @@ def _check_task(pr: dict) -> list[NoteError]:
             errs.append(NoteError("bad_date", "end는 date(시작)가 있을 때만 씁니다.", details={"property": "end"}))
         elif end and end < start:
             errs.append(NoteError("bad_date", "end가 date보다 앞섭니다.", details={"property": "end"}))
+    for k, limit in TASK_TEXT_PROPS.items():
+        v = pr.get(k)
+        if v in (None, ""):
+            continue
+        if not isinstance(v, str):
+            errs.append(NoteError("bad_property", f"'{k}'는 글 한 줄입니다.", details={"property": k}))
+        elif limit and len(v) > limit:
+            errs.append(NoteError("bad_property", f"'{k}'는 {limit}자까지입니다.", details={"property": k}))
+    if pr.get("priority") not in (None, "", *TASK_PRIORITIES):
+        errs.append(NoteError("bad_property", f"priority는 {', '.join(TASK_PRIORITIES)} 중 하나입니다.",
+                              details={"property": "priority"}))
+    if pr.get("due_basis") not in (None, "", *DUE_BASES):
+        errs.append(NoteError("bad_property", f"due_basis는 {', '.join(DUE_BASES)} 중 하나입니다.",
+                              details={"property": "due_basis"}))
+    if pr.get("estimated") not in (None, True, False):
+        errs.append(NoteError("bad_property", "estimated는 true 또는 false입니다.", details={"property": "estimated"}))
+    links = pr.get("links")
+    if links not in (None, "", []):
+        items = links if isinstance(links, list) else [links]
+        bad = [x for x in items if not isinstance(x, str) or not task_link_ok(x)]
+        if bad or len(items) > MAX_TASK_LINKS:
+            errs.append(NoteError(
+                "bad_property", f"links는 http(s) 주소 목록입니다(최대 {MAX_TASK_LINKS}개, 주소 2000자, 이름 100자).",
+                fix="'https://…' 또는 '[이름](https://…)'로 쓰세요.", details={"property": "links"},
+            ))
     if pr.get("remind") not in (None, ""):
         try:
             parse_remind(pr.get("remind"))

@@ -14,7 +14,9 @@ from urllib.parse import quote, urlencode
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
-from ..core.errors import NoteError
+from ..core.errors import NoteError, Problems
+from ..core.schema import CUSTOMERS, DUE_BASIS_KO, PRIORITY_KO, PROJECTS, TASK_PRIORITIES
+from ..core.schedule_settings import country_name, supported_countries
 from ..core.vault import Agent
 from .review import COOKIE, ReviewApp, _csrf
 
@@ -66,9 +68,27 @@ def _cls(it: dict) -> str:
     return "late" if it.get("overdue") else it["state"]
 
 
+class _Filtered:
+    """보기 함수들이 부르는 vault.schedule에 화면 필터(구분·검색어)를 덧붙인다."""
+
+    def __init__(self, vault, flt: dict):
+        self._v, self._f = vault, flt
+
+    def schedule(self, **kw):
+        return self._v.schedule(**{**self._f, **kw})
+
+    def __getattr__(self, name):
+        return getattr(self._v, name)
+
+
+def _hol(data: dict) -> dict[date, str]:
+    return {date.fromisoformat(h["date"]): h["name"] for h in data.get("holidays") or []}
+
+
 class SchedulePage:
     def __init__(self, review: ReviewApp):
         self.r = review
+        self._colors: dict[str, str] = {}
 
     # --- 조각 ---
     def _hidden(self, sid: str, it: dict, back: str) -> str:
@@ -91,28 +111,50 @@ class SchedulePage:
     def _link(self, it: dict) -> str:
         return f'/notes/view?path={quote(it["path"])}'
 
+    def _cstyle(self, it: dict) -> str:
+        c = self._colors.get(it.get("category") or "")
+        return f' style="border-left:3px solid {c}"' if c else ""
+
     def _chip(self, it: dict) -> str:
         t = _time(it.get("date")) or _time(it.get("due"))
-        return (f'<a class="ev {_cls(it)}" href="{self._link(it)}" title="{html.escape(it["title"])}">'
-                + (f"<i>{t}</i>" if t else "") + f'{html.escape(it["title"])}</a>')
+        pri = "❗" if it.get("priority") in ("high", "urgent") else ""
+        return (f'<a class="ev {_cls(it)}"{self._cstyle(it)} href="{self._link(it)}" title="{html.escape(it["title"])}">'
+                + (f"<i>{t}</i>" if t else "") + f'{pri}{html.escape(it["title"])}</a>')
+
+    def _tags(self, it: dict) -> str:
+        """구분·중요도·추정 표시."""
+        out = ""
+        cat = it.get("category")
+        if cat:
+            c = self._colors.get(cat) or "#8a948f"
+            out += f'<span class="pill cat" style="border-left:3px solid {c}">{html.escape(cat)}</span>'
+        pr = it.get("priority")
+        if pr and pr != "normal":
+            out += f'<span class="pill pr-{pr}">{PRIORITY_KO.get(pr, pr)}</span>'
+        if it.get("estimated"):
+            out += '<span class="pill est">추정</span>'
+        return out
 
     def _meta(self, it: dict) -> str:
-        bits = [_when(it), it.get("owner") and f"담당 {it['owner']}", it.get("customer"), it.get("project")]
-        return html.escape(" · ".join(x for x in bits if x))
+        bits = [it.get("number") and f"#{it['number']}", _when(it),
+                it.get("internal_due") and f"내부 마감 {_md(it['internal_due'])}",
+                it.get("owner") and f"담당 {it['owner']}", it.get("customer"), it.get("project")]
+        return html.escape(" · ".join(str(x) for x in bits if x))
 
     def _row(self, it: dict, sid: str, back: str) -> str:
         late = '<span class="pill late">기한 지남</span>' if it.get("overdue") else ""
-        return (f'<div class="card task {_cls(it)}"><div class="row"><a href="{self._link(it)}"><b>'
-                f'{html.escape(it["title"])}</b></a><span class="pills">{late}'
+        edit = f'<a class="gh edit" href="/schedule/edit?path={quote(it["path"])}&amp;back={quote(back)}">편집</a>'
+        return (f'<div class="card task {_cls(it)}"{self._cstyle(it)}><div class="row"><a href="{self._link(it)}"><b>'
+                f'{html.escape(it["title"])}</b></a><span class="pills">{self._tags(it)}{late}'
                 f'<span class="pill st-{it["state"]}">{STATE_KO.get(it["state"], it["state"])}</span></span></div>'
-                f'<div class="tiny">{self._meta(it)}</div>{self._actions(it, sid, back)}</div>')
+                f'<div class="tiny">{self._meta(it)}</div><div class="arow">{self._actions(it, sid, back)}{edit}</div></div>')
 
     def _kcard(self, it: dict, sid: str, back: str) -> str:
         late = '<span class="pill late">기한 지남</span>' if it.get("overdue") else ""
         return (f'<div class="kcard {_cls(it)}" draggable="true" data-path="{html.escape(it["path"])}">'
-                f'<div class="row"><a href="{self._link(it)}">{html.escape(it["title"])}</a>'
-                f'{self._actions(it, sid, back, compact=True)}</div>'
-                f'<div class="tiny">{late}{self._meta(it)}</div></div>')
+                f'<div class="row"><a href="/schedule/edit?path={quote(it["path"])}&amp;back={quote(back)}">'
+                f'{html.escape(it["title"])}</a>{self._actions(it, sid, back, compact=True)}</div>'
+                f'<div class="tiny">{self._tags(it)}{late}{self._meta(it)}</div></div>')
 
     def _board(self, vault, today: date, sid: str, back: str) -> str:
         data = vault.schedule(start=(today - timedelta(days=365)).isoformat(),
@@ -148,6 +190,7 @@ class SchedulePage:
         hi = nxt - timedelta(days=1)
         hi += timedelta(days=6 - hi.weekday())
         data = vault.schedule(start=lo.isoformat(), end=hi.isoformat(), include_done=True)
+        hol = _hol(data)
         by_day: dict[date, list] = {}
         for it in data["items"]:
             sp = _span(it)
@@ -165,20 +208,25 @@ class SchedulePage:
                 chips += f'<a class="more" href="/schedule?view=day&amp;d={d}">+{len(evs) - MAX_CHIPS}</a>'
             dots = "".join(f'<i class="dot {_cls(i)}"></i>' for i in evs[:4])
             cls = " ".join(x for x in ("out" if d.month != first.month else "", "today" if d == today else "",
-                                        "sun" if d.weekday() == 6 else "", "sat" if d.weekday() == 5 else "") if x)
+                                        "sun" if d.weekday() == 6 or d in hol else "",
+                                        "sat" if d.weekday() == 5 and d not in hol else "") if x)
             num = f'<span class="tn">{d.day}</span>' if d == today else str(d.day)
-            cells.append(f'<div class="cell {cls}"><a class="dn" href="/schedule?view=day&amp;d={d}">{num}</a>'
+            hn = f'<span class="hn" title="{html.escape(hol[d])}">{html.escape(hol[d])}</span>' if d in hol else ""
+            cells.append(f'<div class="cell {cls}"><a class="dn" href="/schedule?view=day&amp;d={d}">{num}</a>{hn}'
                          f'<div class="evs">{chips}</div><div class="dots">{dots}</div></div>')
             d += timedelta(days=1)
         head = "".join(f'<div class="wh{" sun" if i == 6 else " sat" if i == 5 else ""}">{w}</div>'
                        for i, w in enumerate(WD))
         # 휴대폰에선 칸이 좁아 아래에 이번 달 일정 목록을 같이 보여 준다
         agenda = []
-        for day in sorted(k for k in by_day if k.month == first.month):
+        for day in sorted({*(k for k in by_day if k.month == first.month), *(k for k in hol if k.month == first.month)}):
             rows = "".join(f'<li><a href="{self._link(i)}" class="{_cls(i)}">'
                            + (f"<i>{_time(i.get('date')) or _time(i.get('due'))}</i>" if _time(i.get("date")) or _time(i.get("due")) else "")
-                           + f'{html.escape(i["title"])}</a></li>' for i in by_day[day])
-            agenda.append(f'<div class="ag{" today" if day == today else ""}"><a class="agd" href="/schedule?view=day&amp;d={day}">'
+                           + f'{html.escape(i["title"])}</a></li>' for i in by_day.get(day, []))
+            if day in hol:
+                rows = f'<li class="hli">{html.escape(hol[day])}</li>' + rows
+            agenda.append(f'<div class="ag{" today" if day == today else ""}{" sun" if day in hol else ""}">'
+                          f'<a class="agd" href="/schedule?view=day&amp;d={day}">'
                           f'{day.day}<small>{WD[day.weekday()]}</small></a><ul>{rows}</ul></div>')
         ag = f'<div class="agenda">{"".join(agenda) or "<p class=none>이번 달 일정이 없어요</p>"}</div>'
         return f'<div class="month">{head}{"".join(cells)}</div>{ag}'
@@ -186,6 +234,7 @@ class SchedulePage:
     def _week(self, vault, anchor: date, today: date, sid: str, back: str) -> str:
         mon = anchor - timedelta(days=anchor.weekday())
         data = vault.schedule(start=mon.isoformat(), end=(mon + timedelta(days=6)).isoformat(), include_done=True)
+        hol = _hol(data)
         cols = []
         for i in range(7):
             d = mon + timedelta(days=i)
@@ -197,17 +246,22 @@ class SchedulePage:
                 + f'<b>{html.escape(it["title"])}</b><small>{STATE_KO.get(it["state"], "")}'
                 + (" · 기한 지남" if it.get("overdue") else "") + "</small></a>"
                 for it in evs) or '<p class="none">—</p>'
-            cls = " ".join(x for x in ("today" if d == today else "", "sun" if i == 6 else "", "sat" if i == 5 else "") if x)
+            cls = " ".join(x for x in ("today" if d == today else "", "sun" if i == 6 or d in hol else "",
+                                        "sat" if i == 5 and d not in hol else "") if x)
+            hn = f'<span class="hn">{html.escape(hol[d])}</span>' if d in hol else ""
             cols.append(f'<section class="wcol {cls}"><a class="wd" href="/schedule?view=day&amp;d={d}">'
-                        f'<small>{WD[i]}</small><b>{d.day}</b></a>{cards}</section>')
+                        f'<small>{WD[i]}</small><b>{d.day}</b></a>{hn}{cards}</section>')
         return f'<div class="week">{"".join(cols)}</div>'
 
     def _day(self, vault, anchor: date, today: date, sid: str, back: str) -> str:
         data = vault.schedule(start=anchor.isoformat(), end=anchor.isoformat(), include_done=True)
         items = sorted(data["items"], key=lambda it: (it["state"] == "done",
                                                        _time(it.get("date")) or _time(it.get("due")) or "99"))
+        hol = _hol(data).get(anchor)
+        banner = f'<p class="holbar">🎌 {html.escape(hol)}</p>' if hol else ""
         rows = "".join(self._row(i, sid, back) for i in items) or '<p class="none">이 날 일정이 없어요.</p>'
-        return f'<div class="inner">{rows}</div>'
+        add = f'<p><a class="gh addbtn" href="/schedule/edit?d={anchor}">+ 이 날짜로 일정 추가</a></p>'
+        return f'<div class="inner">{banner}{rows}{add}</div>'
 
     # --- 화면 ---
     async def index(self, request: Request) -> Response:
@@ -231,13 +285,21 @@ class SchedulePage:
         elif q.get("ok"):
             notice = f'<p class="flash">✓ {html.escape(q["ok"][:200])}</p>'
 
-        vault = self.r.vault_for(user)
-        vault.maybe_sync()
-        today = vault._now().date()
+        raw = self.r.vault_for(user)
+        raw.maybe_sync()
+        today = raw._now().date()
         view = q.get("view") if q.get("view") in VIEWS else "month"
         anchor = _d(q.get("d")) or today
         anchor = min(max(anchor, date(1, 2, 1)), date(9999, 11, 30))
-        back = "/schedule?" + urlencode({"view": view, "d": anchor.isoformat()})
+        cats = raw.sched.categories()
+        self._colors = {c["name"]: c.get("color") or "" for c in cats}
+        cat = q.get("cat", "") if q.get("cat", "") in self._colors else ""
+        text = q.get("q", "").strip()[:60]
+        flt = {k: v for k, v in (("category", cat), ("query", text)) if v}
+        fparams = {k: v for k, v in (("cat", cat), ("q", text)) if v}
+        fq = ("&amp;" + html.escape(urlencode(fparams))) if fparams else ""
+        vault = _Filtered(raw, flt)
+        back = "/schedule?" + urlencode({"view": view, "d": anchor.isoformat(), **fparams})
 
         if view == "month":
             title = f"{anchor.year}년 {anchor.month}월"
@@ -258,16 +320,25 @@ class SchedulePage:
         open_n = len(vault.schedule(start=(today - timedelta(days=365)).isoformat(),
                                     end=(today + timedelta(days=365)).isoformat())["items"])
 
-        seg = "".join(f'<a class="{"on" if k == view else ""}" href="/schedule?view={k}&amp;d={anchor}">{v}</a>'
+        seg = "".join(f'<a class="{"on" if k == view else ""}" href="/schedule?view={k}&amp;d={anchor}{fq}">{v}</a>'
                       for k, v in VIEWS.items())
         nav = ""
         if prev:
-            nav = (f'<div class="pager"><a class="ib" aria-label="이전" href="/schedule?view={view}&amp;d={prev}">‹</a>'
-                   f'<a class="ib" aria-label="다음" href="/schedule?view={view}&amp;d={nxt}">›</a>'
-                   f'<a class="today-btn" href="/schedule?view={view}">오늘</a></div>')
+            nav = (f'<div class="pager"><a class="ib" aria-label="이전" href="/schedule?view={view}&amp;d={prev}{fq}">‹</a>'
+                   f'<a class="ib" aria-label="다음" href="/schedule?view={view}&amp;d={nxt}{fq}">›</a>'
+                   f'<a class="today-btn" href="/schedule?view={view}{fq}">오늘</a></div>')
+        opts = '<option value="">모든 구분</option>' + "".join(
+            f'<option{" selected" if c["name"] == cat else ""}>{html.escape(c["name"])}</option>' for c in cats)
+        filt = (f'<form class="sfilter" method="get" action="/schedule"><input type="hidden" name="view" value="{view}">'
+                f'<input type="hidden" name="d" value="{anchor}"><select name="cat" aria-label="업무 구분">{opts}</select>'
+                f'<input type="search" name="q" value="{html.escape(text)}" placeholder="제목 검색" aria-label="제목 검색">'
+                '<button class="gh">거르기</button>'
+                + (f'<a class="gh" href="/schedule?view={view}&amp;d={anchor}">필터 지우기</a>' if fparams else "")
+                + f'<span class="sp"></span><a class="gh" href="/schedule/settings">구분·공휴일 설정</a>'
+                f'<a class="pri addbtn" href="/schedule/edit?d={anchor}">+ 일정</a></form>')
         head = (f'<div class="shead"><div class="st"><h1>{title}</h1><span class="sum">미완료 {open_n}건'
                 + (f' · <b class="lt">기한 지남 {len(late)}건</b>' if late else "") + f'</span></div>{nav}'
-                f'<div class="seg">{seg}</div></div>')
+                f'<div class="seg">{seg}</div></div>{filt}')
         lateblk = ""
         if late and view in ("month", "week", "day"):
             rows = "".join(self._row(i, sid, back) for i in late[:20])
@@ -283,7 +354,8 @@ class SchedulePage:
         else:
             body = self._board(vault, today, sid, back)
         main = (f'<div class="sched v-{view}">{head}{notice}{lateblk}{body}'
-                '<p class="foot">일정 추가와 다른 변경은 에이전트에게 말해 주세요. 칸반은 카드를 끌거나 ⋯ 버튼으로 옮겨요.</p>'
+                '<p class="foot">일정은 여기서 추가·편집하거나 에이전트에게 말해 주세요. 칸반은 카드를 끌거나 ⋯ 버튼으로 옮겨요. '
+                f'공휴일: {html.escape(country_name(raw.sched.country) or "표시 안 함")}</p>'
                 '</div><script src="/notes/viewer.js" defer></script>')
         return self.r.ui(request, user, "일정", main, tab="schedule")
 
@@ -299,6 +371,10 @@ class SchedulePage:
         qs = {"view": view if view in VIEWS else "month"}
         if d:
             qs["d"] = d.isoformat()
+        for k in ("cat", "q"):
+            v = (p.get(k) or [""])[0][:60]
+            if v:
+                qs[k] = v
         return "/schedule?" + urlencode(qs)
 
     def _act(self, user, path: str, action: str) -> str:
@@ -317,5 +393,276 @@ class SchedulePage:
         title = r["path"].rsplit("/", 1)[-1].removesuffix(".md")
         return f"{title}: {ACTIONS[action]}"
 
+
+    # --- 일정 추가·편집 (/schedule/edit) ---
+    @staticmethod
+    def _split_when(v) -> tuple[str, str]:
+        if v in (None, ""):
+            return "", ""
+        v = v.isoformat() if hasattr(v, "isoformat") else str(v)
+        return v[:10], (v[11:16] if len(v) > 10 else "")
+
+    @staticmethod
+    def _join_when(d: str, t: str) -> str:
+        d, t = (d or "").strip(), (t or "").strip()
+        if not d:
+            return ""
+        return f"{d}T{t}" if t else d
+
+    def _titles(self, vault, folder: str | None = None) -> list[str]:
+        try:
+            return sorted(m["title"] for m in vault.index.list(folder=folder))[:3000]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _form(self, vault, sid: str, *, path: str, vals: dict, version: str, back: str, error: str = "") -> str:
+        from ..core.note import link_targets
+
+        e = html.escape
+
+        def v(k: str) -> str:
+            return e(str(vals.get(k) or ""))
+
+        def sel(name: str, options: list[tuple[str, str]], cur: str) -> str:
+            return f'<select name="{name}" id="f-{name}">' + "".join(
+                f'<option value="{e(k)}"{" selected" if k == cur else ""}>{e(lbl)}</option>' for k, lbl in options) + "</select>"
+
+        def row(label: str, inner: str, hint: str = "") -> str:
+            return (f'<div class="frow"><label>{label}</label><div>{inner}'
+                    + (f'<small class="tiny">{hint}</small>' if hint else "") + "</div></div>")
+
+        cats = [("", "(없음)")] + [(c["name"], c["name"]) for c in vault.sched.categories()]
+        if vals.get("category") and vals["category"] not in dict(cats):
+            cats.append((vals["category"], vals["category"] + " (목록에 없음)"))
+        sd, stt = self._split_when(vals.get("date"))
+        ed, _ = self._split_when(vals.get("end"))
+        dd, dt = self._split_when(vals.get("due"))
+        idd, _ = self._split_when(vals.get("internal_due"))
+        rel = "\n".join(link_targets(vals.get("related")))
+        links = vals.get("links") or []
+        links = "\n".join(links if isinstance(links, list) else [str(links)])
+        cust = (link_targets(vals.get("customer")) or [""])[0]
+        proj = (link_targets(vals.get("project")) or [""])[0]
+        new = not path
+        title = (row("제목", f'<input name="title" value="{v("title")}" required maxlength="200" '
+                            'placeholder="고객사 + 대상 + 할 일 (예: A사 정기 점검)">') if new else "")
+        dl = ('<datalist id="dl-cust">' + "".join(f'<option value="{e(t)}">' for t in self._titles(vault, CUSTOMERS))
+              + '</datalist><datalist id="dl-proj">' + "".join(f'<option value="{e(t)}">' for t in self._titles(vault, PROJECTS))
+              + '</datalist><datalist id="dl-all">' + "".join(f'<option value="{e(t)}">' for t in self._titles(vault))
+              + "</datalist>")
+        err = f'<p class="flash err">{e(error)}</p>' if error else ""
+        return (f'<form method="post" action="/schedule/edit" class="tform">{err}'
+                f'<input type="hidden" name="csrf" value="{_csrf(sid)}"><input type="hidden" name="path" value="{e(path)}">'
+                f'<input type="hidden" name="version" value="{e(version)}"><input type="hidden" name="back" value="{e(back)}">'
+                + title
+                + '<h3 class="sec">일정</h3>'
+                + row("시작", f'<input type="date" name="date_d" value="{sd}"><input type="time" name="date_t" value="{stt}">',
+                      "약속·작업일. 기한만 있는 할 일이면 비워 두세요.")
+                + row("끝", f'<input type="date" name="end_d" value="{ed}">', "여러 날에 걸칠 때")
+                + row("기한", f'<input type="date" name="due_d" value="{dd}"><input type="time" name="due_t" value="{dt}">')
+                + row("내부 마감", f'<input type="date" name="internal_due" value="{idd}">', "내부 취합 마감")
+                + row("마감 조건", f'<input name="condition" value="{v("condition")}" maxlength="500" placeholder="예: 결재 완료 후 발송">')
+                + row("마감 근거", sel("due_basis", [("", "(없음)")] + list(DUE_BASIS_KO.items()), str(vals.get("due_basis") or ""))
+                      + f'<label class="chk"><input type="checkbox" name="estimated" value="true"'
+                        f'{" checked" if vals.get("estimated") in (True, "true") else ""}> 추정 기한</label>')
+                + row("알림", f'<input name="remind" value="{v("remind")}" placeholder="비우면 기본 · 예: 2h, 1d · none">')
+                + '<h3 class="sec">내용</h3>'
+                + row("상태", sel("state", list(STATE_KO.items()), str(vals.get("state") or "todo")))
+                + row("중요도", sel("priority", [(k, PRIORITY_KO[k]) for k in TASK_PRIORITIES], str(vals.get("priority") or "normal")))
+                + row("구분", sel("category", cats, str(vals.get("category") or "")),
+                      '<a href="/schedule/settings">구분 목록 고치기</a>')
+                + row("담당", f'<input name="owner" value="{v("owner")}" placeholder="본인은 나">')
+                + row("고객사", f'<input name="customer" value="{e(cust)}" list="dl-cust" placeholder="기존 고객사 노트">')
+                + row("프로젝트", f'<input name="project" value="{e(proj)}" list="dl-proj" placeholder="기존 프로젝트 노트">')
+                + row("관련 노트", f'<input name="related_add" list="dl-all" placeholder="노트 이름 찾아 넣기">'
+                                 f'<textarea name="related" rows="3" placeholder="한 줄에 하나">{e(rel)}</textarea>',
+                      "위 칸에서 고른 노트는 저장할 때 아래 목록에 더해져요.")
+                + row("링크", f'<textarea name="links" rows="2" placeholder="https://… 또는 [이름](https://…) 한 줄에 하나">{e(links)}</textarea>',
+                      "10개까지")
+                + row("완료 확인 문구", f'<input name="done_check" value="{v("done_check")}" maxlength="500" '
+                                    'placeholder="예: 회신 메일 받았는지 확인">')
+                + (row("내용", f'<textarea name="details" rows="4">{v("details")}</textarea>') if new
+                   else row("변경 메모", '<input name="memo" placeholder="진행 기록에 남길 한 줄(선택)">'))
+                + f'<div class="acts fbar"><button class="pri">{"추가" if new else "저장"}</button>'
+                f'<a class="gh" href="{e(back)}">취소</a></div></form>{dl}')
+
+    def _collect(self, form) -> tuple[dict, list[str]]:
+        """폼 값 → (값, 관련 노트 목록)."""
+        g = lambda k: str(form.get(k, "") or "").strip()  # noqa: E731
+        related = [x.strip().removeprefix("[[").removesuffix("]]") for x in g("related").splitlines() if x.strip()]
+        if g("related_add") and g("related_add") not in related:
+            related.append(g("related_add"))
+        vals = {
+            "title": g("title"), "state": g("state") or "todo", "priority": g("priority") or "normal",
+            "category": g("category"), "owner": g("owner"), "customer": g("customer"), "project": g("project"),
+            "date": self._join_when(g("date_d"), g("date_t")), "end": g("end_d"),
+            "due": self._join_when(g("due_d"), g("due_t")), "internal_due": g("internal_due"),
+            "condition": g("condition"), "done_check": g("done_check"), "due_basis": g("due_basis"),
+            "estimated": g("estimated") == "true", "remind": g("remind"),
+            "links": [x.strip() for x in g("links").splitlines() if x.strip()],
+            "related": [f"[[{x}]]" for x in related], "details": g("details"), "memo": g("memo"),
+        }
+        return vals, related
+
+    async def edit(self, request: Request) -> Response:
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/schedule")
+        sid = request.cookies.get(COOKIE, "")
+        vault = self.r.vault_for(user)
+        vault.maybe_sync()
+        q = request.query_params
+        error = ""
+        if request.method == "POST":
+            form = await request.form()
+            path, back = str(form.get("path", "")), self._back(str(form.get("back", "")))
+            vals, _ = self._collect(form)
+            version = str(form.get("version", ""))
+            if not self.r._check_csrf(sid, form):
+                error = "요청이 만료됐습니다. 다시 시도해 주세요."
+            else:
+                try:
+                    msg = self._save(user, vault, path, vals, version)
+                    sep = "&" if "?" in back else "?"
+                    return RedirectResponse(f"{back}{sep}ok={quote(msg)}", status_code=303)
+                except Problems as p:
+                    error = " / ".join(x.message for x in p.items)
+                except NoteError as ex:
+                    error = ex.message + (f" {ex.fix}" if ex.fix else "")
+        else:
+            path = q.get("path", "")
+            back = self._back(q.get("back", "") or (f"/schedule?view=day&d={q.get('d')}" if _d(q.get("d")) else ""))
+            version = ""
+            if path:
+                try:
+                    n = vault.read(path)
+                except NoteError as ex:
+                    return self.r.ui(request, user, "일정", f'<div class="inner"><p class="flash err">{html.escape(ex.message)}</p></div>',
+                                     tab="schedule", status=404)
+                if n["properties"].get("type") != "task":
+                    return self.r.ui(request, user, "일정", '<div class="inner"><p class="flash err">일정 노트가 아닙니다.</p></div>',
+                                     tab="schedule", status=400)
+                path, version = n["path"], n["version"]
+                vals = {**n["properties"], "title": n["title"]}
+            else:
+                d = _d(q.get("d"))
+                vals = {"state": "todo", "priority": "normal", "due": d.isoformat() if d else ""}
+        if path:
+            head_title = html.escape(str(vals.get("title") or path.rsplit("/", 1)[-1].removesuffix(".md")))
+            no = vals.get("number")
+            head = (f'<div class="shead"><div class="st"><h1>{head_title}</h1>'
+                    + (f'<span class="sum">#{no}</span>' if no else "")
+                    + f'</div><a class="gh" href="{self._link({"path": path})}">노트 보기</a></div>')
+        else:
+            head = '<div class="shead"><div class="st"><h1>새 일정</h1></div></div>'
+        main = (f'<div class="inner sched-edit">{head}'
+                + self._form(vault, sid, path=path, vals=vals, version=version, back=back, error=error) + "</div>")
+        return self.r.ui(request, user, "일정 편집", main, tab="schedule")
+
+    def _save(self, user, vault, path: str, vals: dict, version: str) -> str:
+        who = Agent(user.username, "full")
+        extra = {k: vals[k] for k in ("priority", "category", "internal_due", "condition", "done_check", "due_basis",
+                                      "project", "customer")}
+        extra["estimated"] = True if vals["estimated"] else ""
+        extra["links"] = vals["links"] or ""
+        extra["related"] = vals["related"] or ""
+        if extra["priority"] == "normal":
+            extra["priority"] = ""  # 일반은 따로 적지 않는다
+        if path:
+            r = vault.update_task(who, task=path, state=vals["state"], date=vals["date"], end=vals["end"],
+                                  due=vals["due"], owner=vals["owner"], remind=vals["remind"],
+                                  memo=vals["memo"] or "일정 화면에서 편집", extra=extra, base_hash=version or None)
+            title = r["path"].rsplit("/", 1)[-1].removesuffix(".md")
+            return f"{title}: {'바뀐 것 없음' if r.get('unchanged') else '저장'}"
+        if not vals["title"]:
+            raise NoteError("bad_request", "제목을 넣어 주세요.")
+        props = {"state": vals["state"]}
+        for k in ("date", "end", "due", "owner", "remind"):
+            if vals[k]:
+                props[k] = vals[k]
+        for k, val in extra.items():
+            if val not in ("", None, []):
+                props[k] = f"[[{val}]]" if k in ("project", "customer") else val
+        r = vault.create(who, type="task", title=vals["title"], properties=props,
+                         sections={"내용": vals["details"] or vals["title"]})
+        return f"{r['title']}: 추가(#{r['filled_by_server'].get('number')})"
+
+    # --- 설정 (/schedule/settings): 거주 국가(공휴일), 업무 구분 ---
+    async def settings(self, request: Request) -> Response:
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/schedule")
+        sid = request.cookies.get(COOKIE, "")
+        vault = self.r.vault_for(user)
+        notice = ""
+        if request.method == "POST":
+            form = await request.form()
+            if not self.r._check_csrf(sid, form):
+                notice = '<p class="flash err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
+            else:
+                try:
+                    msg = self._save_settings(user, vault, form)
+                    return RedirectResponse(f"/schedule/settings?ok={quote(msg)}", status_code=303)
+                except (NoteError, ValueError) as ex:
+                    notice = f'<p class="flash err">{html.escape(getattr(ex, "message", str(ex)))}</p>'
+        elif request.query_params.get("ok"):
+            notice = f'<p class="flash">✓ {html.escape(request.query_params["ok"][:200])}</p>'
+        e = html.escape
+        csrf = f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
+        cur = vault.sched.country
+        opts = '<option value="">공휴일 표시 안 함</option>' + "".join(
+            f'<option value="{c}"{" selected" if c == cur else ""}>{e(n)}{"" if n == c else f" ({c})"}</option>'
+            for c, n in supported_countries())
+        country = (f'<form method="post" class="card"><h3>거주 국가 (공휴일)</h3>{csrf}'
+                   f'<div class="row"><select name="country">{opts}</select>'
+                   '<button class="pri" name="action" value="country">저장</button></div>'
+                   '<p class="tiny">이 나라의 공휴일·대체공휴일·선거일이 달력에 자동으로 보이고, 에이전트가 날짜를 정할 때도 참고해요. '
+                   '회원마다 따로 정해요.</p></form>')
+        rows = "".join(
+            f'<div class="crow"><input type="hidden" name="old" value="{e(c["name"])}">'
+            f'<input name="name" value="{e(c["name"])}" maxlength="30" aria-label="이름">'
+            f'<input type="color" name="color" value="{e(c.get("color") or "#8a948f")}" aria-label="색">'
+            f'<label class="chk"><input type="checkbox" name="del" value="{e(c["name"])}"> 빼기</label></div>'
+            for c in vault.sched.categories())
+        rows += ('<div class="crow"><input type="hidden" name="old" value="">'
+                 '<input name="name" value="" maxlength="30" placeholder="새 구분 이름">'
+                 '<input type="color" name="color" value="#8a948f" aria-label="색"></div>')
+        cats = (f'<form method="post" class="card"><h3>업무 구분</h3>{csrf}{rows}'
+                '<div class="row"><button class="pri" name="action" value="categories">저장</button></div>'
+                '<p class="tiny">이름을 바꾸면 그 구분을 쓰던 일정도 함께 바뀌어요. 다른 구분과 같은 이름으로 바꾸면 합쳐져요. '
+                '끝나지 않은 일정이 쓰는 구분은 뺄 수 없어요. 30개까지.</p></form>')
+        main = (f'<div class="inner sched-set"><div class="shead"><div class="st"><h1>일정 설정</h1></div>'
+                f'<a class="gh" href="/schedule">일정으로</a></div>{notice}{country}{cats}</div>')
+        return self.r.ui(request, user, "일정 설정", main, tab="schedule")
+
+    def _save_settings(self, user, vault, form) -> str:
+        action = str(form.get("action", ""))
+        if action == "country":
+            code = vault.sched.set_country(str(form.get("country", "")))
+            return f"공휴일: {country_name(code) or '표시 안 함'}"
+        if action != "categories":
+            raise ValueError("알 수 없는 동작입니다.")
+        olds, names, colors = form.getlist("old"), form.getlist("name"), form.getlist("color")
+        dels = set(form.getlist("del"))
+        items, rename, seen = [], {}, set()
+        for old, name, color in zip(olds, names, colors):
+            old, name = str(old).strip(), str(name).strip()
+            if old and old in dels:
+                continue
+            if not name:
+                if old:
+                    raise ValueError(f"'{old}'의 이름이 비었습니다. 빼려면 '빼기'를 고르세요.")
+                continue
+            if old and old != name:
+                rename[old] = name
+            if name.lower() in seen:
+                continue  # 같은 이름으로 바꾸면 합친다
+            seen.add(name.lower())
+            items.append({"name": name, "color": str(color)})
+        r = vault.set_categories(Agent(user.username, "full"), items, rename)
+        return f"구분 {len(r['categories'])}개 저장" + (f", 일정 {r['renamed_tasks']}건 이름 변경" if r["renamed_tasks"] else "")
+
     def mount(self, server) -> None:
         server.custom_route("/schedule", methods=["GET", "POST"], include_in_schema=False)(self.index)
+        server.custom_route("/schedule/edit", methods=["GET", "POST"], include_in_schema=False)(self.edit)
+        server.custom_route("/schedule/settings", methods=["GET", "POST"], include_in_schema=False)(self.settings)

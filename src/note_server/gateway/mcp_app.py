@@ -244,17 +244,39 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         details: str = "",
         source: str | None = None,
         remind: str | None = None,
+        priority: str | None = None,
+        category: str | None = None,
+        related: list[str] | None = None,
+        links: list[str] | None = None,
+        internal_due: str | None = None,
+        condition: str | None = None,
+        done_check: str | None = None,
+        due_basis: str | None = None,
+        estimated: bool | None = None,
     ) -> dict:
         """일정·할 일을 만든다(50-schedule). 약속·작업일은 date(시작, 여러 날이면 end까지), 기한이 있는 할 일은 due.
         둘 중 하나는 꼭 준다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM.
         state는 todo·doing·done·hold. project·customer는 노트 이름(링크 괄호 없이 써도 된다).
         만들기 전에 list_schedule(query=...)로 같은 일정이 있는지 본다.
         remind는 알림(휴대폰 웹앱·브라우저 푸시) 시점: 비우면 기본(시각 있는 일정은 30분 전, 기한은 전날 저녁),
-        '2h'·'1d'처럼 기준 시각 전 간격(쉼표로 여럿), 'none'이면 알림 안 함. 사용자가 말할 때만 준다."""
+        '2h'·'1d'처럼 기준 시각 전 간격(쉼표로 여럿), 'none'이면 알림 안 함. 사용자가 말할 때만 준다.
+        선택 값: priority(low·normal·high·urgent = 낮음·일반·중요·매우 중요), category(업무 구분: list_categories의
+        이름만), related(관련 노트 이름 목록: 기존 노트), links(웹 주소 목록, 'https://…' 또는 '[이름](https://…)', 10개까지),
+        internal_due(내부 취합 마감 날짜), condition(마감 조건), done_check(완료 확인 문구),
+        due_basis(user=사용자 지정, source=원문 명시, rule=반복 규칙, unknown=출처 미확인), estimated(기한을 추정했으면 true).
+        업무 번호(number)는 서버가 붙인다."""
         props: dict[str, Any] = {"state": state}
-        for k, v in (("date", date), ("end", end), ("due", due), ("owner", owner), ("remind", remind)):
+        for k, v in (("date", date), ("end", end), ("due", due), ("owner", owner), ("remind", remind),
+                     ("priority", priority), ("category", category), ("internal_due", internal_due),
+                     ("condition", condition), ("done_check", done_check), ("due_basis", due_basis)):
             if v:
                 props[k] = v
+        if estimated is not None:
+            props["estimated"] = bool(estimated)
+        if links:
+            props["links"] = list(links)
+        if related:
+            props["related"] = [x if x.startswith("[[") else f"[[{x}]]" for x in related]
         for k, v in (("project", project), ("customer", customer), ("source", source)):
             if v:
                 props[k] = v if v.startswith("[[") else f"[[{v}]]"
@@ -275,21 +297,38 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         remind: str | None = None,
         snooze: str | None = None,
         memo: str = "",
+        priority: str | None = None,
+        category: str | None = None,
+        related: list[str] | None = None,
+        links: list[str] | None = None,
+        internal_due: str | None = None,
+        condition: str | None = None,
+        done_check: str | None = None,
+        due_basis: str | None = None,
+        estimated: bool | None = None,
+        project: str | None = None,
+        customer: str | None = None,
     ) -> dict:
         """일정의 상태·날짜·담당을 바꾼다. "A사 점검 끝났어"면 list_schedule이나 search(type="task")로 찾아
         state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
         remind는 알림 시점(create_task 설명과 같음). 바뀐 내용은 일정 노트의 '진행 기록'에 남는다.
+        priority·category·related·links·internal_due·condition·done_check·due_basis·estimated·project·customer는
+        create_task 설명과 같다. ""(목록은 [])를 주면 지운다. related·links는 목록 전체를 새 값으로 바꾼다.
         snooze는 "1시간 뒤에 다시 알려줘" 같은 한 번짜리 다시 알림: '30m'·'2h'·'1d' 또는 'tomorrow'(내일 아침 9시).
         일정 날짜는 바꾸지 않는다(날짜를 미루려면 date·due). snooze만 줘도 된다.
         후보가 여럿이면 사용자에게 묻는다."""
         from ..push import snooze_until
 
         a, vault, space = ctx("draft")
+        extra = {k: v for k, v in (("priority", priority), ("category", category), ("related", related),
+                                   ("links", links), ("internal_due", internal_due), ("condition", condition),
+                                   ("done_check", done_check), ("due_basis", due_basis), ("estimated", estimated),
+                                   ("project", project), ("customer", customer)) if v is not None}
         out: dict[str, Any] = {}
-        if any(v is not None for v in (state, date, end, due, owner, remind)) or memo.strip():
+        if any(v is not None for v in (state, date, end, due, owner, remind)) or extra or memo.strip():
             out = vault.update_task(
                 a, task=task, state=state, date=date, end=end, due=due, owner=owner, remind=remind,
-                memo=memo,
+                memo=memo, extra=extra,
             )
         if snooze:
             try:
@@ -314,15 +353,33 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         owner: str | None = None,
         query: str | None = None,
         include_done: bool = False,
+        category: str | None = None,
+        priority: str | None = None,
     ) -> dict:
         """기간으로 일정을 찾는다. range는 today·tomorrow·this_week·next_week·this_month·next_month·overdue
         (주는 월요일 시작), 아니면 start·end(YYYY-MM-DD)를 준다. 둘 다 없으면 이번 주.
         끝난(done) 일정은 include_done이나 state="done"일 때만 나온다. 결과의 today로 오늘 날짜를 안다.
-        기간 안에 기한이 지난 일이 있으면 overdue로 따로 준다."""
+        기간 안에 기한이 지난 일이 있으면 overdue로 따로 준다. category(업무 구분)·priority로 거를 수 있다.
+        holidays는 그 기간의 공휴일(사용자 거주 국가 기준)이다. 날짜를 정할 때 공휴일을 피한다."""
         _, vault, _ = ctx("read")
         return vault.schedule(
             range=range, start=start, end=end, state=state, customer=customer, project=project,
-            owner=owner, query=query, include_done=include_done,
+            owner=owner, query=query, include_done=include_done, category=category, priority=priority,
         )
+
+    @tool
+    def list_categories() -> dict:
+        """업무 구분 목록(이름·색)과 거주 국가(공휴일 기준). create_task·update_task의 category는 이 이름만 쓴다."""
+        _, vault, _ = ctx("read")
+        return {"ok": True, "categories": vault.sched.categories(), "country": vault.sched.country}
+
+    @tool
+    def set_categories(categories: list[dict[str, str]], rename: dict[str, str] | None = None) -> dict:
+        """업무 구분 목록을 통째로 바꾼다. 사용자가 구분을 추가·바꾸라고 할 때만 쓴다.
+        categories: [{"name": "점검", "color": "#2f5d50"}, ...] (30개까지, 색은 #RRGGBB, 비우면 회색).
+        rename: {"옛 이름": "새 이름"} — 그 구분을 쓰던 일정도 새 이름으로 바꾼다(두 구분 합치기도 이것으로).
+        끝나지 않은 일정이 쓰는 구분은 목록에서 뺄 수 없다(먼저 rename으로 옮긴다)."""
+        a, vault, _ = ctx("draft")
+        return vault.set_categories(a, categories, rename or {})
 
     return server
