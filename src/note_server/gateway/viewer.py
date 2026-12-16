@@ -52,6 +52,14 @@ FOLDER_KO = dict(FOLDERS)
 STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집", "done": "정리됨"}
 
 
+# 그래프 표시 항목: 키 → (그 폴더, 이름). 폴더가 없으면 노트 종류가 아닌 선·점 종류.
+GRAPH_FILTERS = {
+    "log": (LOGS, "일지"), "task": (SCHEDULE, "일정"), "inbox": (INBOX, "수집함"), "meta": (META, "관리 노트"),
+    "source": ("", "출처(원본) 링크"), "missing": ("", "아직 없는 노트"), "orphan": ("", "연결 없는 노트"),
+}
+GRAPH_DEFAULT = frozenset({"log", "task", "missing", "orphan"})
+
+
 def _tucked(it: dict) -> bool:
     """정리가 끝난(done) 수집함 노트. 목록·트리·그래프에서는 숨기고, 수집함 화면의 '정리된 노트 보기'로만 본다."""
     return it.get("status") == "done" and it["path"].startswith(INBOX + "/")
@@ -356,6 +364,15 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .lsec>.none{margin:0 16px 12px}
 .lintline{font-size:13px;margin:-8px 0 16px}.lintline a{color:var(--mut)}.lintline.warn a{color:#c0392b;font-weight:500}
 @media (prefers-color-scheme:dark){.lsec.warn{border-color:#5a2a22}.lsec.warn summary .n{background:#3a1d19;color:#f4a596}}
+.gfilt{position:relative;margin-left:auto}.gfilt summary{list-style:none;cursor:pointer;font-size:13px;padding:7px 12px;
+border:1px solid var(--line);border-radius:8px;background:var(--card)}.gfilt summary::-webkit-details-marker{display:none}
+.gfilt summary .n{color:var(--mut);margin-left:6px;font-size:12px}
+.gfilt[open] summary{border-color:var(--acc)}
+.gpanel{position:absolute;right:0;top:40px;z-index:6;width:290px;background:var(--card);border:1px solid var(--line);
+border-radius:12px;padding:12px;box-shadow:0 6px 20px rgba(0,0,0,.12)}.fchips{display:flex;flex-wrap:wrap;gap:6px}
+.gpanel p{margin:10px 0 0;font-size:12px;color:var(--mut)}
+.fchips a{padding:6px 12px;border-radius:99px;background:var(--soft);color:var(--mut);font-size:13px;text-decoration:line-through}
+.fchips a.on{background:var(--acc);color:var(--acc-fg);text-decoration:none}.fchips a:hover{text-decoration:none;filter:brightness(.97)}
 .mhead,.tabs,.msearch{display:none}
 .btn{display:inline-flex;padding:10px 16px;border-radius:8px;background:var(--acc);color:var(--acc-fg)}
 @media (max-width:1100px){.side{flex-basis:260px}.tree{flex-basis:230px}main{padding:24px 24px 64px}}
@@ -858,8 +875,9 @@ class Viewer:
                                 "st": STATUS_KO.get(r["status"] or "", ""), "ty": KIND_KO.get(r["type"] or "", ""),
                                 "m": _plain(r["summary"] or "")[:120]}
         adj: dict[str, set[str]] = {k: set() for k in nodes}
+        sadj: dict[str, set[str]] = {k: set() for k in nodes}  # 출처(source) 링크
         for r in rows:
-            for t in r["links"]:
+            for t, a in [*((x, adj) for x in r["links"]), *((x, sadj) for x in r.get("src", ()))]:
                 p = titles.get(t.lower())
                 if p in nodes:
                     tid = p
@@ -868,21 +886,41 @@ class Viewer:
                     nodes.setdefault(tid, {"id": tid, "t": t, "k": "ext", "f": "", "st": "", "ty": "", "m": "",
                                            "h": f"/notes/open?title={quote(t)}"})
                     adj.setdefault(tid, set())
+                    sadj.setdefault(tid, set())
                 if tid != r["path"]:
-                    adj[r["path"]].add(tid)
-                    adj[tid].add(r["path"])
-        g = {"nodes": nodes, "adj": adj, "hidden": {r["path"] for r in rows if _tucked(r)}}
+                    a.setdefault(r["path"], set()).add(tid)
+                    a.setdefault(tid, set()).add(r["path"])
+        g = {"nodes": nodes, "adj": adj, "sadj": sadj, "hidden": {r["path"] for r in rows if _tucked(r)}}
         with self._glock:
             self._gcache[id(vault)] = (key, g)
         return g
 
-    def _subgraph(self, user, vault, center: str | None, depth: int = 1, everything: bool = False) -> dict:
+    def _subgraph(self, user, vault, center: str | None, depth: int = 1, everything: bool = False,
+                  show: frozenset[str] | None = None) -> dict:
+        """show: 켠 표시 항목(GRAPH_FILTERS 키). 없으면 기본값."""
         g = self._graph(vault)
-        nodes, hidden = g["nodes"], g["hidden"] - {center}
-        # 정리된 수집함 노트는 빼고 잇는다(그 노트를 직접 볼 때만 가운데에 둔다).
-        adj = {k: {n for n in v if n not in hidden} for k, v in g["adj"].items() if k not in hidden}
+        nodes = g["nodes"]
+        show = GRAPH_DEFAULT if show is None else show
+        secrets = self._secret_stems(user)
+
+        def kind(k: str) -> str:
+            n = nodes[k]
+            if n["k"] != "ext":
+                return "note"
+            return "secret" if n["t"].rsplit("/", 1)[-1].lower() in secrets else "missing"
+
+        off = {f for key, (folder, _) in GRAPH_FILTERS.items() if folder and key not in show for f in (folder,)}
+        hidden = {k for k, n in nodes.items() if n["k"] == "note" and k.split("/", 1)[0] in off}
+        if "missing" not in show:
+            hidden |= {k for k, n in nodes.items() if n["k"] == "ext" and kind(k) == "missing"}
+        # 정리된 수집함 노트도 빼고 잇는다. 지금 보는 노트는 늘 가운데에 둔다.
+        hidden = (hidden | g["hidden"]) - {center}
+        src_on = "source" in show
+        adj = {k: {n for n in (v | (g["sadj"].get(k, set()) if src_on else set())) if n not in hidden}
+               for k, v in g["adj"].items() if k not in hidden}
         if everything or not center or center not in nodes:
-            keep = [k for k in nodes if k not in hidden and (nodes[k]["k"] == "note" or adj.get(k))]
+            keep = [k for k in nodes if k not in hidden and (adj.get(k) or (nodes[k]["k"] == "note" and "orphan" in show)
+                                                              or k == center)]
         else:
             seen = {center: 0}
             dq = deque([center])
@@ -896,14 +934,11 @@ class Viewer:
                         dq.append(n)
             keep = list(seen)
         idx = {k: i for i, k in enumerate(keep)}
-        secrets = None
         out_nodes = []
         for k in keep:
             n = dict(nodes[k])
             if n["k"] == "ext":
-                if secrets is None:
-                    secrets = self._secret_stems(user)
-                n["k"] = "secret" if n["t"].rsplit("/", 1)[-1].lower() in secrets else "missing"
+                n["k"] = kind(k)
                 n["ty"] = "비밀 노트" if n["k"] == "secret" else "아직 없는 노트"
             n["d"] = len(adj.get(k, ()))
             n["c"] = k == center
@@ -921,16 +956,31 @@ class Viewer:
         path = request.query_params.get("path", "")
         mode = request.query_params.get("mode", "")
         depth = 2 if request.query_params.get("depth") == "2" else 1
+        raw = request.query_params.get("show")
+        show = GRAPH_DEFAULT if raw is None else frozenset(x for x in raw.split(",") if x in GRAPH_FILTERS)
         g0 = self._graph(vault)
         center = path if path in g0["nodes"] else None
         everything = mode == "all" or center is None
-        data = self._subgraph(user, vault, center, depth=depth, everything=everything)
+        data = self._subgraph(user, vault, center, depth=depth, everything=everything, show=show)
         title = g0["nodes"][center]["t"] if center else "전체 노트"
 
         def href(**kw) -> str:
             q = {"path": path, "mode": mode, "depth": str(depth)}
+            if raw is not None:
+                q["show"] = ",".join(k for k in GRAPH_FILTERS if k in show) or "-"
             q.update(kw)
             return "/notes/graph?" + "&".join(f"{k}={quote(v)}" for k, v in q.items() if v)
+
+        def toggle(key: str) -> str:
+            nxt = show ^ {key}
+            return href(show=",".join(k for k in GRAPH_FILTERS if k in nxt) or "-")
+
+        n_off = sum(1 for k in GRAPH_FILTERS if k not in show)
+        chips = "".join(f'<a class="{"on" if k in show else ""}" href="{toggle(k)}" aria-pressed="{str(k in show).lower()}">'
+                        f'{lbl}</a>' for k, (_, lbl) in GRAPH_FILTERS.items())
+        filt = (f'<details class="gfilt"><summary>표시 설정<span class="n">{n_off}개 숨김</span></summary>'
+                f'<div class="gpanel"><div class="fchips">{chips}</div><p>끈 항목은 그래프에서 빠져요. '
+                f'<a href="{href(show=",".join(sorted(GRAPH_DEFAULT)))}">기본값으로</a></p></div></details>')
 
         seg = ""
         if center:
@@ -946,7 +996,7 @@ class Viewer:
             ("note", "노트·개념"), ("customer", "고객사"), ("project", "프로젝트"), ("hub", "허브"), ("log", "일지"),
             ("task", "일정")))
         main = (f'<div class="gpage"><div class="gbar"><span class="dk">{back}</span><span class="ttl"><span class="dk">{html.escape(title)} </span>'
-                f'<span class="chip">{len(data["nodes"])}개</span></span>{seg}</div>'
+                f'<span class="chip">{len(data["nodes"])}개</span></span>{seg}{filt}</div>'
                 f'<div class="gbox" data-graph="full"><script type="application/json" class="gdata">{_json_attr(data)}</script>'
                 f'<div class="legend">{legend}</div><div class="zoom"><button type="button" data-z="in" aria-label="확대">+</button>'
                 f'<button type="button" data-z="out" aria-label="축소">−</button>'

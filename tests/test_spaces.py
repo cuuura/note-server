@@ -343,3 +343,39 @@ def test_web_viewer_hides_done_inbox_notes(vault_dir, tmp_path):
     assert {n["t"] for n in g1["nodes"]} == {"정리 결과"}
     own = me.get("/notes/view", params={"path": "00-inbox/수집 끝남.md"})
     assert own.status_code == 200 and "수집 끝남" in own.text
+
+
+def test_web_graph_filters(vault_dir, tmp_path):
+    """그래프는 기본으로 수집함·관리 노트와 출처(원본) 링크를 빼고, 표시 설정으로 켤 수 있다."""
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    sp = Spaces(s)
+    acc = Accounts(s.auth_db)
+    acc.add_user("me", PW, "full", reviewer=True)
+    main = sp.vault(None)
+    bot = Agent("bot", "full")
+    main.create(bot, type="concept", title="중심 개념", sections={"정의": "[[수집 메모]]와 [[운영 규칙]]", "버전별 주의점": "-"})
+    for f in ("00-inbox", "10-notes"):
+        (vault_dir / f).mkdir(exist_ok=True)
+    (vault_dir / "00-inbox" / "수집 메모.md").write_text("---\ntype: inbox\n---\n\n메모\n", encoding="utf-8")
+    (vault_dir / "90-meta").mkdir(exist_ok=True)
+    (vault_dir / "90-meta" / "운영 규칙.md").write_text("---\ntype: reference\n---\n\n규칙\n", encoding="utf-8")
+    (vault_dir / "10-notes" / "참고 자료.md").write_text(
+        "---\ntype: reference\nsource: '[[원본 녹음 파일]]'\n---\n\n[[중심 개념]] 참고\n", encoding="utf-8")
+    main.index.sync()
+    me = _login(build(s, spaces=sp).streamable_http_app(), "me")
+
+    def titles(**params) -> set[str]:
+        t = me.get("/notes/graph", params=params).text
+        return {n["t"] for n in json.loads(re.search(r'class="gdata">(.*?)</script>', t).group(1))["nodes"]}
+
+    base = titles()
+    assert {"중심 개념", "참고 자료"} <= base
+    assert not base & {"수집 메모", "운영 규칙", "원본 녹음 파일"}
+    page = me.get("/notes/graph").text
+    assert "표시 설정" in page and "3개 숨김" in page
+    on = titles(show="inbox,meta,source,missing")
+    assert {"수집 메모", "운영 규칙", "원본 녹음 파일"} <= on
+    assert {"중심 개념", "참고 자료"} <= titles(show="-")
+    (vault_dir / "10-notes" / "홀로 노트.md").write_text("---\ntype: reference\n---\n\n혼자\n", encoding="utf-8")
+    main.index.sync()
+    assert "홀로 노트" in titles() and "홀로 노트" not in titles(show="log,task,missing")

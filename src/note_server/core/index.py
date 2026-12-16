@@ -192,7 +192,8 @@ class Index:
         return int(n), int(m)
 
     def link_rows(self) -> list[dict]:
-        """비밀 노트를 뺀 모든 노트와 그 노트가 가리키는 링크 대상(본문·속성). 연결 그래프용."""
+        """비밀 노트를 뺀 모든 노트와 그 노트가 가리키는 링크 대상(본문·속성). 연결 그래프용.
+        source 속성(출처·원본) 링크는 src로 따로 준다."""
         q = ("SELECT m.path, m.title, m.type, m.status, m.summary, f.body, f.props "
              "FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed = 0")
         with self._lock:
@@ -204,9 +205,11 @@ class Index:
                 pr = json.loads(props or "{}")
             except ValueError:
                 pr = {}
-            for v in pr.values():
-                links.extend(link_targets(v))
-            out.append({"path": path, "title": title, "type": ty, "status": st, "summary": sm or "", "links": links})
+            src: list[str] = []
+            for k, v in pr.items():
+                (src if k == "source" else links).extend(link_targets(v))  # 출처(원본)는 따로
+            out.append({"path": path, "title": title, "type": ty, "status": st, "summary": sm or "", "links": links,
+                        "src": src})
         return out
 
     def get_meta(self, rel: str) -> dict | None:

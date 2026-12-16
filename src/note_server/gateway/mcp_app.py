@@ -90,11 +90,10 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         from .review import ReviewApp
 
         server.custom_route("/login", methods=["GET", "POST"], include_in_schema=False)(provider.login)
+        from .alerts_page import AlertsPage
         from .lint_page import LintPage
         from .schedule_page import SchedulePage
         from .viewer import Viewer
-
-        from .alerts_page import AlertsPage
 
         review = ReviewApp(spaces, accounts, settings.public_url)
         review.mount(server)
