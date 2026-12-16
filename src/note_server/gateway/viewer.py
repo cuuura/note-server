@@ -70,7 +70,7 @@ GRAPH_DEFAULT = frozenset({"log", "task", "missing", "orphan"})
 def _tucked(it: dict) -> bool:
     """정리가 끝난(done) 수집함 노트. 목록·트리·그래프에서는 숨기고, 수집함 화면의 '정리된 노트 보기'로만 본다."""
     return it.get("status") == "done" and it["path"].startswith(INBOX + "/")
-KIND_KO = {**TYPE_KO, "task": "일정"}
+KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 노트"}
 # 그래프 점 색 묶음(CSS 클래스 g-<묶음>)
 FOLDER_GROUP = {NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS: "customer", HUBS: "hub",
                 LOGS: "log", SCHEDULE: "task", INBOX: "inbox", META: "inbox"}
@@ -82,6 +82,14 @@ if ('serviceWorker' in navigator) {
     if (new URL(r.scope).pathname !== '/') r.unregister(); }));
   navigator.serviceWorker.register('/notes/sw.js', {scope: '/'});
 }
+// 왼쪽 목록의 묶는 기준(폴더·종류·고객사·프로젝트)을 기억한다
+(function () {
+  const rs = document.querySelectorAll('input.tvr');
+  if (!rs.length) return;
+  let saved = null; try { saved = localStorage.getItem('tree-view'); } catch (e) {}
+  if (saved) { const r = document.getElementById(saved); if (r) r.checked = true; }
+  rs.forEach(r => r.addEventListener('change', () => { try { localStorage.setItem('tree-view', r.id); } catch (e) {} }));
+})();
 """
 
 # 네트워크 우선. 실패(오프라인)할 때만 기기 사본을 보여 준다. 로그인 화면으로 돌려보내진 응답은 저장하지 않는다.
@@ -445,6 +453,15 @@ box-shadow:0 12px 40px rgba(0,0,0,.2)}.busy .bt{display:block;font-size:17px;mar
 animation:spin .9s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation-duration:2.4s}}
 .form button:disabled{opacity:.6;cursor:wait}
+.tvr{position:absolute;opacity:0;pointer-events:none}
+.tswitch{display:grid;grid-template-columns:repeat(4,1fr);background:var(--soft);border-radius:8px;padding:3px;margin:0 2px 12px;gap:2px}
+.tswitch label{text-align:center;font-size:12px;padding:5px 0;border-radius:6px;color:var(--mut);cursor:pointer}
+.tswitch label:hover{color:var(--fg)}
+.tp{display:none}#tv-f:checked~.tp-f,#tv-t:checked~.tp-t,#tv-c:checked~.tp-c,#tv-p:checked~.tp-p{display:block}
+#tv-f:checked~.tswitch label[for=tv-f],#tv-t:checked~.tswitch label[for=tv-t],#tv-c:checked~.tswitch label[for=tv-c],
+#tv-p:checked~.tswitch label[for=tv-p]{background:var(--card);color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.tvr:focus-visible~.tswitch{outline:2px solid var(--acc);outline-offset:2px}
+.tree details.rest>summary{color:var(--mut)}
 .mhead,.tabs,.msearch{display:none}
 .btn{display:inline-flex;padding:10px 16px;border-radius:8px;background:var(--acc);color:var(--acc-fg)}
 @media (max-width:1100px){.side{flex-basis:260px}.tree{flex-basis:230px}main{padding:24px 24px 64px}}
@@ -738,8 +755,61 @@ class Viewer:
             body += render({name: node}, "", 0)
         if root.get(""):
             body += render({"": root[""]}, "", 0)
-        return (f'<nav aria-label="폴더" class="tree"><div class="head">폴더</div>{body or "<p class=empty>노트가 없습니다.</p>"}'
+        folders = body or "<p class=empty>노트가 없습니다.</p>"
+        views = [("f", "폴더", folders), *self._groupings(vault, current)]
+        radios = "".join(f'<input type="radio" name="tv" id="tv-{k}" class="tvr"{" checked" if k == "f" else ""}>'
+                         for k, _, _ in views)
+        labels = "".join(f'<label for="tv-{k}">{lbl}</label>' for k, lbl, _ in views)
+        panels = "".join(f'<div class="tp tp-{k}">{inner}</div>' for k, _, inner in views)
+        return (f'<nav aria-label="노트 목록" class="tree">{radios}<div class="tswitch" role="group" aria-label="묶는 기준">'
+                f'{labels}</div>{panels}'
                 '<p class="note">자물쇠 링크는 비밀 노트예요. 누르면 열리고, 기기에 사본은 남지 않아요.</p></nav>')
+
+    def _groupings(self, vault, current: str) -> list[tuple[str, str, str]]:
+        """폴더 말고 다른 기준으로 묶은 목록: 종류(type), 고객사, 프로젝트."""
+        rows = [r for r in vault.index.link_rows() if not _tucked(r) or r["path"] == current]
+
+        def link(it: dict) -> str:
+            cur = ' class="cur" aria-current="page"' if it["path"] == current else ""
+            return f'<a{cur} href="/notes/view?path={quote(it["path"])}">{html.escape(it["title"])}</a>'
+
+        def groups(pairs: list[tuple[str, list[dict]]], rest: list[dict], rest_label: str) -> str:
+            out = []
+            for label, items in pairs:
+                items = sorted(items, key=lambda x: x["title"])
+                is_open = any(i["path"] == current for i in items)
+                out.append(f'<details{" open" if is_open else ""}><summary><span>{html.escape(label)}</span>'
+                           f'<span class="n">{len(items)}</span></summary>{"".join(link(i) for i in items)}</details>')
+            if rest:
+                out.append(f'<details class="rest"{" open" if any(i["path"] == current for i in rest) else ""}>'
+                           f'<summary><span>{rest_label}</span><span class="n">{len(rest)}</span></summary>'
+                           + "".join(link(i) for i in sorted(rest, key=lambda x: x["title"])) + "</details>")
+            return "".join(out) or '<p class="empty">아직 없어요.</p>'
+
+        order = {k: i for i, k in enumerate(KIND_KO)}
+        by_type: dict[str, list[dict]] = {}
+        for r in rows:
+            by_type.setdefault(r["type"] or "", []).append(r)
+        types = [(KIND_KO.get(k, k or "종류 없음"), v) for k, v in sorted(by_type.items(), key=lambda kv: (order.get(kv[0], 99), kv[0]))]
+
+        def by_link(key: str, own_type: str) -> str:
+            g: dict[str, list[dict]] = {}
+            names: dict[str, str] = {}
+            rest = []
+            for r in rows:
+                targets = list(r[key])
+                if r["type"] == own_type:
+                    targets.append(r["title"])
+                if not targets:
+                    rest.append(r)
+                for t in dict.fromkeys(x.strip() for x in targets if x.strip()):
+                    g.setdefault(t.lower(), []).append(r)
+                    names.setdefault(t.lower(), t)
+            pairs = [(names[k], v) for k, v in sorted(g.items(), key=lambda kv: kv[0])]
+            return groups(pairs, rest, "지정 안 됨")
+
+        return [("t", "종류", groups(types, [], "")), ("c", "고객사", by_link("customer", "customer")),
+                ("p", "프로젝트", by_link("project", "project"))]
 
     @staticmethod
     def _counts(vault) -> dict[str, int]:

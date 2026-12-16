@@ -410,3 +410,28 @@ def test_web_viewer_embeds_and_files(vault_dir, tmp_path):
     assert f.status_code == 200 and f.headers["content-type"] == "image/png"
     assert me.get("/notes/file", params={"name": "../../etc/passwd"}).status_code == 404
     assert me.get("/notes/file", params={"name": "모음.md"}).status_code == 404
+
+
+def test_web_tree_groupings(vault_dir, tmp_path):
+    """왼쪽 목록은 폴더 말고 종류·고객사·프로젝트로도 묶어 볼 수 있다."""
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    sp = Spaces(s)
+    acc = Accounts(s.auth_db)
+    acc.add_user("me", PW, "full", reviewer=True)
+    main = sp.vault(None)
+    (vault_dir / "10-notes").mkdir(exist_ok=True)
+    (vault_dir / "10-notes" / "A사 접속 장애.md").write_text(
+        "---\ntype: troubleshooting\ncustomer: '[[A사]]'\nproject: '[[A사 차세대]]'\n---\n\n본문\n", encoding="utf-8")
+    (vault_dir / "10-notes" / "일반 메모.md").write_text("---\ntype: reference\n---\n\n본문\n", encoding="utf-8")
+    main.index.sync()
+    me = _login(build(s, spaces=sp).streamable_http_app(), "me")
+    t = me.get("/notes").text
+    tree = t.split('class="tree"', 1)[1].split("</nav>", 1)[0]
+    for k in ("tv-f", "tv-t", "tv-c", "tv-p"):
+        assert f'id="{k}"' in tree
+    cust = tree.split('class="tp tp-c"', 1)[1].split('class="tp tp-p"', 1)[0]
+    assert "<span>A사</span>" in cust and "A사 접속 장애" in cust and "지정 안 됨" in cust
+    kinds = tree.split('class="tp tp-t"', 1)[1].split('class="tp tp-c"', 1)[0]
+    assert "<span>장애</span>" in kinds and "<span>참고</span>" in kinds
+    proj = tree.split('class="tp tp-p"', 1)[1]
+    assert "<span>A사 차세대</span>" in proj

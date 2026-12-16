@@ -209,7 +209,8 @@ class Index:
             for k, v in pr.items():
                 (src if k == "source" else links).extend(link_targets(v))  # 출처(원본)는 따로
             out.append({"path": path, "title": title, "type": ty, "status": st, "summary": sm or "", "links": links,
-                        "src": src})
+                        "src": src, "customer": link_targets(pr.get("customer")),
+                        "project": link_targets(pr.get("project"))})
         return out
 
     def get_meta(self, rel: str) -> dict | None:
