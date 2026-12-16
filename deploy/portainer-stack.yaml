@@ -26,9 +26,9 @@ services:
       NOTE_PRIVATE_DIR: /private
       NOTE_SPACES_PRIVATE_DIR: /spaces-private
     volumes:
-      - ${WORK_VAULT_PATH}:/vault
+      - ${SPACES_PATH}/${NOTE_DEFAULT_SPACE:-main}:/vault
       - ${SPACES_PATH}:/spaces
-      - ${PRIVATE_PATH}:/private:ro
+      - ${SPACES_PRIVATE_PATH}/${NOTE_DEFAULT_SPACE:-main}:/private:ro
       - ${SPACES_PRIVATE_PATH}:/spaces-private:ro
       - note-data:/data
     ports:
@@ -50,7 +50,7 @@ services:
       NOTE_SPACES_DIR: /spaces
       NOTE_DEFAULT_SPACE: ${NOTE_DEFAULT_SPACE:-main}
     volumes:
-      - ${WORK_VAULT_PATH}:/vault
+      - ${SPACES_PATH}/${NOTE_DEFAULT_SPACE:-main}:/vault
       - ${SPACES_PATH}:/spaces
       - note-linter-data:/data
     healthcheck:
@@ -79,7 +79,7 @@ services:
       NOTE_REMIND_TITLES: ${NOTE_REMIND_TITLES:-true}
     volumes:
       # 알림은 읽기만 한다. 보낸 기록은 볼트 밖 /data에 둔다.
-      - ${WORK_VAULT_PATH}:/vault:ro
+      - ${SPACES_PATH}/${NOTE_DEFAULT_SPACE:-main}:/vault:ro
       - ${SPACES_PATH}:/spaces:ro
       - note-reminder-data:/data
     healthcheck:
@@ -104,8 +104,8 @@ services:
       NOTE_DAV_FOLDER: ${WEBDAV_FOLDER:-work}
       NOTE_DAV_PORT: "${WEBDAV_PORT:-12096}"
     volumes:
-      - ${WORK_VAULT_PATH}:/vault:ro
-      - ${PRIVATE_PATH}:/private:ro
+      - ${SPACES_PATH}/${NOTE_DEFAULT_SPACE:-main}:/vault:ro
+      - ${SPACES_PRIVATE_PATH}/${NOTE_DEFAULT_SPACE:-main}:/private:ro
       - ${SPACES_PATH}:/spaces:ro
       - ${SPACES_PRIVATE_PATH}:/spaces-private:ro
       # 계정 파일(창구와 같이 씀). 로그인 실패 횟수를 적으므로 쓰기 가능
@@ -143,9 +143,9 @@ services:
       NOTE_SPACES_PRIVATE_DIR: /spaces-private
       NOTE_SPACES_RAW_DIR: /spaces-raw
     volumes:
-      - ${WORK_VAULT_PATH}:/vault
-      - ${PRIVATE_PATH}:/private
-      - ${RAW_PATH}:/raw
+      - ${SPACES_PATH}/${NOTE_DEFAULT_SPACE:-main}:/vault
+      - ${SPACES_PRIVATE_PATH}/${NOTE_DEFAULT_SPACE:-main}:/private
+      - ${SPACES_RAW_PATH}/${NOTE_DEFAULT_SPACE:-main}:/raw
       - ${SPACES_PATH}:/spaces
       - ${SPACES_PRIVATE_PATH}:/spaces-private
       - ${SPACES_RAW_PATH}:/spaces-raw
