@@ -12,6 +12,7 @@
 | `create_note` | draft | 새 노트를 draft로 생성. 폴더·날짜·작성자는 서버가 정함 |
 | `append_section` | draft | 섹션 끝에 덧붙이기 |
 | `set_properties` | draft | 속성 변경, outdated 표시 |
+| `propose_edit` | draft | 검증된(verified) 노트 수정 제안. 노트는 그대로 두고, 사람이 `/review`에서 바뀐 부분을 보고 반영·반려한다. 제안은 볼트의 `.note-server/proposals/`(git·WebDAV 밖) |
 
 ### 일정
 

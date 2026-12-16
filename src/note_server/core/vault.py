@@ -21,6 +21,7 @@ from .checks import check_note, check_title
 from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
+from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .schedule import (
     DONE_MARK,
     RANGES,
@@ -105,6 +106,7 @@ class Vault:
         self._last_sync = 0.0
         self._mutex = threading.Lock()
         self._lock_file = self.root / ".note-server.lock"
+        self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
         self.index.sync()
         self._last_sync = time.monotonic()
 
@@ -261,11 +263,15 @@ class Vault:
         data = full.read_bytes()
         note = _parse(data, rel)
         backlinks = self._backlinks(PurePosixPath(rel).stem)
-        return {
+        out = {
             "ok": True, "path": rel, "title": full.stem, "version": version_hash(data),
             "properties": note.properties, "body": note.body,
             "sections": [s.name for s in note.sections], "backlinks": backlinks,
         }
+        props = self.proposals.for_note(rel)
+        if props:
+            out["proposals"] = [p.summary() for p in props]
+        return out
 
     def _backlinks(self, title: str) -> list[str]:
         return self.index.backlinks(title)
@@ -293,7 +299,8 @@ class Vault:
         if status == "verified":
             raise NoteError(
                 "verified_note",
-                "검증된(verified) 노트는 직접 고칠 수 없습니다. 수정 제안 기능이 생기기 전까지는 사용자에게 알리세요.",
+                "검증된(verified) 노트는 직접 고칠 수 없습니다.",
+                fix="propose_edit로 수정 제안을 보내세요. 사람이 승인 화면에서 반영하면 바뀝니다.",
             )
         if agent.grade == "draft":
             if not (status == "draft" and note.properties.get("author") == agent.name):
@@ -816,3 +823,121 @@ class Vault:
             version = self._write(rel, full, note.render(), who, msg)
         return {"ok": True, "path": rel, "version": version, "status": note.properties["status"]}
 
+
+    # --- 검증된 노트의 수정 제안 ---
+    def propose_edit(
+        self,
+        agent: Agent,
+        *,
+        note: str,
+        base_hash: str,
+        reason: str,
+        sections: dict[str, str | None] | None = None,
+        properties: dict[str, Any] | None = None,
+        lead: str | None = None,
+    ) -> dict[str, Any]:
+        """검증된(verified) 노트를 바꾸자는 제안을 남긴다. 노트는 그대로 두고, 사람이 승인 화면에서 반영한다.
+        sections는 {섹션: 새 내용 전체}(None이면 섹션 삭제, 없는 이름이면 새 섹션), properties는 set_properties와 같은 규칙."""
+        agent.require("draft")
+        reason = reason.strip()
+        if not reason:
+            raise NoteError("bad_request", "왜 고치는지(reason)를 한두 줄로 적어 주세요. 승인 화면에 보입니다.")
+        if not sections and not properties and lead is None:
+            raise NoteError("bad_request", "바꿀 내용이 없습니다. sections·properties·lead 중 하나는 주세요.")
+        properties = dict(properties or {})
+        allowed = AGENT_PROPS | {"status"}
+        bad = sorted(k for k in properties if k not in allowed)
+        if bad:
+            raise NoteError("reserved_property", f"바꿀 수 없는 속성입니다: {', '.join(bad)}")
+        if "status" in properties and properties["status"] != "outdated":
+            raise NoteError("forbidden", "status는 'outdated'로만 제안할 수 있습니다.")
+        with self._write_lock():
+            rel = self.locate(note)
+            self._writable(rel)
+            _, full = self._resolve(rel)
+            if not full.exists():
+                raise NoteError("not_found", f"노트가 없습니다: {rel}")
+            data = full.read_bytes()
+            current = version_hash(data)
+            if current != base_hash:
+                raise NoteError(
+                    "conflict", "읽은 뒤에 노트가 바뀌었습니다.",
+                    fix="read_note로 다시 읽고 새 version으로 시도하세요.", details={"current_version": current},
+                )
+            n = _parse(data, rel)
+            if n.properties.get("status") != "verified":
+                raise NoteError(
+                    "not_verified", "검증된 노트만 수정 제안을 받습니다.",
+                    fix="초안·지난 내용 노트는 append_section·set_properties로 직접 고치세요.",
+                )
+            before = n.render()
+            for name, content in (sections or {}).items():
+                name = name.strip().removeprefix("##").strip()
+                if not name:
+                    continue
+                sec = n.section(name)
+                if content is None or (isinstance(content, str) and not content.strip() and sec is not None):
+                    n.sections = [x for x in n.sections if x.name != name]
+                elif sec is not None:
+                    sec.content = str(content).strip("\n")
+                else:
+                    n.sections.append(Section(name, str(content).strip("\n")))
+            if lead is not None:
+                n.lead = lead.strip()
+            if properties.get("status") == "outdated" and not (
+                properties.get("replaced_by") or n.properties.get("replaced_by")
+            ):
+                raise NoteError("missing_property", "outdated로 바꿀 때는 replaced_by에 대체 노트 링크를 넣으세요.")
+            for k, v in properties.items():
+                if v is None:
+                    n.properties.pop(k, None)
+                else:
+                    n.properties[k] = v
+            self._validate(n)
+            after = n.render()
+            if after == before:
+                raise NoteError("no_change", "제안한 내용이 지금 노트와 같습니다.")
+            p = self.proposals.add(Proposal.new(
+                path=rel, author=agent.name, reason=reason, base_version=current, text=after,
+                created=self._now().isoformat(timespec="seconds"),
+            ))
+        return {"ok": True, "proposal": p.id, "path": rel, "state": "pending",
+                "message": "수정 제안을 남겼습니다. 사람이 승인 화면에서 반영하거나 반려합니다. 노트는 아직 그대로입니다."}
+
+    def pending_proposals(self) -> list[Proposal]:
+        return [p for p in self.proposals.all() if p.state == "pending"]
+
+    def decide_proposal(self, reviewer: str, *, pid: str, action: str, comment: str = "") -> dict[str, Any]:
+        """사람이 수정 제안을 반영(apply)하거나 반려(reject)한다. 에이전트 도구에는 열지 않는다."""
+        who = Agent(reviewer, "full")
+        with self._write_lock():
+            p = self.proposals.get(pid)
+            if p is None or p.state != "pending":
+                raise NoteError("not_found", "처리할 수정 제안이 없습니다. 이미 처리됐을 수 있어요.")
+            now = self._now().isoformat(timespec="seconds")
+            if action == "reject":
+                p.state, p.decided_by, p.decided, p.comment = "rejected", reviewer, now, comment.strip()
+                self.proposals.save(p)
+                return {"ok": True, "path": p.path, "state": "rejected"}
+            if action != "apply":
+                raise NoteError("bad_action", "apply 또는 reject만 됩니다.")
+            rel, full = self._resolve(p.path)
+            if not full.exists():
+                raise NoteError("not_found", f"노트가 없습니다: {rel}")
+            if version_hash(full.read_bytes()) != p.base_version:
+                raise NoteError(
+                    "conflict", "제안한 뒤에 노트가 바뀌어 그대로 반영할 수 없습니다. 반려하고 에이전트에게 다시 제안받으세요.",
+                )
+            n = _parse(p.text.encode("utf-8"), rel)
+            n.properties["updated"] = now
+            self._validate(n)
+            reason = p.reason.splitlines()[0][:80]
+            version = self._write(rel, full, n.render(), who, f"수정 제안 반영: {rel} ({p.author}: {reason})")
+            self.proposals.remove(p.id)
+            for other in self.proposals.for_note(rel):  # 같은 노트의 다른 대기 제안은 이제 낡았다
+                if other.state == "pending":
+                    other.state, other.decided_by, other.decided = "stale", reviewer, now
+                    other.comment = "다른 제안이 먼저 반영돼 노트가 바뀌었습니다. 다시 읽고 제안하세요."
+                    self.proposals.save(other)
+        return {"ok": True, "path": rel, "state": "applied", "version": version,
+                "status": n.properties.get("status")}

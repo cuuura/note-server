@@ -32,7 +32,7 @@ def test_tools_end_to_end(vault_dir, tmp_path):
         async with Client(server) as c:
             names = {t.name for t in (await c.list_tools()).tools}
             assert names == {"get_guidelines", "search", "read_note", "create_note", "append_section", "set_properties",
-                             "create_task", "update_task", "list_schedule"}
+                             "create_task", "update_task", "list_schedule", "propose_edit"}
             g = _payload(await c.call_tool("get_guidelines", {"type": "howto"}))
             assert g["types"]["howto"]["required_sections"][0] == "사전 조건"
             early = _payload(await c.call_tool("create_note", {

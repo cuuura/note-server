@@ -1,3 +1,5 @@
+import subprocess
+
 import re
 
 from starlette.testclient import TestClient
@@ -85,3 +87,86 @@ def test_bulk_approve(vault, full, vault_dir, tmp_path):
     assert "status: draft" in (vault_dir / d["path"]).read_text(encoding="utf-8")
     # 아무것도 고르지 않으면 안내만
     assert "선택한 노트가 없습니다" in c.post("/review/bulk", data={"csrf": token, "action": "selected"}).text
+
+
+def _verified(vault, full, title="DB 이관 절차"):
+    r = vault.create(full, type="howto", title=title, properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    v = vault.review("me", path=r["path"], base_hash=r["version"], action="approve")
+    return r["path"], v["version"]
+
+
+def test_verified_note_needs_proposal(vault, full, vault_dir, tmp_path):
+    from note_server.core.errors import NoteError
+
+    path, ver = _verified(vault, full)
+    try:
+        vault.append_section(full, path=path, base_hash=ver, section="참고", content="추가")
+        raise AssertionError("직접 수정이 막혀야 한다")
+    except NoteError as e:
+        assert e.code == "verified_note" and "propose_edit" in (e.fix or "")
+    r = vault.propose_edit(full, note=path, base_hash=ver, reason="3단계 순서 변경 확인",
+                           sections={"참고": "새로 확인한 점"})
+    assert r["state"] == "pending"
+    text = (vault_dir / path).read_text(encoding="utf-8")
+    assert "새로 확인한 점" not in text  # 아직 그대로
+    assert vault.read(path)["proposals"][0]["state"] == "pending"
+    # 같은 에이전트가 다시 제안하면 바뀐다
+    vault.propose_edit(full, note=path, base_hash=ver, reason="다시", sections={"참고": "고친 점"})
+    assert len(vault.pending_proposals()) == 1
+
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/review").text
+    assert "수정 제안 1건" in page
+    pid = vault.pending_proposals()[0].id
+    pp = c.get("/review/proposal", params={"id": pid}).text
+    assert "고친 점" in pp and "dl add" in pp
+    c.post("/review/proposal", data={"csrf": _csrf(pp), "id": pid, "action": "apply"})
+    text = (vault_dir / path).read_text(encoding="utf-8")
+    assert "고친 점" in text and "status: verified" in text
+    assert vault.pending_proposals() == [] and "proposals" not in vault.read(path)
+    log = subprocess.run(["git", "-C", str(vault_dir), "log", "-1", "--format=%an %s"],
+                         capture_output=True, text=True).stdout
+    assert log.startswith("me 수정 제안 반영")
+
+
+def test_proposal_reject_and_stale(vault, full, vault_dir, tmp_path):
+    from note_server.core.errors import NoteError
+    from note_server.core.vault import Agent
+
+    path, ver = _verified(vault, full)
+    other = Agent("bot2", "draft")
+    vault.propose_edit(full, note=path, base_hash=ver, reason="A", sections={"참고": "가"})
+    vault.propose_edit(other, note=path, base_hash=ver, reason="B", sections={"참고": "나"})
+    a, b = sorted(vault.pending_proposals(), key=lambda p: p.reason)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    pp = c.get("/review/proposal", params={"id": b.id}).text
+    c.post("/review/proposal", data={"csrf": _csrf(pp), "id": b.id, "action": "reject", "comment": "근거 부족"})
+    got = {p["author"]: p for p in vault.read(path)["proposals"]}
+    assert got["bot2"]["state"] == "rejected" and got["bot2"]["comment"] == "근거 부족"
+    vault.decide_proposal("me", pid=a.id, action="apply")
+    # outdated는 replaced_by가 있어야 하고, verified로는 못 바꾼다
+    ver2 = vault.read(path)["version"]
+    for props in ({"status": "outdated"}, {"status": "verified"}):
+        try:
+            vault.propose_edit(full, note=path, base_hash=ver2, reason="x", properties=props)
+            raise AssertionError
+        except NoteError:
+            pass
+    # 초안에는 제안하지 않는다
+    d = vault.create(full, type="howto", title="새 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    try:
+        vault.propose_edit(full, note=d["path"], base_hash=d["version"], reason="x", sections={"참고": "y"})
+        raise AssertionError
+    except NoteError as e:
+        assert e.code == "not_verified"
+    # 제안 뒤 노트가 바뀌면 반영 못 한다
+    vault.propose_edit(full, note=path, base_hash=ver2, reason="C", sections={"참고": "다"})
+    p = vault.pending_proposals()[0]
+    vault.review("me", path=path, base_hash=ver2, action="reopen")
+    try:
+        vault.decide_proposal("me", pid=p.id, action="apply")
+        raise AssertionError
+    except NoteError as e:
+        assert e.code == "conflict"

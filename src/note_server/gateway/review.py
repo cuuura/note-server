@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import hmac
 import html
@@ -63,6 +64,31 @@ def _ago(v: str) -> str:
     except ValueError:
         return v[:16]
     return f"{mo}월 {d}일" + (f" {v[11:16]}" if len(v) >= 16 else "")
+
+
+def _parse_body(text: str) -> str:
+    from ..core.note import Note
+
+    try:
+        return Note.parse(text).body
+    except ValueError:
+        return text
+
+
+def _diff_html(before: str, after: str) -> str:
+    """줄 단위 비교. 바뀐 곳 앞뒤 3줄만 보여 준다."""
+    lines = list(difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=3))[2:]
+    if not lines:
+        return '<p class="empty">바뀐 곳이 없어요.</p>'
+    out = []
+    for ln in lines:
+        if ln.startswith("@@"):
+            out.append('<div class="dl gap">⋯</div>')
+            continue
+        cls = {"+": "add", "-": "del"}.get(ln[:1], "ctx")
+        mark = {"add": "+", "del": "−", "ctx": " "}[cls]
+        out.append(f'<div class="dl {cls}"><span class="dm">{mark}</span>{html.escape(ln[1:]) or "&nbsp;"}</div>')
+    return f'<div class="diff">{"".join(out)}</div>'
 
 
 def _csrf(sid: str) -> str:
@@ -142,15 +168,21 @@ class ReviewApp:
         if not user:
             return self._login_page()
         sid = request.cookies.get(COOKIE, "")
-        all_items = self.vault_for(user).drafts()
+        vault = self.vault_for(user)
+        all_items = vault.drafts()
+        proposals = vault.pending_proposals()
         notice = self._bulk_notice(request.query_params) + self._approved_notice(request.query_params, sid)
         kind = request.query_params.get("type", "")
         counts: dict[str, int] = {}
         for d in all_items:
             counts[d["type"] or ""] = counts.get(d["type"] or "", 0) + 1
         items = [d for d in all_items if not kind or (d["type"] or "") == kind]
-        head = (f'<div class="phead"><h1 class="title">승인 대기</h1><span class="cnt">{len(all_items)}건</span></div>'
+        head = (f'<div class="phead"><h1 class="title">승인 대기</h1><span class="cnt">{len(all_items) + len(proposals)}건</span></div>'
                 '<p class="lead">에이전트가 쓴 초안이에요. 읽어 보고 승인하면 \'검증됨\'이 되고, 의견을 남기면 에이전트가 고쳐요.</p>')
+        notice += self._proposal_notice(request.query_params)
+        prop_block = self._proposal_cards(proposals)
+        if not all_items and proposals:
+            return self.ui(request, user, "승인 대기", f'<div class="inner">{head}{notice}{prop_block}</div>', tab="review")
         if not all_items:
             body = (f'<div class="inner">{head}{notice}<div class="emptybox">{_EMPTY_ICON}'
                     '<p>검토할 초안이 없습니다.</p><a class="btn" href="/notes">노트 보러 가기</a></div></div>')
@@ -174,10 +206,97 @@ class ReviewApp:
         bar = ('<div class="bulk"><span class="bl">고른 노트를 한 번에 승인할 수 있어요</span>'
                '<button class="pri" name="action" value="selected">선택한 노트 승인</button>'
                f'<button class="gh" name="action" value="all">전체 승인 ({n}건)</button></div>')
-        body = (f'<div class="inner">{head}{notice}{chips}'
+        body = (f'<div class="inner">{head}{notice}{prop_block}{chips}'
                 f'<form method="post" action="/review/bulk"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                 f'{bar}{rows}</form></div>')
         return self.ui(request, user, "승인 대기", body, tab="review")
+
+    @staticmethod
+    def _proposal_cards(items: list) -> str:
+        if not items:
+            return ""
+        cards = "".join(
+            f'<a class="card prop" href="/review/proposal?id={quote(p.id)}"><div class="row"><b>{html.escape(p.title)}</b>'
+            f'<span class="pill verified">수정 제안</span></div>'
+            f'<div class="sm">{html.escape(_plain(p.reason)[:140])}</div>'
+            f'<div class="tiny">{html.escape(p.author)} · {html.escape(p.path.rsplit("/", 1)[0])} · '
+            f'{html.escape(_ago(p.created))}</div></a>'
+            for p in items
+        )
+        return (f'<section class="props-sec"><h2 class="sub">검증된 노트 수정 제안 {len(items)}건</h2>'
+                '<p class="tiny">에이전트가 검증된 노트를 고치자고 제안했어요. 바뀐 부분을 보고 반영하거나 반려하세요.</p>'
+                f'{cards}</section>')
+
+    @staticmethod
+    def _proposal_notice(q) -> str:
+        done = q.get("proposal", "")
+        msg = {"applied": "수정 제안을 반영했어요.", "rejected": "수정 제안을 반려했어요. 에이전트가 이유를 보고 다시 제안할 수 있어요."}
+        if done not in msg:
+            return ""
+        return f'<p class="flash" role="status">✓ {msg[done]}</p>'
+
+    async def proposal(self, request: Request) -> Response:
+        """검증된 노트 수정 제안 하나: 바뀐 부분 비교, 반영·반려."""
+        user = self._user(request)
+        if not user:
+            return RedirectResponse("/review", status_code=303)
+        sid = request.cookies.get(COOKIE, "")
+        vault = self.vault_for(user)
+        error = ""
+        if request.method == "POST":
+            form = await request.form()
+            pid = str(form.get("id", ""))
+            if not self._check_csrf(sid, form):
+                error = "요청이 만료됐습니다. 다시 시도해 주세요."
+            else:
+                try:
+                    res = vault.decide_proposal(user.username, pid=pid, action=str(form.get("action", "")),
+                                                comment=str(form.get("comment", "")))
+                    return RedirectResponse(f"/review?proposal={res['state']}", status_code=303)
+                except NoteError as e:
+                    error = e.message
+        else:
+            pid = request.query_params.get("id", "")
+        p = vault.proposals.get(pid) if pid else None
+        if p is None:
+            return self.ui(request, user, "없는 제안", '<div class="inner"><p class="empty">처리할 수정 제안이 없습니다. '
+                           '이미 처리됐을 수 있어요.</p><a href="/review">돌아가기</a></div>', tab="review", status=404)
+        try:
+            _, full = vault._resolve(p.path)
+            current = full.read_text(encoding="utf-8")
+        except (OSError, NoteError):
+            current = ""
+        from ..core.note import version_hash
+
+        changed = bool(current) and version_hash(current.encode("utf-8")) != p.base_version
+        err = f'<p class="flash err">{html.escape(error)}</p>' if error else ""
+        warn = ('<p class="flash err">제안한 뒤에 노트가 바뀌어 그대로 반영할 수 없어요. 반려하면 에이전트가 다시 제안해요.</p>'
+                if changed and p.state == "pending" else "")
+        main = (f'<div class="inner"><a class="crumb" href="/review">← 승인 대기</a>{err}{warn}'
+                f'<h1 class="title">{html.escape(p.title)}</h1>'
+                f'<div class="meta"><span class="pill verified">수정 제안</span><span>{html.escape(p.author)}</span>'
+                f'<span>{html.escape(_ago(p.created))}</span><span>{html.escape(p.path)}</span></div>'
+                f'<div class="reason"><b>고치는 이유</b><p>{html.escape(p.reason)}</p></div>'
+                f'<h2 class="sub">바뀌는 부분</h2>{_diff_html(current, p.text)}'
+                f'<details class="props"><summary>반영 뒤 전체 보기</summary><article class="body">'
+                f'{md_render(_parse_body(p.text))}</article></details></div>')
+        if p.state == "pending":
+            hidden = (f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                      f'<input type="hidden" name="id" value="{html.escape(p.id)}">')
+            side = f"""<aside class="side rvside"><div class="rvwrap">
+<form method="post" action="/review/proposal" class="rvbox rv-c">{hidden}
+<h3>반려</h3><label for="cm">반려 이유</label>
+<textarea id="cm" name="comment" rows="4" required placeholder="이유를 적으면 에이전트가 보고 고쳐서 다시 제안해요"></textarea>
+<button class="gh" name="action" value="reject">반려하기</button>
+<p class="tiny">노트는 그대로 남아요.</p></form>
+<form method="post" action="/review/proposal" class="rvbox rv-a">{hidden}
+<h3>반영</h3><p class="tiny">내용이 맞으면 반영하세요. 노트가 바뀌고 '검증됨'은 그대로예요.</p>
+<button class="pri approve" name="action" value="apply">✓ 반영하기</button></form></div></aside>"""
+        else:
+            why = f"<p class=\"tiny\">{html.escape(p.comment)}</p>" if p.comment else ""
+            state = {"rejected": "반려한 제안이에요.", "stale": "노트가 바뀌어 낡은 제안이에요."}.get(p.state, "")
+            side = f'<aside class="side rvside"><div class="rvbox"><h3>처리됨</h3><p class="tiny">{state}</p>{why}</div></aside>'
+        return self.ui(request, user, p.title, main, tab="review", right=side)
 
     @staticmethod
     def _approved_notice(q, sid: str) -> str:
@@ -342,3 +461,4 @@ class ReviewApp:
         server.custom_route("/review/open", methods=["GET"], include_in_schema=False)(self.open_title)
         server.custom_route("/review/bulk", methods=["POST"], include_in_schema=False)(self.bulk)
         server.custom_route("/review/note", methods=["GET", "POST"], include_in_schema=False)(self.note)
+        server.custom_route("/review/proposal", methods=["GET", "POST"], include_in_schema=False)(self.proposal)

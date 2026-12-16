@@ -286,6 +286,12 @@ a.crumb{display:inline-block;font-size:13px;color:var(--mut);margin-bottom:4px}
 .rvbox{display:flex;flex-direction:column;gap:8px}
 .rv-a{padding:14px;border:1px solid var(--ok-fg);border-radius:12px;background:var(--ok-bg)}.rv-a .tiny{color:var(--ok-fg)!important}
 .rv-a .approve{font-weight:600}.rv-c .gh{align-self:flex-start}
+.diff{font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid var(--line);border-radius:10px;overflow:auto;
+margin:0 0 16px;background:var(--card)}.diff .dl{white-space:pre-wrap;word-break:break-word;padding:0 12px}
+.diff .dm{display:inline-block;width:16px;color:var(--mut);user-select:none}.diff .add{background:var(--ok-bg);color:var(--ok-fg)}
+.diff .del{background:#fde7e4;color:#9f1f13;text-decoration:line-through}.diff .gap{color:var(--mut);text-align:center}
+.reason{padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:12px 0 16px}
+.reason p{margin:4px 0 0;white-space:pre-wrap}h2.sub{font-size:16px;margin:18px 0 8px}.props-sec{margin:0 0 20px}.props-sec>.tiny{font-size:13px;color:var(--mut);margin:0}.props-sec .card{margin-top:8px}
 .flash.undo{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.flash.undo form{margin:0}.rvbox h3{margin:0}
 .rvbox label{font-size:13px;color:var(--mut)}.rvbox textarea{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;
 background:var(--card);color:inherit;font:inherit;font-size:14px;resize:vertical}.rvbox .pri,.rvbox .gh{padding:11px 14px}
@@ -306,7 +312,7 @@ border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(
 .lateblk summary{padding:10px 14px;color:#9f1f13;font-weight:500;font-size:14px;cursor:pointer}
 .lateblk .inner{max-width:none;padding:0 12px 4px}
 @media (prefers-color-scheme:dark){.lateblk{background:#2a1a17;border-color:#5a2a22}.lateblk summary,.shead .lt{color:#f08a7a}
-.flash.err,.pill.late{background:#3a1d19;color:#f4a596}.pill.st-doing{background:#3a2f16;color:#f0cf8a}}
+.flash.err,.pill.late,.diff .del{background:#3a1d19;color:#f4a596}.pill.st-doing{background:#3a2f16;color:#f0cf8a}}
 .month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));background:var(--card);border:1px solid var(--line);
 border-radius:12px;overflow:hidden}
 .month .wh{padding:6px 0;text-align:center;font-size:12px;color:var(--mut);background:var(--panel);border-bottom:1px solid var(--line)}
@@ -755,7 +761,7 @@ class Viewer:
         sid = request.cookies.get(COOKIE, "")
         vault = self.r.vault_for(user)
         try:
-            drafts = len(vault.drafts())
+            drafts = len(vault.drafts()) + len(vault.pending_proposals())
         except Exception:  # noqa: BLE001 - 숫자 하나 때문에 화면이 죽지 않게
             drafts = 0
         badge = f'<span class="badge">{drafts}</span>' if drafts else ""
@@ -834,13 +840,16 @@ class Viewer:
             return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault))
         recent = "".join(self._card(d) for d in [d for d in vault.index.recent(60) if not _tucked(d)][:30]) or '<p class="empty">아직 노트가 없습니다.</p>'
         drafts = vault.drafts()
+        props = vault.pending_proposals()
         total = sum(counts.values())
-        banner = (f'<div class="banner"><span>승인을 기다리는 초안이 {len(drafts)}건 있어요</span>'
-                  f'<a href="/review">승인하러 가기 →</a></div>' if drafts else "")
+        waiting = "·".join(x for x in (f"초안 {len(drafts)}건" if drafts else "",
+                                       f"수정 제안 {len(props)}건" if props else "") if x)
+        banner = (f'<div class="banner"><span>승인을 기다리는 {waiting}이 있어요</span>'
+                  f'<a href="/review">승인하러 가기 →</a></div>' if waiting else "")
         stats = (f'<div class="stats"><div><b>{total}</b><span>전체 노트</span></div>'
                  f'<div><b>{counts.get(CUSTOMERS, 0)}</b><span>고객사</span></div>'
                  f'<div><b>{counts.get(LOGS, 0)}</b><span>일지</span></div>'
-                 f'<div><b>{len(drafts)}</b><span>승인 대기</span></div></div>')
+                 f'<div><b>{len(drafts) + len(props)}</b><span>승인 대기</span></div></div>')
         lint = self._lint_line(vault)
         main = (f'<div class="inner">{msearch}{banner}{stats}{lint}{chips}<h2 class="sec">최근 노트</h2>{recent}</div>')
         return self._shell(request, user, "노트", main, tab="search" if searching else "notes", left=self._tree(vault))
