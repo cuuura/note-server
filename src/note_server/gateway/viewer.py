@@ -240,7 +240,7 @@ font:inherit;font-size:15px;background:var(--bg);color:inherit}
 .topnav{display:flex;align-items:center;gap:2px;font-size:14px}.topnav a{padding:8px 12px;color:var(--fg);border-radius:8px}
 .topnav a:hover{background:var(--soft);text-decoration:none}.topnav a.on{color:var(--acc);font-weight:600}
 .topnav form{margin:0 0 0 8px}.topnav .who{color:var(--mut);font-size:13px;margin-left:8px}
-.badge{background:#c2410c;color:#fff;font-size:11px;padding:1px 6px;border-radius:99px;margin-left:2px}
+.badge{background:#c2410c;color:#fff;font-size:11px;padding:1px 6px;border-radius:99px;margin-left:2px;white-space:nowrap}
 .linkbtn{background:none;border:0;color:var(--acc);padding:10px 4px;font-size:14px}
 .wrap{display:flex;align-items:stretch;min-height:calc(100vh - 57px)}
 .tree{flex:0 0 260px;background:var(--panel);border-right:1px solid var(--line);padding:16px 10px;font-size:14px;
@@ -262,7 +262,8 @@ display:flex;flex-direction:column;gap:22px}
 .crumb{font-size:13px;color:var(--mut);display:flex;gap:6px;flex-wrap:wrap}
 h1.title{font-size:30px;line-height:1.3;margin:10px 0 10px;letter-spacing:-.4px}
 .meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:var(--mut)}
-.pill{background:var(--soft);padding:2px 10px;border-radius:99px;color:var(--fg)}
+.pill{background:var(--soft);padding:2px 10px;border-radius:99px;color:var(--fg);white-space:nowrap;flex-shrink:0}
+.pill.wrap{white-space:normal;flex-shrink:1}
 .pill.verified{background:var(--ok-bg);color:var(--ok-fg);font-weight:500}
 .pill.draft,.pill.new{background:var(--draft-bg);color:var(--draft-fg);font-weight:500}
 details.props{margin:20px 0;border:1px solid var(--line);border-radius:10px;background:var(--card)}
@@ -1162,7 +1163,7 @@ class Viewer:
         rendered = _mark_links(md_render(text), self._link_kind(user, vault))
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><span>{I_LOCK} 비밀 노트</span>'
                 f'<span>{html.escape(PRIVATE)}</span></nav><h1 class="title">{html.escape(full.stem)}</h1>'
-                '<div class="meta"><span class="pill">이 화면은 기기에 사본을 남기지 않습니다</span></div>'
+                '<div class="meta"><span class="pill wrap">이 화면은 기기에 사본을 남기지 않습니다</span></div>'
                 + (f'<details class="props" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
                 + f'<article class="body">{rendered}</article></div>')
         return self._shell(request, user, full.stem, main, left=self._tree(vault), keep_copy=False)
