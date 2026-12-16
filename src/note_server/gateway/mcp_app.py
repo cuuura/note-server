@@ -83,6 +83,9 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         if provider is not None:
             return RedirectResponse("/notes", status_code=303)
         return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
+    from ..push import PushStore
+
+    push = PushStore(settings.push_path, settings.public_url)  # 알림함·미루기(알림 서비스와 같은 파일)
     if provider is not None:
         from .review import ReviewApp
 
@@ -91,8 +94,11 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         from .schedule_page import SchedulePage
         from .viewer import Viewer
 
+        from .alerts_page import AlertsPage
+
         review = ReviewApp(spaces, accounts, settings.public_url)
         review.mount(server)
+        AlertsPage(review, push).mount(server)
         SchedulePage(review).mount(server)
         LintPage(review).mount(server)
         Viewer(review).mount(server)
@@ -220,7 +226,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         둘 중 하나는 꼭 준다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM.
         state는 todo·doing·done·hold. project·customer는 노트 이름(링크 괄호 없이 써도 된다).
         만들기 전에 list_schedule(query=...)로 같은 일정이 있는지 본다.
-        remind는 텔레그램 알림 시점: 비우면 기본(시각 있는 일정은 30분 전, 기한은 전날 저녁),
+        remind는 알림(휴대폰 웹앱·브라우저 푸시) 시점: 비우면 기본(시각 있는 일정은 30분 전, 기한은 전날 저녁),
         '2h'·'1d'처럼 기준 시각 전 간격(쉼표로 여럿), 'none'이면 알림 안 함. 사용자가 말할 때만 준다."""
         props: dict[str, Any] = {"state": state}
         for k, v in (("date", date), ("end", end), ("due", due), ("owner", owner), ("remind", remind)):
@@ -244,17 +250,35 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         due: str | None = None,
         owner: str | None = None,
         remind: str | None = None,
+        snooze: str | None = None,
         memo: str = "",
     ) -> dict:
         """일정의 상태·날짜·담당을 바꾼다. "A사 점검 끝났어"면 list_schedule이나 search(type="task")로 찾아
         state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
         remind는 알림 시점(create_task 설명과 같음). 바뀐 내용은 일정 노트의 '진행 기록'에 남는다.
+        snooze는 "1시간 뒤에 다시 알려줘" 같은 한 번짜리 다시 알림: '30m'·'2h'·'1d' 또는 'tomorrow'(내일 아침 9시).
+        일정 날짜는 바꾸지 않는다(날짜를 미루려면 date·due). snooze만 줘도 된다.
         후보가 여럿이면 사용자에게 묻는다."""
-        a, vault, _ = ctx("draft")
-        return vault.update_task(
-            a, task=task, state=state, date=date, end=end, due=due, owner=owner, remind=remind,
-            memo=memo,
-        )
+        from ..push import snooze_until
+
+        a, vault, space = ctx("draft")
+        out: dict[str, Any] = {}
+        if any(v is not None for v in (state, date, end, due, owner, remind)) or memo.strip():
+            out = vault.update_task(
+                a, task=task, state=state, date=date, end=end, due=due, owner=owner, remind=remind,
+                memo=memo,
+            )
+        if snooze:
+            try:
+                until = snooze_until(snooze, vault._now())
+            except ValueError as e:
+                raise NoteError("bad_request", f"snooze 형식이 아닙니다: {e}") from None
+            rel = out.get("path") or vault.locate(task)
+            push.snooze(space, rel, rel.rsplit("/", 1)[-1].removesuffix(".md"), until)
+            out = {"ok": True, "path": rel, **out, "snoozed_until": until.isoformat(timespec="minutes")}
+        if not out:
+            raise NoteError("bad_request", "바꿀 값이 없습니다.")
+        return out
 
     @tool
     def list_schedule(

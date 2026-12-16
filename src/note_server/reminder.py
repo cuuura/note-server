@@ -1,33 +1,33 @@
-"""일정 알림: 텔레그램으로 알림과 일정 페이지 링크만 보낸다. 입력은 받지 않는다.
+"""일정 알림: 웹 푸시(설치한 웹앱·브라우저)로 알림과 일정 페이지 링크를 보내고, 알림함에 남긴다.
 
 - 매일 요약(기본 08:30): 오늘 일정, 오늘 기한, 기한 지남. 기한 지남은 done·hold가 될 때까지 매일 나온다.
 - 시작 알림: 시각이 있는 일정은 시작 30분 전(기본).
 - 기한 알림: 기한 전날 18:00(기본). 기준은 '기한 당일 18:00'이고 그보다 1일 앞이 기본값이다.
 - 일정의 remind 속성(30m·2h·1d, 쉼표로 여럿, none)이 기본 간격을 바꾼다.
+- 미룬 알림: 알림함·알림 버튼·AI가 미룬 일정은 그 시각에 다시 알린다(그사이 끝났으면 안 보냄).
+- 조용한 시간(공간 설정, 기본 꺼짐): 그동안의 알림은 알림함에만 쌓고, 끝나면 한 번에 묶어 보낸다.
 
 보낸 알림은 볼트 밖의 상태 파일에 키로 남겨 다시 보내지 않는다. 서버가 꺼져 있던 사이의 알림은
 그 알림의 기준 시각 전까지만 늦게라도 보낸다(지난 일을 몰아서 보내지 않는다).
+등록한 기기가 없어도 알림함에는 남는다.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import tempfile
 import time as _time
-import urllib.error
-import urllib.parse
-import urllib.request
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from .core.note import Note, link_targets
 from .core.schedule import day_of, parse_offset, parse_remind, parse_when
+from .push import PushStore, http_post, in_quiet
 
 WEEKDAYS = "월화수목금토일"
 CLOSED = ("done", "hold")
@@ -35,9 +35,6 @@ CLOSED = ("done", "hold")
 
 @dataclass
 class RemindConfig:
-    token: str = ""
-    chat_id: str = ""
-    link: str = ""  # 일정 페이지 주소
     tz: str = "Asia/Seoul"
     daily: time = time(8, 30)
     daily_grace: timedelta = timedelta(hours=3)
@@ -46,10 +43,8 @@ class RemindConfig:
     due_at: time = time(18, 0)
     titles: bool = True
     state_path: Path = Path("./data/reminders.json")
-
-    @property
-    def ready(self) -> bool:
-        return bool(self.token and self.chat_id)
+    push_db: Path = Path("./data/push.sqlite3")
+    public_url: str = ""
 
 
 def _hm(v: str) -> time:
@@ -59,7 +54,6 @@ def _hm(v: str) -> time:
 
 def config_from_env(env: dict[str, str] | None = None) -> RemindConfig:
     e = env if env is not None else os.environ
-    public = e.get("NOTE_PUBLIC_URL", "").rstrip("/")
     index = Path(e.get("NOTE_INDEX", "./data/index.sqlite3"))
 
     def offsets(name: str, default: str) -> list[timedelta]:
@@ -67,9 +61,6 @@ def config_from_env(env: dict[str, str] | None = None) -> RemindConfig:
         return v if v is not None else [parse_offset(default)]
 
     return RemindConfig(
-        token=e.get("NOTE_TELEGRAM_TOKEN", "").strip(),
-        chat_id=e.get("NOTE_TELEGRAM_CHAT_ID", "").strip(),
-        link=(public + "/schedule") if public else "",
         tz=e.get("NOTE_TZ", "Asia/Seoul"),
         daily=_hm(e.get("NOTE_REMIND_DAILY") or "08:30"),
         start_before=offsets("NOTE_REMIND_START_BEFORE", "30m"),
@@ -77,7 +68,13 @@ def config_from_env(env: dict[str, str] | None = None) -> RemindConfig:
         due_at=_hm(e.get("NOTE_REMIND_DUE_AT") or "18:00"),
         titles=(e.get("NOTE_REMIND_TITLES", "true").strip().lower() in ("1", "true", "yes", "on")),
         state_path=Path(e.get("NOTE_REMIND_STATE") or index.parent / "reminders.json"),
+        push_db=Path(e.get("NOTE_PUSH_DB") or index.parent / "push.sqlite3"),
+        public_url=e.get("NOTE_PUBLIC_URL", "").rstrip("/"),
     )
+
+
+def open_store(cfg: RemindConfig) -> PushStore:
+    return PushStore(cfg.push_db, cfg.public_url)
 
 
 @dataclass
@@ -135,11 +132,26 @@ def load_tasks(vault) -> list[Task]:
 @dataclass
 class Alert:
     key: str
-    text: str
+    title: str
+    body: str
+    url: str = "/schedule"
+    task: str = ""  # 일정 노트 경로(하나짜리 알림만)
+
+    @property
+    def kind(self) -> str:
+        return self.key.split("|", 1)[0]
+
+    @property
+    def text(self) -> str:
+        return f"{self.title}\n{self.body}".strip()
 
 
 def _md(d: date) -> str:
     return f"{d.month}/{d.day}"
+
+
+def _day_url(d: date) -> str:
+    return "/schedule?" + urlencode({"view": "day", "d": d.isoformat()})
 
 
 def _line(t: Task, show_date: bool = False) -> str:
@@ -156,7 +168,6 @@ def plan(tasks: list[Task], now: datetime, cfg: RemindConfig) -> list[Alert]:
     """지금 보내야 할 알림들. 보낸 기록은 여기서 보지 않는다(호출하는 쪽이 키로 거른다)."""
     tz = now.tzinfo
     today = now.date()
-    link = f"\n\n일정 페이지: {cfg.link}" if cfg.link else ""
     alerts: list[Alert] = []
     open_ = [t for t in tasks if t.state not in CLOSED]
 
@@ -172,7 +183,7 @@ def plan(tasks: list[Task], now: datetime, cfg: RemindConfig) -> list[Alert]:
         if todays or due_today or late:
             head = f"📅 {today.month}월 {today.day}일({WEEKDAYS[today.weekday()]}) 일정"
             if cfg.titles:
-                parts = [head]
+                parts = []
                 if late:
                     parts.append(f"기한 지남 {len(late)}건\n" + "\n".join(_line(t, True) for t in late))
                 if todays:
@@ -181,10 +192,9 @@ def plan(tasks: list[Task], now: datetime, cfg: RemindConfig) -> list[Alert]:
                     parts.append(f"오늘 기한 {len(due_today)}건\n" + "\n".join(_line(t) for t in due_today))
                 text = "\n\n".join(parts)
             else:
-                counts = [f"{n} {len(x)}건" for n, x in (("기한 지남", late), ("오늘 일정", todays),
-                                                         ("오늘 기한", due_today)) if x]
-                text = head + ": " + ", ".join(counts)
-            alerts.append(Alert(f"daily|{today.isoformat()}", text + link))
+                text = ", ".join(f"{n} {len(x)}건" for n, x in (("기한 지남", late), ("오늘 일정", todays),
+                                                               ("오늘 기한", due_today)) if x)
+            alerts.append(Alert(f"daily|{today.isoformat()}", head, text, _day_url(today)))
 
     for t in open_:
         offs = t.remind
@@ -192,10 +202,10 @@ def plan(tasks: list[Task], now: datetime, cfg: RemindConfig) -> list[Alert]:
         if t.start_at:
             for off in (cfg.start_before if offs is None else offs):
                 if t.start_at - off <= now < t.start_at:
-                    when = _ago(off)
-                    body = (f"⏰ {when} 시작 ({t.start_at.strftime('%m/%d %H:%M')})\n{t.title}" if cfg.titles
-                            else f"⏰ {when} 시작하는 일정이 있습니다.")
-                    alerts.append(Alert(f"start|{t.path}|{t.start_at.isoformat()}|{off}", body + link))
+                    head = f"⏰ {_ago(off)} 시작 ({t.start_at.strftime('%m/%d %H:%M')})"
+                    body = t.title if cfg.titles else "시작하는 일정이 있습니다."
+                    alerts.append(Alert(f"start|{t.path}|{t.start_at.isoformat()}|{off}", head, body,
+                                        _day_url(t.start_at.date()), t.path))
         # 기한 알림: 기준은 기한 당일 due_at(기한에 시각이 있으면 그 시각)
         if t.due:
             ref = t.due_at or datetime.combine(t.due, cfg.due_at, tz)
@@ -203,9 +213,9 @@ def plan(tasks: list[Task], now: datetime, cfg: RemindConfig) -> list[Alert]:
                 if ref - off <= now < ref:
                     dd = (t.due - today).days
                     when = "오늘" if dd <= 0 else "내일" if dd == 1 else f"{dd}일 뒤({_md(t.due)})"
-                    body = (f"⏳ 기한 {when}까지\n{t.title}" if cfg.titles
-                            else f"⏳ 기한이 {when}인 일정이 있습니다.")
-                    alerts.append(Alert(f"due|{t.path}|{t.due.isoformat()}|{off}", body + link))
+                    body = t.title if cfg.titles else "기한이 다가오는 일정이 있습니다."
+                    alerts.append(Alert(f"due|{t.path}|{t.due.isoformat()}|{off}", f"⏳ 기한 {when}까지", body,
+                                        _day_url(t.due), t.path))
     return alerts
 
 
@@ -242,119 +252,86 @@ class SentLog:
         os.replace(tmp, self.path)
 
 
-Sender = Callable[[str], None]
+def _message(a: Alert) -> dict[str, Any]:
+    body = a.body if len(a.body) <= 1500 else a.body[:1500] + "…"
+    msg: dict[str, Any] = {"title": a.title, "body": body, "url": a.url, "tag": a.key[:120]}
+    if a.task:
+        msg["task"] = a.task
+    return msg
 
 
-class TelegramError(RuntimeError):
-    pass
-
-
-def telegram_call(token: str, method: str, params: dict[str, Any], opener=urllib.request.urlopen) -> Any:
-    url = f"https://api.telegram.org/bot{token}/{method}"
-    data = urllib.parse.urlencode(params).encode()
-    try:
-        with opener(urllib.request.Request(url, data=data), timeout=20) as r:
-            body = json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        try:
-            desc = json.loads(e.read().decode()).get("description", "")
-        except ValueError:
-            desc = ""
-        raise TelegramError(f"텔레그램 오류 {e.code}: {desc}") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise TelegramError(f"텔레그램에 연결하지 못했습니다: {type(e).__name__}") from None
-    if not body.get("ok"):
-        raise TelegramError(f"텔레그램 오류: {body.get('description', '')}")
-    return body.get("result")
-
-
-def telegram_sender(cfg: RemindConfig) -> Sender:
-    def send(text: str) -> None:
-        telegram_call(cfg.token, "sendMessage", {
-            "chat_id": cfg.chat_id, "text": text, "disable_web_page_preview": "true",
-        })
-
-    return send
-
-
-def run_once(vault, cfg: RemindConfig, send: Sender, now: datetime | None = None) -> list[str]:
-    """보낼 알림을 보내고 보낸 키를 돌려준다. 보내다 실패한 것은 다음 번에 다시 시도한다."""
+def run_once(vault, cfg: RemindConfig, store: PushStore, space: str, now: datetime | None = None,
+             post=http_post) -> list[str]:
+    """보낼 알림을 보내고(조용한 시간이면 알림함에만) 처리한 키를 돌려준다."""
     now = now or datetime.now(ZoneInfo(cfg.tz))
     log = SentLog(cfg.state_path)
-    sent = []
-    for a in plan(load_tasks(vault), now, cfg):
+    tasks = load_tasks(vault)
+    by_path = {t.path: t for t in tasks}
+    alerts = plan(tasks, now, cfg)
+    for s in store.due_snoozes(space, now):
+        store.fire_snooze(s["id"])
+        t = by_path.get(s["task"])
+        if t is None or t.state in CLOSED:
+            continue  # 그사이 끝났거나 지운 일정
+        day = t.start or t.due or now.date()
+        alerts.append(Alert(f"snooze|{s['id']}", "🔔 미뤄 둔 알림", t.title if cfg.titles else "미뤄 둔 일정이 있습니다.",
+                            _day_url(day), t.path))
+    quiet = in_quiet(store.prefs(space), now)
+    done = []
+    for a in alerts:
         if a.key in log:
             continue
-        try:
-            send(a.text)
-        except TelegramError as e:
-            print(f"알림 실패: {e}", flush=True)
-            continue
+        if quiet:
+            status = "held"
+        else:
+            status = store.broadcast(space, _message(a), urgency="high" if a.kind in ("start", "snooze") else "normal",
+                                     post=post).status
+        store.record(space, key=a.key, kind=a.kind, title=a.title, body=a.body, url=a.url, task=a.task,
+                     status=status, now=now.timestamp())
         log.add(a.key, now)
-        sent.append(a.key)
-    return sent
+        done.append(a.key)
+    if not quiet:
+        held = store.held(space)
+        if held:
+            store.release_held(space)
+            lines = "\n".join(f"- {h['title']}" + (f" · {h['body']}" if h["task"] and cfg.titles else "")
+                              for h in held[:10])
+            if len(held) > 10:
+                lines += f"\n외 {len(held) - 10}건"
+            a = Alert(f"quiet|{now.isoformat(timespec='minutes')}", f"🌙 조용한 시간 동안 챙길 알림 {len(held)}건",
+                      lines if cfg.titles else "알림함에서 확인하세요.", "/alerts")
+            st = store.broadcast(space, _message(a), post=post).status
+            store.record(space, key=a.key, kind="quiet", title=a.title, body=a.body, url=a.url, status=st,
+                         now=now.timestamp())
+            done.append(a.key)
+    return done
 
 
-def chats(token: str) -> list[dict]:
-    """봇에게 최근 말을 건 대화방 목록(채팅 ID 찾기용)."""
-    seen: dict[str, dict] = {}
-    for u in telegram_call(token, "getUpdates", {"timeout": 0}) or []:
-        msg = u.get("message") or u.get("channel_post") or u.get("my_chat_member") or {}
-        c = msg.get("chat") or {}
-        if "id" in c:
-            name = c.get("title") or " ".join(x for x in (c.get("first_name"), c.get("last_name")) if x)
-            seen[str(c["id"])] = {"chat_id": str(c["id"]), "type": c.get("type", ""), "name": name}
-    return list(seen.values())
+def send_test(store: PushStore, space: str, username: str | None = None, post=http_post) -> Any:
+    from .push import send_test_message
+
+    return send_test_message(store, space, username, post)
 
 
-def loop(vault, cfg: RemindConfig, every: float) -> None:
-    if not cfg.ready:
-        print("NOTE_TELEGRAM_TOKEN과 NOTE_TELEGRAM_CHAT_ID가 없어 알림을 보내지 않습니다.", flush=True)
-    send = telegram_sender(cfg)
-    while True:
-        if cfg.ready:
-            try:
-                sent = run_once(vault, cfg, send)
-                if sent:
-                    print(json.dumps({"sent": sent}, ensure_ascii=False), flush=True)
-            except Exception as e:  # noqa: BLE001 - 알림 하나 때문에 서비스가 죽지 않게
-                print(f"알림 처리 중 오류: {type(e).__name__}: {e}", flush=True)
-        _time.sleep(every)
-
-
-# --- 회원 공간 ---
-def parse_chats(raw: str) -> dict[str, str]:
-    """NOTE_TELEGRAM_CHATS="공간:채팅ID,공간:채팅ID". 기본 공간은 NOTE_TELEGRAM_CHAT_ID를 쓴다."""
-    out = {}
-    for item in (raw or "").split(","):
-        name, _, chat = item.strip().partition(":")
-        if name and chat.strip():
-            out[name.strip()] = chat.strip()
-    return out
-
-
-def for_space(cfg: RemindConfig, name: str, default: str, chat_map: dict[str, str]) -> RemindConfig:
-    """공간별 설정: 채팅방과 보낸 기록 파일만 다르다. 일정 페이지 링크는 같고, 로그인한 계정의 공간이 열린다."""
+def space_config(cfg: RemindConfig, name: str, default: str) -> RemindConfig:
+    """공간별 설정: 보낸 기록 파일만 다르다."""
     if name == default:
-        return dataclasses.replace(cfg, chat_id=chat_map.get(name) or cfg.chat_id)
-    state = cfg.state_path.parent / "spaces" / name / cfg.state_path.name
-    return dataclasses.replace(cfg, chat_id=chat_map.get(name, ""), state_path=state)
+        return cfg
+    import dataclasses
+
+    return dataclasses.replace(cfg, state_path=cfg.state_path.parent / "spaces" / name / cfg.state_path.name)
 
 
-def loop_spaces(spaces, cfg: RemindConfig, chat_map: dict[str, str], every: float) -> None:
-    """모든 공간을 돌며 알림을 보낸다. 채팅방이 없는 공간은 건너뛴다. 새로 만든 공간도 다음 바퀴에 들어온다."""
-    if not cfg.token:
-        print("NOTE_TELEGRAM_TOKEN이 없어 알림을 보내지 않습니다.", flush=True)
+def loop_spaces(spaces, cfg: RemindConfig, every: float) -> None:
+    """모든 공간을 돌며 알림을 보낸다. 새로 만든 공간도 다음 바퀴에 들어온다."""
+    store = open_store(cfg)
+    print(f"일정 알림 시작: 웹 푸시, 알림함 {cfg.push_db}", flush=True)
     while True:
-        if cfg.token:
-            for name in spaces.names():
-                c = for_space(cfg, name, spaces.default, chat_map)
-                if not c.ready:
-                    continue
-                try:
-                    sent = run_once(spaces.vault(name, git=False), c, telegram_sender(c))
-                    if sent:
-                        print(json.dumps({"space": name, "sent": sent}, ensure_ascii=False), flush=True)
-                except Exception as e:  # noqa: BLE001 - 한 공간의 오류가 다른 공간 알림을 막지 않게
-                    print(f"알림 처리 중 오류({name}): {type(e).__name__}: {e}", flush=True)
+        for name in spaces.names():
+            try:
+                sent = run_once(spaces.vault(name, git=False), space_config(cfg, name, spaces.default), store, name)
+                if sent:
+                    print(json.dumps({"space": name, "sent": sent}, ensure_ascii=False), flush=True)
+            except Exception as e:  # noqa: BLE001 - 한 공간의 오류가 다른 공간 알림을 막지 않게
+                print(f"알림 처리 중 오류({name}): {type(e).__name__}: {e}", flush=True)
         _time.sleep(every)

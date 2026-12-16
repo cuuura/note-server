@@ -1,6 +1,6 @@
 """실행: `note-server serve` (HTTP), `note-server stdio` (로컬 에이전트), `note-server reindex`,
 `note-server lint`, `note-server user ...` (NOTE_AUTH=local 계정 관리),
-`note-server remind [test|chats|once]` (텔레그램 일정 알림), `note-server space list|add 이름` (회원 공간), `note-server webdav` (읽기 전용 WebDAV)."""
+`note-server remind [test|once]` (일정 알림, 웹 푸시), `note-server space list|add 이름` (회원 공간), `note-server webdav` (읽기 전용 WebDAV)."""
 
 from __future__ import annotations
 
@@ -229,57 +229,28 @@ def _space(settings, args) -> int:
 
 
 def _remind(settings, args) -> int:
-    import os
-
     from .core.spaces import Spaces
-    from .reminder import (
-        TelegramError,
-        chats,
-        config_from_env,
-        for_space,
-        loop_spaces,
-        parse_chats,
-        run_once,
-        telegram_sender,
-    )
+    from .reminder import config_from_env, loop_spaces, open_store, run_once, send_test, space_config
 
     cfg = config_from_env()
     sub = args.rest[0] if args.rest else ""
-    if sub == "chats":
-        if not cfg.token:
-            print("NOTE_TELEGRAM_TOKEN이 없습니다.", file=sys.stderr)
-            return 2
-        try:
-            found = chats(cfg.token)
-        except TelegramError as e:
-            print(e, file=sys.stderr)
-            return 1
-        if not found:
-            print("봇에게 온 메시지가 없습니다. 텔레그램에서 봇에게 아무 말이나 보낸 뒤 다시 실행하세요.")
-        for c in found:
-            print(f"{c['chat_id']}\t{c['type']}\t{c['name']}")
-        return 0
     sp = Spaces(settings)
-    chat_map = parse_chats(os.environ.get("NOTE_TELEGRAM_CHATS", ""))
     if args.every > 0 and sub != "test":
-        loop_spaces(sp, cfg, chat_map, args.every)
+        loop_spaces(sp, cfg, args.every)
         return 0
     # 한 번 실행·시험은 공간 하나: remind test|once [공간]
     space = args.rest[1] if len(args.rest) > 1 else sp.default
-    cfg = for_space(cfg, space, sp.default, chat_map)
-    if not cfg.ready:
-        print("NOTE_TELEGRAM_TOKEN과 채팅 ID(기본 공간 NOTE_TELEGRAM_CHAT_ID, 다른 공간 NOTE_TELEGRAM_CHATS)가 "
-              "필요합니다.", file=sys.stderr)
-        return 2
+    store = open_store(cfg)
     if sub == "test":
-        try:
-            telegram_sender(cfg)("✅ 노트 서버 일정 알림 연결 시험입니다." + (f"\n\n일정 페이지: {cfg.link}" if cfg.link else ""))
-        except TelegramError as e:
-            print(e, file=sys.stderr)
-            return 1
-        print("보냈습니다.")
-        return 0
-    print(run_once(sp.vault(space, git=False), cfg, telegram_sender(cfg)))
+        subs = store.subs(space)
+        if not subs:
+            print(f"'{space}' 공간에 알림을 받을 기기가 없습니다. 웹 화면 '알림'에서 '이 기기에서 알림 받기'를 누르세요.",
+                  file=sys.stderr)
+            return 2
+        r = send_test(store, space)
+        print(f"기기 {len(subs)}대: 성공 {r.ok}, 실패 {r.failed}, 끝난 구독 {r.gone}")
+        return 0 if r.ok else 1
+    print(run_once(sp.vault(space, git=False), space_config(cfg, space, sp.default), store, space))
     return 0
 
 

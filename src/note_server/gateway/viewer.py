@@ -61,7 +61,12 @@ FOLDER_GROUP = {NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS:
                 LOGS: "log", SCHEDULE: "task", INBOX: "inbox", META: "inbox"}
 
 APP_JS = """'use strict';
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/notes/sw.js', {scope: '/notes'});
+if ('serviceWorker' in navigator) {
+  // 알림(웹 푸시)을 위해 서비스 워커 범위를 사이트 전체로. 예전 /notes 범위 등록은 지운다.
+  navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => {
+    if (new URL(r.scope).pathname !== '/') r.unregister(); }));
+  navigator.serviceWorker.register('/notes/sw.js', {scope: '/'});
+}
 """
 
 # 네트워크 우선. 실패(오프라인)할 때만 기기 사본을 보여 준다. 로그인 화면으로 돌려보내진 응답은 저장하지 않는다.
@@ -84,7 +89,40 @@ self.addEventListener('fetch', e => {
     '<p style="font:16px system-ui;padding:16px">오프라인입니다. 이 노트는 기기에 사본이 없습니다.</p>',
     {headers: {'Content-Type': 'text/html; charset=utf-8'}}))));
 });
+// 웹 푸시: 알림 표시, 누르면 해당 화면 열기. 버튼(완료·1시간 뒤)은 알림에 든 서명으로 처리한다.
+self.addEventListener('push', e => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { d = {title: '알림', body: e.data ? e.data.text() : ''}; }
+  const opts = {body: d.body || '', tag: d.tag || undefined, icon: '/notes/icon-192.png', badge: '/notes/badge-96.png',
+    data: {url: d.url || '/alerts', token: d.token || ''}};
+  if (d.token) opts.actions = [{action: 'done', title: '완료'}, {action: 'later', title: '1시간 뒤'}];
+  e.waitUntil(self.registration.showNotification(d.title || '알림', opts)
+    .catch(() => { delete opts.actions; return self.registration.showNotification(d.title || '알림', opts); }));
+});
+self.addEventListener('notificationclick', e => {
+  const n = e.notification, data = n.data || {};
+  n.close();
+  if ((e.action === 'done' || e.action === 'later') && data.token) {
+    e.waitUntil(fetch('/push/act', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({token: data.token, action: e.action})}).then(r => r.json()).then(j =>
+      self.registration.showNotification(j.ok ? '처리했어요' : '처리하지 못했어요', {body: j.message || '',
+        tag: 'act-result', icon: '/notes/icon-192.png', badge: '/notes/badge-96.png'})).catch(() => {}));
+    return;
+  }
+  const url = new URL(data.url || '/alerts', location.origin).href;
+  e.waitUntil(clients.matchAll({type: 'window', includeUncontrolled: true}).then(list => {
+    for (const c of list) {
+      if (new URL(c.url).origin === location.origin && 'focus' in c) {
+        return c.focus().then(w => (w && 'navigate' in w) ? w.navigate(url) : clients.openWindow(url));
+      }
+    }
+    return clients.openWindow(url);
+  }));
+});
 """
+
+STATIC = Path(__file__).parent / "static"
+PNGS = ("icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "badge-96.png")
 
 ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#2f5d50"/>
 <path d="M18 16h20l8 8v24H18z" fill="#f6f6f4"/><path d="M24 30h16M24 37h16M24 44h10" stroke="#2f5d50" stroke-width="3"/></svg>"""
@@ -103,6 +141,7 @@ I_CAL = _svg('<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16
 I_CHECK = _svg('<path d="M5 12l5 5L20 7"/>')
 I_BACK = _svg('<path d="M15 5l-7 7 7 7"/>')
 I_LOCK = _svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 12)
+I_BELL = _svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>', 20)
 I_TARGET = _svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>')
 
 CSS = """
@@ -351,6 +390,16 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .week{grid-template-columns:1fr}.wcol{min-height:0}.wcol .none{display:none}
 .rvbox{position:static}.bulk .bl{display:none}.bulk button{flex:1}
 }
+.bell{position:relative;display:inline-flex;align-items:center;padding:8px;color:var(--fg);border-radius:8px}
+.bell:hover{background:var(--soft);text-decoration:none}.bell.on{color:var(--acc)}
+.bell .badge{position:absolute;top:2px;right:0;margin:0}.mhead .bell{margin-left:auto}
+.alerts .card.alert.unread{border-left:3px solid var(--acc)}.alerts .card .sm{margin:4px 0 6px}
+.alerts .asec{margin:22px 0 12px}.alerts .asec>:not(summary){margin:0 12px 12px}
+.alerts .asec .card{box-shadow:none}.alerts .pill{font-size:12px}
+.alerts .quiet .row{gap:8px;flex-wrap:wrap;justify-content:flex-start;align-items:center}
+.alerts .quiet input[type=time]{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 8px;
+background:var(--bg);color:inherit;font:inherit}
+#pushhint{color:var(--miss)}
 """
 
 
@@ -548,6 +597,13 @@ class Viewer:
         except Exception:  # noqa: BLE001 - 숫자 하나 때문에 화면이 죽지 않게
             drafts = 0
         badge = f'<span class="badge">{drafts}</span>' if drafts else ""
+        push = getattr(self.r, "push", None)
+        try:
+            unread = push.unread(user.space or self.r.spaces.default) if push else 0
+        except Exception:  # noqa: BLE001
+            unread = 0
+        bell = (f'<a class="bell{" on" if tab == "alerts" else ""}" href="/alerts" aria-label="알림 {unread}건">{I_BELL}'
+                + (f'<span class="badge">{unread}</span>' if unread else "") + "</a>") if push else ""
         q = html.escape(request.query_params.get("q", "")) if tab in ("notes", "search") else ""
         top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>제2의 뇌</span></a>'
                f'<span class="chip">{html.escape(self._space_label(user))}</span>'
@@ -556,12 +612,12 @@ class Viewer:
                f'<nav class="topnav" aria-label="메뉴"><a href="/notes"{" class=on" if tab in ("notes", "search") else ""}>노트</a>'
                f'<a href="/notes/graph"{" class=on" if tab == "graph" else ""}>그래프</a><a href="/schedule"{" class=on" if tab == "schedule" else ""}>일정</a>'
                f'<a href="/notes/lint"{" class=on" if tab == "lint" else ""}>점검</a>'
-               f'<a href="/review"{" class=on" if tab == "review" else ""}>승인{badge}</a>'
+               f'<a href="/review"{" class=on" if tab == "review" else ""}>승인{badge}</a>{bell}'
                f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                f'<button class="linkbtn">로그아웃</button></form></nav></header>')
         mh = mhead or (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
-                       f'<div class="mt"><b>제2의 뇌</b></div><span class="chip">{html.escape(self._space_label(user))}</span>'
+                       f'<div class="mt"><b>제2의 뇌</b></div><span class="chip">{html.escape(self._space_label(user))}</span>{bell}'
                        f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                        f'<button class="linkbtn">로그아웃</button></form></header>')
 
@@ -907,9 +963,14 @@ class Viewer:
     # --- 웹 앱 파일 ---
     async def manifest(self, request: Request) -> Response:
         return JSONResponse({
-            "name": "노트", "short_name": "노트", "start_url": "/notes", "scope": "/notes", "display": "standalone",
-            "background_color": "#f6f6f4", "theme_color": "#2f5d50", "lang": "ko",
-            "icons": [{"src": "/notes/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+            "id": "/notes", "name": "제2의 뇌", "short_name": "제2의 뇌", "start_url": "/notes", "scope": "/",
+            "display": "standalone", "background_color": "#f6f6f4", "theme_color": "#2f5d50", "lang": "ko",
+            "icons": [{"src": "/notes/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                      {"src": "/notes/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                      {"src": "/notes/icon-maskable-512.png", "sizes": "512x512", "type": "image/png",
+                       "purpose": "maskable"},
+                      {"src": "/notes/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+            "shortcuts": [{"name": "일정", "url": "/schedule"}, {"name": "알림", "url": "/alerts"}],
         }, media_type="application/manifest+json")
 
     async def app_js(self, request: Request) -> Response:
@@ -920,17 +981,28 @@ class Viewer:
 
     async def sw_js(self, request: Request) -> Response:
         return Response(SW_JS, media_type="text/javascript",
-                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/notes"})
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
     async def icon(self, request: Request) -> Response:
         return Response(ICON, media_type="image/svg+xml", headers={"Cache-Control": "max-age=86400"})
+
+    async def push_js(self, request: Request) -> Response:
+        return Response(PUSH_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    async def png(self, request: Request) -> Response:
+        name = request.url.path.rsplit("/", 1)[-1]
+        if name not in PNGS:
+            return Response(status_code=404)
+        return Response((STATIC / name).read_bytes(), media_type="image/png",
+                        headers={"Cache-Control": "max-age=86400"})
 
     def mount(self, server) -> None:
         for path, fn in (("/notes", self.index), ("/notes/folder", self.folder), ("/notes/open", self.open_title),
                          ("/notes/view", self.view), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
                          ("/notes/manifest.webmanifest", self.manifest), ("/notes/app.js", self.app_js),
                          ("/notes/viewer.js", self.viewer_js), ("/notes/sw.js", self.sw_js),
-                         ("/notes/icon.svg", self.icon)):
+                         ("/notes/icon.svg", self.icon), ("/notes/push.js", self.push_js),
+                         *((f"/notes/{n}", self.png) for n in PNGS)):
             server.custom_route(path, methods=["GET"], include_in_schema=False)(fn)
 
 
@@ -1053,5 +1125,75 @@ VIEWER_JS = r"""'use strict';
   }
   document.addEventListener('click', ev => {  // 열린 ⋯ 메뉴는 바깥을 누르면 닫는다
     document.querySelectorAll('details.mv[open]').forEach(d => { if (!d.contains(ev.target)) d.open = false; }); });
+})();
+"""
+
+
+# 알림함의 '이 기기에서 알림 받기'. 아이폰은 홈 화면에 추가한 웹앱에서만 된다.
+PUSH_JS = r"""'use strict';
+(function () {
+  const box = document.getElementById('pushbox');
+  if (!box) return;
+  const st = document.getElementById('pushstate'), hint = document.getElementById('pushhint');
+  const on = document.getElementById('pushon'), off = document.getElementById('pushoff');
+  const csrf = box.dataset.csrf, key = box.dataset.key;
+  function say(t, h) { st.textContent = t; if (h) { hint.textContent = h; hint.hidden = false; } else hint.hidden = true; }
+  function keyBytes(k) { const p = '='.repeat((4 - k.length % 4) % 4);
+    const b = atob((k + p).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(b, c => c.charCodeAt(0)); }
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    say('이 브라우저는 알림을 받을 수 없어요', ios && !standalone
+      ? '아이폰은 Safari 공유 버튼 → "홈 화면에 추가"로 설치한 뒤, 홈 화면의 아이콘으로 열어 여기서 켜 주세요.'
+      : '크롬·엣지·사파리(설치한 웹앱) 최신 버전에서 열어 주세요.');
+    return;
+  }
+  async function reg() {
+    const r = await navigator.serviceWorker.register('/notes/sw.js', {scope: '/'});
+    if (r.active) return r;
+    return navigator.serviceWorker.ready;
+  }
+  async function post(path, body) {
+    const r = await fetch(path, {method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json', 'X-CSRF': csrf}, body: JSON.stringify(body)});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+    return r.json();
+  }
+  async function refresh() {
+    const r = await reg();
+    const sub = await r.pushManager.getSubscription();
+    const listed = sub && [...document.querySelectorAll('.dev')].some(d => d.dataset.endpoint === sub.endpoint);
+    if (Notification.permission === 'denied') {
+      say('알림이 차단돼 있어요', '브라우저(또는 휴대폰) 설정에서 이 사이트의 알림을 허용한 뒤 다시 열어 주세요.');
+      on.hidden = true; off.hidden = true; return;
+    }
+    if (sub && listed) { say('알림 켜짐'); on.hidden = true; off.hidden = false; }
+    else { say('알림 꺼짐'); on.hidden = false; off.hidden = true; }
+  }
+  on.addEventListener('click', async () => {
+    on.disabled = true;
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { await refresh(); return; }
+      const r = await reg();
+      let sub = await r.pushManager.getSubscription();
+      if (!sub) sub = await r.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: keyBytes(key)});
+      await post('/push/subscribe', {subscription: sub.toJSON()});
+      location.reload();
+    } catch (e) { say('켜지 못했어요', String(e && e.message || e)); }
+    finally { on.disabled = false; }
+  });
+  off.addEventListener('click', async () => {
+    off.disabled = true;
+    try {
+      const r = await reg();
+      const sub = await r.pushManager.getSubscription();
+      if (sub) { await post('/push/unsubscribe', {endpoint: sub.endpoint}); await sub.unsubscribe(); }
+      location.reload();
+    } catch (e) { say('끄지 못했어요', String(e && e.message || e)); }
+    finally { off.disabled = false; }
+  });
+  refresh().catch(e => say('확인하지 못했어요', String(e && e.message || e)));
 })();
 """

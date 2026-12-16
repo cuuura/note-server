@@ -19,6 +19,8 @@ services:
       NOTE_MASK_ALLOW: ${NOTE_MASK_ALLOW:-}
       NOTE_GIT: ${NOTE_GIT:-true}
       NOTE_SECRET_HASHES: /data/secret-hashes.txt
+      # 알림함·기기 구독(웹 푸시). 서버 키는 처음 쓸 때 이 파일에 만든다. note-reminder와 같은 파일
+      NOTE_PUSH_DB: /data/push.sqlite3
       # 회원 공간: 기본 공간(main)은 위 /vault, 다른 회원은 /spaces/<공간 이름>
       NOTE_SPACES_DIR: /spaces
       NOTE_DEFAULT_SPACE: ${NOTE_DEFAULT_SPACE:-main}
@@ -66,10 +68,8 @@ services:
       NOTE_INDEX: /data/index.sqlite3
       NOTE_PUBLIC_URL: ${NOTE_PUBLIC_URL}
       NOTE_TZ: ${NOTE_TZ:-Asia/Seoul}
-      NOTE_TELEGRAM_TOKEN: ${NOTE_TELEGRAM_TOKEN:-}
-      NOTE_TELEGRAM_CHAT_ID: ${NOTE_TELEGRAM_CHAT_ID:-}
-      # 다른 회원 공간의 채팅방: 공간:채팅ID,공간:채팅ID (비면 그 공간은 알림 없음)
-      NOTE_TELEGRAM_CHATS: ${NOTE_TELEGRAM_CHATS:-}
+      # 웹 푸시 기기 구독·알림함. 창구(note-gateway)와 같은 파일을 쓴다(note-data 볼륨을 /shared로)
+      NOTE_PUSH_DB: /shared/push.sqlite3
       NOTE_SPACES_DIR: /spaces
       NOTE_DEFAULT_SPACE: ${NOTE_DEFAULT_SPACE:-main}
       NOTE_REMIND_DAILY: ${NOTE_REMIND_DAILY:-08:30}
@@ -78,10 +78,11 @@ services:
       NOTE_REMIND_DUE_AT: ${NOTE_REMIND_DUE_AT:-18:00}
       NOTE_REMIND_TITLES: ${NOTE_REMIND_TITLES:-true}
     volumes:
-      # 알림은 읽기만 한다. 보낸 기록은 볼트 밖 /data에 둔다.
+      # 알림은 볼트를 읽기만 한다. 보낸 기록은 볼트 밖 /data, 기기 구독·알림함은 창구와 같이 쓰는 /shared
       - ${SPACES_PATH}/${NOTE_DEFAULT_SPACE:-main}:/vault:ro
       - ${SPACES_PATH}:/spaces:ro
       - note-reminder-data:/data
+      - note-data:/shared
     healthcheck:
       disable: true
     restart: unless-stopped

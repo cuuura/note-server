@@ -26,7 +26,7 @@
 - 일정은 진행 상황이라 승인 대기 목록에 넣지 않고, `update_task`는 작성자·verified 여부와 상관없이 draft 등급이면 바꿀 수 있다.
 - 회의록 `## 할 일`의 `- [ ] 내용 (담당: 이름, 기한: YYYY-MM-DD)` 줄은 회의록을 만들거나 그 섹션에 덧붙일 때 서버가 일정 노트로 만들고, 줄 끝에 `→ [[일정 이름]]`을 단다. 기한은 `12/15`, `12월 15일`, `12/15까지`, 담당은 `@이름`도 알아본다. 일정을 done으로 바꾸면 회의록의 체크박스도 맞춘다.
 - 린터가 `90-meta/일정.base`를 만든다: 오늘, 이번 주, 기한 지남, 칸반(state별), 달력, 전체. 달력 보기는 [Calendar Bases](https://github.com/edrickleong/obsidian-calendar-bases) 플러그인이 있는 기기에서만 보인다.
-- **알림**(`note-reminder`, `note-server remind --every 60`): 텔레그램으로 알림과 일정 페이지 링크만 보낸다(입력은 받지 않는다). 매일 `NOTE_REMIND_DAILY`(08:30)에 오늘 일정·오늘 기한·기한 지남 요약(기한 지남은 done·hold가 될 때까지 매일), 시각이 있는 일정은 시작 `NOTE_REMIND_START_BEFORE`(30m) 전, 기한은 기한 당일 `NOTE_REMIND_DUE_AT`(18:00)보다 `NOTE_REMIND_DUE_BEFORE`(1d) 전. 일정의 `remind` 속성(`30m`, `2h`, `1d`, 쉼표로 여럿, `none`)이 기본 간격을 바꾼다. 보낸 기록은 `/data/reminders.json`(볼트 밖)에 남겨 다시 보내지 않고, 꺼져 있던 사이의 알림은 기준 시각 전까지만 늦게 보낸다. `NOTE_REMIND_TITLES=false`면 제목 없이 건수와 링크만 보낸다(텔레그램 봇 대화는 종단간 암호화가 아니다). 설정 확인: `note-server remind chats`(봇에게 말을 건 채팅 ID 보기), `note-server remind test`(시험 메시지).
+- **알림**(`note-reminder`, `note-server remind --every 60`): 웹 푸시로 알림을 보내고 알림함(`/alerts`)에 남긴다. 휴대폰은 웹 화면을 홈 화면에 추가(설치)한 뒤 '알림 → 이 기기에서 알림 받기'로 등록한다(아이폰은 iOS 16.4 이상, 홈 화면 웹앱에서만). PC 브라우저도 같다. 매일 `NOTE_REMIND_DAILY`(08:30)에 오늘 일정·오늘 기한·기한 지남 요약(기한 지남은 done·hold가 될 때까지 매일), 시각이 있는 일정은 시작 `NOTE_REMIND_START_BEFORE`(30m) 전, 기한은 기한 당일 `NOTE_REMIND_DUE_AT`(18:00)보다 `NOTE_REMIND_DUE_BEFORE`(1d) 전. 일정의 `remind` 속성(`30m`, `2h`, `1d`, 쉼표로 여럿, `none`)이 기본 간격을 바꾼다. 보낸 기록은 `/data/reminders.json`(볼트 밖)에 남겨 다시 보내지 않고, 꺼져 있던 사이의 알림은 기준 시각 전까지만 늦게 보낸다. 기기 구독·알림함·미룬 알림·조용한 시간 설정은 `NOTE_PUSH_DB`(SQLite) 한 파일에 있고 창구와 같이 쓴다. 서버 키(VAPID)는 처음 쓸 때 그 파일에 만든다. 내용은 RFC 8291로 암호화해 푸시 서버(구글·애플)는 암호문만 본다. 알림함에서 완료·1시간 뒤·내일 아침(09:00)·확인, 안드로이드는 알림의 버튼(완료·1시간 뒤)으로도 한다(버튼은 알림마다 넣은 7일짜리 서명으로 동작). 조용한 시간(기본 꺼짐)에는 알림함에만 쌓고 끝나면 묶어 한 번 보낸다. 에이전트는 `update_task(snooze='1h'|'tomorrow')`로 알림만 미룬다. 시험: `note-server remind test [공간]`.
 - **일정 페이지**(`/schedule`): 승인 화면과 같은 검토자 로그인. 기한 지남·오늘·이번 주·다음 주 일정과 완료·진행 중·하루/일주일 미루기 버튼. 지난 기한을 미루면 오늘부터 센다. 바꾼 내용은 '진행 기록'에 남고 커밋 작성자는 로그인한 사람이다. 로그인 쿠키는 경로 `/`, SameSite=Lax(알림 링크로 열 때도 로그인이 유지되게)이고 POST는 CSRF 토큰으로 막는다.
 - 기기는 받아 오기만 하므로(읽기 전용 WebDAV) 기기에서 체크하거나 달력에서 끌어 옮긴 것은 서버에 반영되지 않는다. 변경은 에이전트에게 말해서 한다.
 
@@ -106,7 +106,7 @@ note-server user space <아이디> <공간 이름>                          # �
 note-server user webdav <아이디>                                    # 옵시디언 동기화용 WebDAV 비밀번호
 ```
 
-그다음 note-intake를 다시 시작하면(또는 회원이 처음 수집 페이지에 들어오면) 그 공간의 비밀 노트·원본 폴더가 생긴다. 옵시디언 동기화가 필요하면 `note-server user webdav <아이디>`(아래 WebDAV). 텔레그램 알림은 `NOTE_TELEGRAM_CHATS=<공간 이름>:<채팅 ID>`.
+그다음 note-intake를 다시 시작하면(또는 회원이 처음 수집 페이지에 들어오면) 그 공간의 비밀 노트·원본 폴더가 생긴다. 옵시디언 동기화가 필요하면 `note-server user webdav <아이디>`(아래 WebDAV). 알림은 그 회원이 자기 계정으로 웹 화면 '알림'에서 기기를 등록하면 된다.
 
 작성 규정(노트 종류, 허브·고객사 폴더)은 아직 모든 공간이 같다.
 

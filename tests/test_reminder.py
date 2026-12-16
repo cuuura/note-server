@@ -6,6 +6,7 @@ import pytest
 
 from note_server.core.errors import Problems
 from note_server.core.schedule import parse_remind
+from note_server.push import PushStore
 from note_server.reminder import RemindConfig, config_from_env, plan, run_once, task_from_props
 
 from .test_review import PW, _client
@@ -22,7 +23,7 @@ def T(title, **pr):
 
 
 def cfg(**kw):
-    return RemindConfig(token="t", chat_id="c", link="https://notes.example/schedule", **kw)
+    return RemindConfig(**kw)
 
 
 def keys(alerts):
@@ -53,7 +54,7 @@ def test_daily_digest_contents_and_window():
     assert "오늘 일정 2건\n- 긴 작업\n- 14:00 A사 점검" in daily.text
     assert "오늘 기한 1건\n- B사 견적" in daily.text
     assert "보류" not in daily.text and "끝난 일" not in daily.text
-    assert daily.text.endswith("일정 페이지: https://notes.example/schedule")
+    assert daily.title == "📅 12월 10일(목) 일정" and daily.url == "/schedule?view=day&d=2026-12-10"
     assert "daily" not in keys(plan(tasks, at(2026, 12, 10, 8, 29), cfg()))
     assert "daily" not in keys(plan(tasks, at(2026, 12, 10, 12, 0), cfg()))  # 3시간 지나면 안 보냄
     # 제목 끄기
@@ -65,7 +66,8 @@ def test_start_and_due_alerts():
     tasks = [T("A사 점검", date="2026-12-10T14:00"), T("B사 견적", due="2026-12-11")]
     assert keys(plan(tasks, at(2026, 12, 10, 13, 29), cfg())) == []
     a = plan(tasks, at(2026, 12, 10, 13, 31), cfg())
-    assert keys(a) == ["start"] and "30분 뒤 시작" in a[0].text and "A사 점검" in a[0].text
+    assert keys(a) == ["start"] and "30분 뒤 시작" in a[0].title and a[0].body == "A사 점검"
+    assert a[0].task == "50-schedule/A사 점검.md"
     assert keys(plan(tasks, at(2026, 12, 10, 14, 0), cfg())) == []  # 시작이 지나면 안 보냄
     a = plan(tasks, at(2026, 12, 10, 18, 0), cfg())
     assert "due" in keys(a) and "기한 내일까지" in [x for x in a if x.key.startswith("due")][0].text
@@ -78,14 +80,15 @@ def test_remind_property_overrides():
 
 
 def test_run_once_dedupes(vault, full, tmp_path):
-    today = vault._now().date()
     soon = (vault._now() + timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M")
     vault.create(full, type="task", title="A사 점검", properties={"date": soon}, sections={"내용": "x"})
     c = cfg(state_path=tmp_path / "sent.json", daily=(vault._now() + timedelta(hours=5)).time())
-    got = []
-    assert len(run_once(vault, c, got.append)) == 1
-    assert run_once(vault, c, got.append) == []
-    assert len(got) == 1 and "A사 점검" in got[0]
+    store = PushStore(tmp_path / "push.db")
+    assert len(run_once(vault, c, store, "main")) == 1
+    assert run_once(vault, c, store, "main") == []
+    rows = store.alerts("main")
+    assert len(rows) == 1 and rows[0]["body"] == "A사 점검" and rows[0]["status"] == "none"  # 기기 없음
+    assert store.unread("main") == 1
     assert soon[:10] in (tmp_path / "sent.json").read_text()
 
 
@@ -96,11 +99,11 @@ def test_remind_validated_on_task(vault, full):
 
 
 def test_config_from_env(tmp_path):
-    c = config_from_env({"NOTE_TELEGRAM_TOKEN": "x", "NOTE_TELEGRAM_CHAT_ID": "1",
-                         "NOTE_PUBLIC_URL": "https://notes.example/", "NOTE_INDEX": str(tmp_path / "i.db"),
+    c = config_from_env({"NOTE_PUBLIC_URL": "https://notes.example/", "NOTE_INDEX": str(tmp_path / "i.db"),
                          "NOTE_REMIND_DAILY": "07:45", "NOTE_REMIND_TITLES": "false"})
-    assert c.ready and c.link == "https://notes.example/schedule" and c.daily.hour == 7 and not c.titles
-    assert c.state_path == tmp_path / "reminders.json"
+    assert c.public_url == "https://notes.example" and c.daily.hour == 7 and not c.titles
+    assert c.state_path == tmp_path / "reminders.json" and c.push_db == tmp_path / "push.sqlite3"
+    assert config_from_env({"NOTE_PUSH_DB": "/shared/p.db"}).push_db.as_posix() == "/shared/p.db"
 
 
 def test_postpone_from_today_when_overdue(vault, full):

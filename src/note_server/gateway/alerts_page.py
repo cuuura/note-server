@@ -1,0 +1,292 @@
+"""알림함 (/alerts)과 웹 푸시 창구(/push/*). 사람만 쓴다(검토자 로그인, 승인·일정과 같은 계정).
+
+- 알림함: 알림 서비스가 보낸(또는 조용한 시간에 쌓아 둔) 알림. 지금 알림 / 놓친 알림 / 이전 기록.
+  같은 일정의 알림은 한 줄로 접고 "N회"로 보인다. 행마다 완료·1시간 뒤·내일 아침·확인·열기.
+- 이 기기에서 알림 받기: 브라우저 푸시 구독을 등록한다(아이폰은 홈 화면에 추가한 웹앱에서만).
+- 등록한 기기 목록·해제·시험 알림, 조용한 시간 설정.
+- /push/act: 알림에 달린 버튼(안드로이드)이 부른다. 로그인 대신 알림마다 넣은 서명(7일)을 확인한다.
+"""
+
+from __future__ import annotations
+
+import hmac
+import html
+import json
+import re
+import time
+from datetime import datetime
+from urllib.parse import quote
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse, RedirectResponse, Response
+
+from ..core.errors import NoteError
+from ..core.vault import Agent
+from ..push import PushStore, quiet_window, send_test_message, snooze_until
+from .review import COOKIE, ReviewApp, _csrf
+
+NOW_HOURS = 24  # 이보다 오래된 안 읽은 알림은 '놓친 알림'
+STATUS_KO = {"held": "조용한 시간", "held_sent": "조용한 시간", "none": "받을 기기 없음", "failed": "보내기 실패"}
+
+
+def device_label(ua: str) -> str:
+    ua = ua or ""
+    os_ = next((n for k, n in (("iPhone", "아이폰"), ("iPad", "아이패드"), ("Android", "안드로이드"),
+                                ("Windows", "Windows"), ("Mac OS", "Mac"), ("Linux", "Linux")) if k in ua), "기기")
+    br = next((n for k, n in (("Edg/", "Edge"), ("SamsungBrowser", "삼성 인터넷"), ("Firefox", "Firefox"),
+                               ("Chrome", "Chrome"), ("Safari", "Safari")) if k in ua), "브라우저")
+    return f"{os_} · {br}"
+
+
+def _when(ts: float, now: float, tz=None) -> str:
+    d = datetime.fromtimestamp(ts, tz)
+    n = datetime.fromtimestamp(now, tz)
+    if d.date() == n.date():
+        return d.strftime("%H:%M")
+    return f"{d.month}/{d.day} {d.strftime('%H:%M')}"
+
+
+class AlertsPage:
+    def __init__(self, review: ReviewApp, store: PushStore):
+        self.r = review
+        self.store = store
+        self.tz = None  # 화면을 그릴 때 그 공간 볼트의 시간대로 바꾼다
+        review.push = store  # 화면 틀이 안 읽은 알림 수를 보인다
+
+    def space(self, user) -> str:
+        return user.space or self.r.spaces.default
+
+    # --- 알림함 ---
+    def _group(self, rows: list[dict]) -> list[tuple[dict, int]]:
+        """같은 일정(일정이 없으면 같은 알림)은 한 줄로. 가장 최근 것을 보인다."""
+        seen: dict[str, list] = {}
+        out = []
+        for a in rows:
+            k = a["task"] or f"#{a['id']}"
+            if k in seen:
+                seen[k][1] += 1
+                continue
+            seen[k] = [a, 1]
+            out.append(seen[k])
+        return [(a, n) for a, n in out]
+
+    def _row(self, a: dict, n: int, csrf: str, now: float, *, unread: bool) -> str:
+        st = STATUS_KO.get(a["status"])
+        pills = (f'<span class="pill">{n}회</span>' if n > 1 else "") + (f'<span class="pill hold">{st}</span>' if st else "")
+        body = html.escape(a["body"]).replace("\n", "<br>")
+        hid = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{a["id"]}">'
+        btns = ""
+        if unread:
+            if a["task"]:
+                btns += ('<button class="pri" name="action" value="done">완료</button>'
+                         '<button class="gh" name="action" value="snooze60">1시간 뒤</button>'
+                         '<button class="gh" name="action" value="snooze_tomorrow">내일 아침</button>')
+            btns += '<button class="gh" name="action" value="read">확인</button>'
+        btns += '<button class="gh" name="action" value="open">열기</button>'
+        return (f'<div class="card alert{" unread" if unread else ""}"><div class="row"><b>{html.escape(a["title"])}</b>'
+                f'<span class="pills">{pills}<span class="tiny">{_when(a["created"], now, self.tz)}</span></span></div>'
+                f'<div class="sm">{body}</div>'
+                f'<form method="post" action="/alerts" class="acts">{hid}{btns}</form></div>')
+
+    def _devices(self, user, csrf: str, now: float) -> str:
+        mine = self.store.subs(self.space(user), user.username)
+        rows = "".join(
+            f'<div class="card dev" data-endpoint="{html.escape(s.endpoint)}"><div class="row"><b>{html.escape(s.label or "기기")}</b>'
+            f'<span class="tiny">등록 {_when(s.created, now, self.tz)}'
+            + (f" · 마지막 전달 {_when(s.last_ok, now, self.tz)}" if s.last_ok else "") + '</span></div>'
+            f'<form method="post" action="/alerts" class="acts"><input type="hidden" name="csrf" value="{csrf}">'
+            f'<input type="hidden" name="sub" value="{s.id}"><button class="gh" name="action" value="unsub">해제</button>'
+            '</form></div>' for s in mine)
+        test = (f'<form method="post" action="/alerts" class="acts"><input type="hidden" name="csrf" value="{csrf}">'
+                '<button class="gh" name="action" value="test">등록한 기기로 시험 알림</button></form>') if mine else ""
+        return (f'<div id="pushbox" class="card" data-csrf="{csrf}" data-key="{self.store.public_key()}">'
+                '<div class="row"><b>이 기기</b><span id="pushstate" class="tiny">확인 중…</span></div>'
+                '<p id="pushhint" class="sm" hidden></p>'
+                '<div class="acts"><button id="pushon" class="pri" hidden>이 기기에서 알림 받기</button>'
+                '<button id="pushoff" class="gh" hidden>이 기기 알림 끄기</button></div></div>'
+                + (f'<h3 class="sec">등록한 기기 {len(mine)}대</h3>{rows}{test}' if mine else
+                   '<p class="sm">아직 알림을 받을 기기가 없어요. 알림은 이 화면(알림함)에만 쌓입니다.</p>'))
+
+    def _quiet(self, user, csrf: str) -> str:
+        p = self.store.prefs(self.space(user))
+        on = p.get("quiet") == "on"
+        a, b = p.get("quiet_start") or "22:00", p.get("quiet_end") or "07:00"
+        return (f'<form method="post" action="/alerts" class="card quiet"><input type="hidden" name="csrf" value="{csrf}">'
+                f'<label class="row"><span><input type="checkbox" name="quiet" value="on"{" checked" if on else ""}> '
+                '<b>조용한 시간</b></span></label>'
+                f'<div class="row"><input type="time" name="quiet_start" value="{a}" aria-label="시작"> ~ '
+                f'<input type="time" name="quiet_end" value="{b}" aria-label="끝">'
+                '<button class="gh" name="action" value="quiet">저장</button></div>'
+                '<p class="tiny">이 시간에는 알림을 보내지 않고 알림함에만 쌓아 두었다가, 끝나면 한 번에 묶어 보내요.</p></form>')
+
+    async def index(self, request: Request) -> Response:
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/alerts")
+        sid = request.cookies.get(COOKIE, "")
+        csrf = _csrf(sid)
+        space = self.space(user)
+        q = request.query_params
+        notice = ""
+        if request.method == "POST":
+            form = await request.form()
+            if not self.r._check_csrf(sid, form):
+                notice = '<p class="flash err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
+            else:
+                msg, go = self._act(user, form)
+                if go:
+                    return RedirectResponse(go, status_code=303)
+                if not msg.startswith("!"):
+                    return RedirectResponse(f"/alerts?ok={quote(msg)}", status_code=303)
+                notice = f'<p class="flash err">{html.escape(msg[1:])}</p>'
+        elif q.get("ok"):
+            notice = f'<p class="flash">✓ {html.escape(q["ok"][:200])}</p>'
+
+        now = time.time()
+        self.tz = self.r.vault_for(user).tz
+        rows = self.store.alerts(space)
+        unread = [a for a in rows if a["read_at"] is None]
+        fresh = [a for a in unread if a["status"] not in ("held", "held_sent") and now - a["created"] < NOW_HOURS * 3600]
+        missed = [a for a in unread if a not in fresh]
+        old = [a for a in rows if a["read_at"] is not None][:50]
+
+        def sec(title: str, items: list[dict], *, unread_: bool, empty: str = "") -> str:
+            if not items:
+                return f'<h2 class="sec">{title}</h2><p class="none">{empty}</p>' if empty else ""
+            g = self._group(items)
+            return f'<h2 class="sec">{title} {len(items)}건</h2>' + "".join(
+                self._row(a, n, csrf, now, unread=unread_) for a, n in g)
+
+        snoozed = self.store.pending_snoozes(space)
+        snz = ""
+        if snoozed:
+            snz = '<h2 class="sec">미뤄 둔 알림</h2>' + "".join(
+                f'<div class="card"><div class="row"><b>{html.escape(s["title"])}</b>'
+                f'<span class="tiny">{_when(s["until"], now, self.tz)}에 다시</span></div></div>' for s in snoozed)
+        readall = (f'<form method="post" action="/alerts"><input type="hidden" name="csrf" value="{csrf}">'
+                   '<button class="gh" name="action" value="read_all">모두 확인</button></form>') if unread else ""
+        head = (f'<div class="shead"><div class="st"><h1>알림</h1><span class="sum">안 읽은 알림 {len(unread)}건</span>'
+                f'</div>{readall}</div>')
+        main = (f'<div class="inner alerts">{head}{notice}'
+                + sec("지금 알림", fresh, unread_=True, empty="새 알림이 없어요.")
+                + sec("놓친 알림", missed, unread_=True) + snz
+                + '<details class="lsec asec"' + ("" if self.store.subs(space, user.username) else " open")
+                + '><summary>알림 받을 기기</summary>' + self._devices(user, csrf, now) + '</details>'
+                + '<details class="lsec asec"><summary>알림 설정</summary>' + self._quiet(user, csrf) + '</details>'
+                + sec("이전 기록", old, unread_=False)
+                + '</div><script src="/notes/push.js" defer></script>')
+        return self.r.ui(request, user, "알림", main, tab="alerts")
+
+    def _act(self, user, form) -> tuple[str, str]:
+        space = self.space(user)
+        action = str(form.get("action", ""))
+        if action == "read_all":
+            n = self.store.mark_read(space)
+            return f"{n}건 확인", ""
+        if action == "quiet":
+            vals = {"quiet": "on" if form.get("quiet") == "on" else "off"}
+            for k in ("quiet_start", "quiet_end"):
+                v = str(form.get(k, ""))
+                if not re.fullmatch(r"\d{2}:\d{2}", v):
+                    return "!시각은 HH:MM 형식입니다.", ""
+                vals[k] = v
+            self.store.set_prefs(space, vals)
+            w = quiet_window(vals)
+            return ("조용한 시간 " + (f"{vals['quiet_start']}~{vals['quiet_end']}" if w else "끔")), ""
+        if action == "unsub":
+            try:
+                n = self.store.unsubscribe(int(str(form.get("sub", "0"))), username=user.username)
+            except ValueError:
+                n = 0
+            return ("기기 해제" if n else "!이미 해제된 기기입니다."), ""
+        if action == "test":
+            r = send_test_message(self.store, space, user.username)
+            if not r.ok:
+                return f"!시험 알림을 보내지 못했습니다(실패 {r.failed}, 끝난 구독 {r.gone}).", ""
+            return f"시험 알림을 보냈습니다({r.ok}대)", ""
+        try:
+            aid = int(str(form.get("id", "")))
+        except ValueError:
+            return "!알 수 없는 알림입니다.", ""
+        a = next((x for x in self.store.alerts(space, 500) if x["id"] == aid), None)
+        if a is None:
+            return "!지난 알림입니다.", ""
+        if action == "read":
+            self.store.mark_read(space, task=a["task"]) if a["task"] else self.store.mark_read(space, alert_id=aid)
+            return "확인", ""
+        if action == "open":
+            self.store.mark_read(space, task=a["task"]) if a["task"] else self.store.mark_read(space, alert_id=aid)
+            url = a["url"] if a["url"].startswith("/") and not a["url"].startswith("//") else "/schedule"
+            return "", url
+        if not a["task"]:
+            return "!일정 알림이 아닙니다.", ""
+        return task_action(self.r.vault_for(user), self.store, space, user.username, a["task"], action), ""
+
+    # --- 푸시 창구 ---
+    async def key(self, request: Request) -> Response:
+        if not self.r._user(request):
+            return JSONResponse({"error": "login"}, status_code=401)
+        return JSONResponse({"key": self.store.public_key()}, headers={"Cache-Control": "no-store"})
+
+    async def subscribe(self, request: Request) -> Response:
+        user = self.r._user(request)
+        if not user:
+            return JSONResponse({"error": "login"}, status_code=401)
+        sid = request.cookies.get(COOKIE, "")
+        if not hmac.compare_digest(request.headers.get("X-CSRF", ""), _csrf(sid)):
+            return JSONResponse({"error": "csrf"}, status_code=403)
+        try:
+            data = json.loads(await request.body())
+            sub = data.get("subscription") or {}
+            if request.url.path.endswith("/unsubscribe"):
+                n = self.store.unsubscribe(endpoint=str(sub.get("endpoint") or data.get("endpoint") or ""))
+                return JSONResponse({"ok": True, "removed": n})
+            sid_ = self.store.subscribe(self.space(user), user.username, sub,
+                                        device_label(request.headers.get("user-agent", "")))
+        except (ValueError, AttributeError) as e:
+            return JSONResponse({"error": str(e) or "bad"}, status_code=400)
+        return JSONResponse({"ok": True, "id": sid_})
+
+    async def act(self, request: Request) -> Response:
+        """알림 버튼(완료·1시간 뒤). 로그인 쿠키 없이 알림에 든 서명으로만 한다."""
+        try:
+            data = json.loads(await request.body())
+        except ValueError:
+            return JSONResponse({"error": "bad"}, status_code=400)
+        tok = self.store.verify(str(data.get("token", "")))
+        action = {"done": "done", "later": "snooze60", "tomorrow": "snooze_tomorrow"}.get(str(data.get("action")))
+        if not tok or not action:
+            return JSONResponse({"error": "token"}, status_code=403)
+        user = self.r.accounts.get_user(str(tok.get("u", "")))
+        if not user or user.disabled or not user.reviewer or self.space(user) != tok.get("s"):
+            return JSONResponse({"error": "user"}, status_code=403)
+        msg = task_action(self.r.vault_for(user), self.store, tok["s"], user.username, str(tok.get("p", "")), action)
+        return JSONResponse({"ok": not msg.startswith("!"), "message": msg.lstrip("!")},
+                            status_code=200 if not msg.startswith("!") else 400)
+
+    def mount(self, server) -> None:
+        server.custom_route("/alerts", methods=["GET", "POST"], include_in_schema=False)(self.index)
+        server.custom_route("/push/key", methods=["GET"], include_in_schema=False)(self.key)
+        server.custom_route("/push/subscribe", methods=["POST"], include_in_schema=False)(self.subscribe)
+        server.custom_route("/push/unsubscribe", methods=["POST"], include_in_schema=False)(self.subscribe)
+        server.custom_route("/push/act", methods=["POST"], include_in_schema=False)(self.act)
+
+
+def task_action(vault, store: PushStore, space: str, username: str, task: str, action: str) -> str:
+    """완료·미루기. 결과 문구('!'로 시작하면 오류)."""
+    title = task.rsplit("/", 1)[-1].removesuffix(".md")
+    try:
+        if action == "done":
+            vault.update_task(Agent(username, "full"), task=task, state="done", memo="알림에서 완료")
+            store.mark_read(space, task=task)
+            return f"{title}: 완료"
+        if action in ("snooze60", "snooze_tomorrow"):
+            vault.locate(task)  # 없는 일정이면 오류
+            now = vault._now()
+            until = snooze_until("60" if action == "snooze60" else "tomorrow", now)
+            store.snooze(space, task, title, until)
+            return f"{title}: {until.strftime('%m/%d %H:%M')}에 다시 알림"
+    except NoteError as e:
+        return "!" + e.message
+    return "!알 수 없는 동작입니다."
+

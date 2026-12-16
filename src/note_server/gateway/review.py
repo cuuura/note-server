@@ -24,7 +24,7 @@ from ..core.vault import Vault
 from .accounts import Accounts, User
 
 COOKIE = "note_review"
-NEXT_PAGES = ("/review", "/schedule", "/notes")  # 로그인 뒤 돌아갈 수 있는 곳
+NEXT_PAGES = ("/review", "/schedule", "/notes", "/alerts")  # 로그인 뒤 돌아갈 수 있는 곳
 _MD = MarkdownIt("commonmark", {"html": False}).enable("table")
 _WIKI = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 TYPE_KO = {
@@ -35,7 +35,9 @@ TYPE_KO = {
 
 
 APP_HEAD = ('<link rel="manifest" href="/notes/manifest.webmanifest"><meta name="theme-color" content="#2f5d50">'
-            '<link rel="icon" href="/notes/icon.svg"><script src="/notes/app.js" defer></script>')
+            '<link rel="icon" href="/notes/icon.svg"><link rel="apple-touch-icon" href="/notes/icon-180.png">'
+            '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">'
+            '<meta name="apple-mobile-web-app-title" content="제2의 뇌"><script src="/notes/app.js" defer></script>')
 
 
 BRAND_ICON = ('<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#2f5d50"/>'
@@ -85,6 +87,7 @@ class ReviewApp:
         self.accounts = accounts
         self.secure = public_url.startswith("https://")
         self.shell = None  # 노트 보기(Viewer)가 자기를 넣는다. 사람 화면이 모두 같은 틀을 쓴다.
+        self.push = None  # 알림함(AlertsPage)이 넣는다. 화면 틀의 알림 배지에 쓴다.
 
     def ui(self, request: Request, user, title: str, main: str, *, tab: str, status: int = 200,
            right: str = "") -> HTMLResponse:
@@ -105,7 +108,7 @@ class ReviewApp:
     def _login_page(self, error: str = "", status: int = 200, next_: str = "/review") -> HTMLResponse:
         err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
         nxt = next_ if next_ in NEXT_PAGES else "/review"
-        where = {"/notes": "노트 보기", "/schedule": "일정", "/review": "노트 검토"}[nxt]
+        where = {"/notes": "노트 보기", "/schedule": "일정", "/review": "노트 검토", "/alerts": "알림"}[nxt]
         page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>로그인 · 제2의 뇌</title>
 <meta name="theme-color" content="#2f5d50"><link rel="icon" href="/notes/icon.svg"><style>

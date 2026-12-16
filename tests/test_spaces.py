@@ -17,7 +17,7 @@ from note_server.gateway import mcp_app
 from note_server.gateway.accounts import Accounts
 from note_server.gateway.mcp_app import build
 from note_server.intake.app import IntakeRouter
-from note_server.reminder import RemindConfig, for_space, parse_chats
+from note_server.reminder import RemindConfig, space_config
 
 from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
 
@@ -197,12 +197,10 @@ def test_intake_goes_to_own_space(vault_dir, tmp_path):
 def test_token_and_reminder_spaces(tmp_path):
     t = parse_tokens("bot@family:draft:" + "x" * 30)
     assert t["x" * 30] == ("bot@family", "draft")
-    assert parse_chats("family:123, kid:-45,bad") == {"family": "123", "kid": "-45"}
-    base = RemindConfig(token="t", chat_id="9", state_path=tmp_path / "reminders.json")
-    assert for_space(base, "main", "main", {}).chat_id == "9"
-    fam = for_space(base, "family", "main", {"family": "123"})
-    assert fam.chat_id == "123" and fam.state_path == tmp_path / "spaces" / "family" / "reminders.json"
-    assert not for_space(base, "kid", "main", {}).ready
+    base = RemindConfig(state_path=tmp_path / "reminders.json")
+    assert space_config(base, "main", "main") is base
+    fam = space_config(base, "family", "main")
+    assert fam.state_path == tmp_path / "spaces" / "family" / "reminders.json"
 
 
 def test_set_space_revokes_tokens(tmp_path):
