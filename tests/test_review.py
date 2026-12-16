@@ -28,7 +28,7 @@ def _csrf(html):
 def test_review_flow(vault, full, vault_dir, tmp_path):
     r = vault.create(full, type="howto", title="DB 이관 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
     c = _client(vault, tmp_path)
-    assert "노트 검토" in c.get("/review").text
+    assert "노트 검토" in c.get("/review").text and "로그인" in c.get("/review").text
     bad = c.post("/review/login", data={"username": "bot", "password": PW}, follow_redirects=False)
     assert bad.status_code == 401  # 검토 권한 없는 에이전트 계정
     ok = c.post("/review/login", data={"username": "me", "password": PW}, follow_redirects=False)

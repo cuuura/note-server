@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import functools
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from mcp.server.auth.settings import (
     AuthSettings,
@@ -68,10 +69,19 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
     server = MCPServer("note-server", instructions=INSTRUCTIONS, **kwargs)
     accounts = provider.accounts if provider is not None else None
 
-    @server.custom_route("/", methods=["GET"], include_in_schema=False)
-    async def home(request):
+    @server.custom_route("/health", methods=["GET"], include_in_schema=False)
+    async def health(request):
         from starlette.responses import PlainTextResponse
 
+        return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
+
+    @server.custom_route("/", methods=["GET"], include_in_schema=False)
+    async def home(request):
+        """첫 화면: 웹 로그인이 있으면 노트 보기(로그인 안 했으면 로그인 화면)로, 없으면 상태 확인 문구."""
+        from starlette.responses import PlainTextResponse, RedirectResponse
+
+        if provider is not None:
+            return RedirectResponse("/notes", status_code=303)
         return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
     if provider is not None:
         from .review import ReviewApp

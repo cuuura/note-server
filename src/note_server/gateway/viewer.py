@@ -118,10 +118,15 @@ position:sticky;top:0;z-index:5}
 .brand{display:flex;align-items:center;gap:10px;color:var(--fg);font-weight:700}.brand:hover{text-decoration:none}
 .brand svg{width:28px;height:28px}
 .chip{font-size:12px;color:var(--mut);background:var(--soft);padding:2px 10px;border-radius:99px;font-weight:400}
-.search{flex:1 1 320px;max-width:560px;margin:0 auto}
+.search{flex:1 1 320px;max-width:560px;margin:0 auto;position:relative}
+.search svg{position:absolute;left:12px;top:11px;color:var(--mut);width:18px;height:18px;pointer-events:none}.search input.si{padding-left:38px}
+.avatar{width:34px;height:34px;border-radius:99px;background:var(--acc);color:var(--acc-fg);display:inline-flex;align-items:center;
+justify-content:center;font-size:13px;font-weight:600;margin-left:8px}
+.search input:focus,.msearch input:focus{outline:2px solid var(--acc);outline-offset:0;border-color:transparent}
 .search input,.msearch input{width:100%;height:40px;border:1px solid var(--line);border-radius:8px;padding:0 14px;
 font:inherit;font-size:15px;background:var(--bg);color:inherit}
-.topnav{display:flex;align-items:center;gap:2px;font-size:14px}.topnav a{padding:10px 12px;color:var(--fg)}
+.topnav{display:flex;align-items:center;gap:2px;font-size:14px}.topnav a{padding:8px 12px;color:var(--fg);border-radius:8px}
+.topnav a:hover{background:var(--soft);text-decoration:none}.topnav a.on{color:var(--acc);font-weight:600}
 .topnav form{margin:0 0 0 8px}.topnav .who{color:var(--mut);font-size:13px;margin-left:8px}
 .badge{background:#c2410c;color:#fff;font-size:11px;padding:1px 6px;border-radius:99px;margin-left:2px}
 .linkbtn{background:none;border:0;color:var(--acc);padding:10px 4px;font-size:14px}
@@ -129,7 +134,8 @@ font:inherit;font-size:15px;background:var(--bg);color:inherit}
 .tree{flex:0 0 260px;background:var(--panel);border-right:1px solid var(--line);padding:16px 10px;font-size:14px;
 overflow:auto}
 .tree a,.tree summary{display:flex;justify-content:space-between;gap:6px;padding:6px 8px;border-radius:6px;color:var(--fg);
-cursor:pointer;list-style:none}
+cursor:pointer;list-style:none;line-height:1.45}.tree a{overflow-wrap:anywhere}
+.tree .head{font-size:11px;letter-spacing:.6px;color:var(--mut);padding:0 8px 8px;font-weight:600}
 .tree summary::-webkit-details-marker{display:none}.tree summary::before{content:"▸";color:var(--mut);margin-right:4px}
 .tree details[open]>summary::before{content:"▾"}.tree summary span:first-child{flex:1}
 .tree a:hover,.tree summary:hover{background:var(--soft);text-decoration:none}
@@ -160,7 +166,12 @@ a.lk-secret{display:inline-flex;align-items:center;gap:4px;background:var(--sec-
 border-radius:6px;font-size:.92em}
 a.lk-missing{color:var(--miss);text-decoration:underline dotted}
 .card{display:block;padding:14px 16px;background:var(--card);border:1px solid var(--line);border-radius:12px;color:var(--fg);
-margin:0 0 10px}.card:hover{border-color:var(--acc);text-decoration:none}
+margin:0 0 10px;transition:border-color .15s,box-shadow .15s}
+.card:hover{border-color:var(--acc);box-shadow:0 2px 10px rgba(0,0,0,.06);text-decoration:none}
+.banner{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;border-radius:12px;
+background:var(--draft-bg);color:var(--draft-fg);margin:0 0 18px;font-size:14px}.banner a{color:inherit;font-weight:600}
+.stats{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 18px}.stats div{flex:1 1 120px;background:var(--card);border:1px solid var(--line);
+border-radius:12px;padding:12px 14px}.stats b{display:block;font-size:22px;line-height:1.2}.stats span{font-size:12px;color:var(--mut)}
 .card .row{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.card b{font-weight:500}
 .card .sm{font-size:13px;color:var(--mut);margin-top:4px;line-height:1.5}.card .tiny{font-size:12px;color:var(--mut);margin-top:6px}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px}
@@ -191,7 +202,7 @@ svg text.c{font-weight:700}.gbox.mini svg text{font-size:15px}
 .legend{position:absolute;left:12px;top:12px;display:flex;flex-direction:column;gap:3px;font-size:11px;background:var(--card);
 border:1px solid var(--line);border-radius:8px;padding:8px 10px;opacity:.95}
 .legend i{display:inline-block;width:8px;height:8px;border-radius:99px;margin-right:6px}
-.hint{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:12px;color:var(--mut);pointer-events:none}
+.hint{position:absolute;left:0;right:0;top:14px;text-align:center;font-size:12px;color:var(--mut);pointer-events:none}
 .sheet{background:var(--card);border-top:1px solid var(--line);border-radius:16px 16px 0 0;padding:10px 16px 16px;
 box-shadow:0 -4px 16px rgba(0,0,0,.08)}.sheet[hidden]{display:none}
 .sheet .row{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
@@ -200,7 +211,8 @@ box-shadow:0 -4px 16px rgba(0,0,0,.08)}.sheet[hidden]{display:none}
 .mhead,.tabs,.msearch{display:none}
 .btn{display:inline-flex;padding:10px 16px;border-radius:8px;background:var(--acc);color:var(--acc-fg)}
 @media (max-width:1100px){.side{flex-basis:260px}.tree{flex-basis:230px}main{padding:24px 24px 64px}}
-@media (max-width:860px){
+@media (max-width:860px){.stats div{padding:10px 8px;text-align:center}.stats b{font-size:18px}.stats div{flex-basis:0}
+.banner{flex-wrap:wrap;gap:4px}
 .top{display:none}.mhead{display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--card);
 border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 .mhead a,.mhead .ib{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--fg)}
@@ -229,6 +241,8 @@ def _plain(text: str) -> str:
     """요약에서 첨부 임베드는 빼고 [[링크|이름]]은 이름만 남긴다."""
     text = _EMBED.sub("", text)
     text = _WIKI.sub(lambda m: (m.group(4) or m.group(2)).strip(), text)
+    text = re.sub(r"(?m)^\s*(?:[-*+]|\d+\.)\s+", "", text)  # 목록 기호
+    text = re.sub(r"[#>*`]+", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -383,7 +397,7 @@ class Viewer:
             body += render({name: node}, "", 0)
         if root.get(""):
             body += render({"": root[""]}, "", 0)
-        return (f'<nav aria-label="폴더" class="tree">{body or "<p class=empty>노트가 없습니다.</p>"}'
+        return (f'<nav aria-label="폴더" class="tree"><div class="head">폴더</div>{body or "<p class=empty>노트가 없습니다.</p>"}'
                 '<p class="note">자물쇠 링크는 비밀 노트예요. 누르면 열리고, 기기에 사본은 남지 않아요.</p></nav>')
 
     def _card(self, d: dict) -> str:
@@ -408,10 +422,12 @@ class Viewer:
         q = html.escape(request.query_params.get("q", "")) if tab in ("notes", "search") else ""
         top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>제2의 뇌</span></a>'
                f'<span class="chip">{html.escape(self._space_label(user))}</span>'
-               f'<form class="search" role="search" method="get" action="/notes"><label class="sr" hidden for="tq">노트 검색</label>'
-               f'<input id="tq" type="search" name="q" value="{q}" placeholder="노트 검색" aria-label="노트 검색"></form>'
-               f'<nav class="topnav" aria-label="메뉴"><a href="/schedule">일정</a><a href="/review">승인{badge}</a>'
-               f'<a href="/notes/graph">그래프</a><span class="who">{html.escape(user.username)}</span>'
+               f'<form class="search" role="search" method="get" action="/notes">{I_SEARCH}'
+               f'<input id="tq" class="si" type="search" name="q" value="{q}" placeholder="노트 검색" aria-label="노트 검색"></form>'
+               f'<nav class="topnav" aria-label="메뉴"><a href="/notes"{" class=on" if tab in ("notes", "search") else ""}>노트</a>'
+               f'<a href="/notes/graph"{" class=on" if tab == "graph" else ""}>그래프</a><a href="/schedule">일정</a>'
+               f'<a href="/review">승인{badge}</a>'
+               f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                f'<button class="linkbtn">로그아웃</button></form></nav></header>')
         mh = mhead or (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
@@ -467,7 +483,15 @@ class Viewer:
             main = f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{res["count"]}건</small></h1>{rows}</div>'
             return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault))
         recent = "".join(self._card(d) for d in vault.index.recent(30)) or '<p class="empty">아직 노트가 없습니다.</p>'
-        main = f'<div class="inner">{msearch}{chips}<h2 class="sec">최근 노트</h2>{recent}</div>'
+        drafts = vault.drafts()
+        total = sum(counts.values())
+        banner = (f'<div class="banner"><span>승인을 기다리는 초안이 {len(drafts)}건 있어요</span>'
+                  f'<a href="/review">승인하러 가기 →</a></div>' if drafts else "")
+        stats = (f'<div class="stats"><div><b>{total}</b><span>전체 노트</span></div>'
+                 f'<div><b>{counts.get(CUSTOMERS, 0)}</b><span>고객사</span></div>'
+                 f'<div><b>{counts.get(LOGS, 0)}</b><span>일지</span></div>'
+                 f'<div><b>{len(drafts)}</b><span>승인 대기</span></div></div>')
+        main = (f'<div class="inner">{msearch}{banner}{stats}{chips}<h2 class="sec">최근 노트</h2>{recent}</div>')
         return self._shell(request, user, "노트", main, tab="search" if searching else "notes", left=self._tree(vault))
 
     async def folder(self, request: Request) -> Response:
