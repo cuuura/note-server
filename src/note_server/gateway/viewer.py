@@ -924,7 +924,7 @@ class Viewer:
         bell = (f'<a class="bell{" on" if tab == "alerts" else ""}" href="/alerts" aria-label="알림 {unread}건">{I_BELL}'
                 + (f'<span class="badge">{unread}</span>' if unread else "") + "</a>") if push else ""
         q = html.escape(request.query_params.get("q", "")) if tab in ("notes", "search") else ""
-        top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>뉴로노트</span></a>'
+        top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>NeuroNote</span></a>'
                f'<span class="chip">{html.escape(self._space_label(user))}</span>'
                f'<form class="search" role="search" method="get" action="/notes">{I_SEARCH}'
                f'<input id="tq" class="si" type="search" name="q" value="{q}" placeholder="노트 검색" aria-label="노트 검색"></form>'
@@ -939,7 +939,7 @@ class Viewer:
                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                f'<button class="linkbtn">로그아웃</button></form></nav></header>')
         mh = mhead or (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
-                       f'<div class="mt"><b>뉴로노트</b></div><span class="chip">{html.escape(self._space_label(user))}</span>'
+                       f'<div class="mt"><b>NeuroNote</b></div><span class="chip">{html.escape(self._space_label(user))}</span>'
                        + (f'<a class="ib" href="/admin" aria-label="회원 관리">{I_USERS}</a>' if getattr(user, "admin", False) else "")
                        + f'{bell}'
                        f'<a class="ib newm" href="/collect" aria-label="새로 넣기">{I_PLUS}</a>'
@@ -1324,7 +1324,7 @@ class Viewer:
     # --- 웹 앱 파일 ---
     async def manifest(self, request: Request) -> Response:
         return JSONResponse({
-            "id": "/notes", "name": "뉴로노트 (NeuroNote)", "short_name": "뉴로노트", "start_url": "/notes", "scope": "/",
+            "id": "/notes", "name": "NeuroNote", "short_name": "NeuroNote", "start_url": "/notes", "scope": "/",
             "display": "standalone", "background_color": "#2B426E", "theme_color": "#2B426E", "lang": "ko",
             "icons": [{"src": "/notes/icon-192.png", "sizes": "192x192", "type": "image/png"},
                       {"src": "/notes/icon-512.png", "sizes": "512x512", "type": "image/png"},

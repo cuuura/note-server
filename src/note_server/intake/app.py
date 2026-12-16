@@ -144,7 +144,7 @@ class IntakeApp:
         if user:
             out = (f'<form method="post" action="/collect/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                    '<button class="linkbtn">로그아웃</button></form>')
-            top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>뉴로노트</span></a>'
+            top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>NeuroNote</span></a>'
                    f'<form class="search" role="search" method="get" action="/notes">{I_SEARCH}'
                    '<input class="si" type="search" name="q" placeholder="노트 검색" aria-label="노트 검색"></form>'
                    '<nav class="topnav" aria-label="메뉴"><a href="/notes">노트</a><a href="/notes/graph">그래프</a>'
@@ -153,14 +153,14 @@ class IntakeApp:
                    f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
                    f'{out}</nav></header>')
             mh = (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
-                  f'<div class="mt"><small>뉴로노트</small><b>새로 넣기</b></div>{out}</header>')
+                  f'<div class="mt"><small>NeuroNote</small><b>새로 넣기</b></div>{out}</header>')
             tabs = ('<nav class="tabs" aria-label="주 메뉴">'
                     + "".join(f'<a href="{h}">{i}{t}</a>' for h, i, t in (
                         ("/notes", I_FOLDER, "노트"), ("/notes?s=1", I_SEARCH, "검색"), ("/notes/graph", I_GRAPH, "그래프"),
                         ("/schedule", I_CAL, "일정"), ("/review", I_CHECK, "승인")))
                     + "</nav>")
         return HTMLResponse(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>새로 넣기 · 뉴로노트</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>새로 넣기 · NeuroNote</title>
 <meta name="theme-color" content="#2f5d50"><link rel="icon" href="/notes/icon.svg"><style>{VIEW_CSS}</style></head>
 <body>{top}{mh}<div class="wrap"><main><div class="inner">{body}</div></main></div>{tabs}
 <div class="busy" hidden role="status" aria-live="polite"><div class="bx"><span class="spin" aria-hidden="true"></span>

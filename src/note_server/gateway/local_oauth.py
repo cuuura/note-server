@@ -170,7 +170,7 @@ class LocalOAuthProvider:
 </form>"""
         err = f'<p class="err">{html.escape(error)}</p>' if error else ""
         body = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>로그인 · 뉴로노트</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>로그인 · NeuroNote</title>
 <style>
 :root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1d1d1b;--mut:#6b6b66;--line:#d9d9d4;--acc:#2f5d50;--err:#a33}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#161615;--card:#20201e;--fg:#ececea;--mut:#a3a39d;--line:#3a3a37;--acc:#7fb8a6;--err:#e88}}}}
