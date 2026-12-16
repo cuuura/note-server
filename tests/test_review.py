@@ -49,3 +49,32 @@ def test_review_flow(vault, full, vault_dir, tmp_path):
     c.post("/review/note", data={"csrf": token, "path": r["path"], "version": version, "action": "approve"})
     assert "status: verified" in (vault_dir / r["path"]).read_text(encoding="utf-8")
     assert "검토할 초안이 없습니다" in c.get("/review").text
+
+
+def test_bulk_approve(vault, full, vault_dir, tmp_path):
+    a = vault.create(full, type="howto", title="첫 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    b = vault.create(full, type="howto", title="둘째 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    d = vault.create(full, type="howto", title="셋째 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/review").text
+    assert "전체 승인 (3건)" in page and "선택한 노트 승인" in page
+    token = _csrf(page)
+    sel = {p: v for v, p in re.findall(r'name="sel" id="d\d+" value="([0-9a-f]+):([^"]+)"', page)}
+    # CSRF 없으면 아무것도 승인하지 않는다
+    c.post("/review/bulk", data={"action": "selected", "sel": [f"{sel[a['path']]}:{a['path']}"]})
+    assert "status: draft" in (vault_dir / a["path"]).read_text(encoding="utf-8")
+    # 선택 승인: a만
+    r = c.post("/review/bulk", data={"csrf": token, "action": "selected", "sel": [f"{sel[a['path']]}:{a['path']}"]})
+    assert "1건 승인했습니다" in r.text and "2건" in r.text
+    assert "status: verified" in (vault_dir / a["path"]).read_text(encoding="utf-8")
+    assert "status: draft" in (vault_dir / b["path"]).read_text(encoding="utf-8")
+    # 전체 승인: 목록을 본 뒤 d가 바뀌면 d는 건너뛴다 (a는 이미 승인돼 건너뜀)
+    vault.review("me", path=d["path"], base_hash=sel[d["path"]], action="comment", comment="보강")
+    all_items = re.findall(r'name="all" value="([^"]+)"', page)
+    r = c.post("/review/bulk", data={"csrf": token, "action": "all", "all": all_items})
+    assert "1건 승인했습니다" in r.text and "2건은" in r.text
+    assert "status: verified" in (vault_dir / b["path"]).read_text(encoding="utf-8")
+    assert "status: draft" in (vault_dir / d["path"]).read_text(encoding="utf-8")
+    # 아무것도 고르지 않으면 안내만
+    assert "선택한 노트가 없습니다" in c.post("/review/bulk", data={"csrf": token, "action": "selected"}).text

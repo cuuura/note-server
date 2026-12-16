@@ -744,7 +744,12 @@ class Vault:
             if m["status"] != "draft" or m["type"] == "task":  # 일정은 진행 상황이라 승인 대상이 아니다
                 continue
             meta = self.index.get_meta(m["path"]) or {}
-            out.append({**m, "updated": meta.get("updated") or "", "summary": meta.get("summary") or ""})
+            try:  # 일괄 승인 때 목록을 본 뒤 바뀐 노트는 건너뛰도록 버전을 함께 준다
+                version = version_hash(self._resolve(m["path"])[1].read_bytes())
+            except (OSError, NoteError):
+                continue
+            out.append({**m, "updated": meta.get("updated") or "", "summary": meta.get("summary") or "",
+                        "version": version})
         return sorted(out, key=lambda x: x["updated"], reverse=True)
 
     def review(self, reviewer: str, *, path: str, base_hash: str, action: str, comment: str = "") -> dict[str, Any]:

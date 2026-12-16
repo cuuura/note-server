@@ -101,6 +101,8 @@ button.ghost{{background:transparent;color:var(--fg);border:1px solid var(--line
 .body table{{border-collapse:collapse;display:block;overflow-x:auto}}.body td,.body th{{border:1px solid var(--line);padding:4px 8px}}
 .props{{font-size:14px;color:var(--mut)}}.props dt{{font-weight:600;color:var(--fg)}}.props dd{{margin:0 0 6px}}
 .actions{{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}}
+.pick{{display:flex;gap:12px;align-items:flex-start}}.pick input[type=checkbox]{{width:20px;height:20px;margin-top:4px;flex:none}}
+.pick .row{{flex:1;min-width:0}}.notice{{padding:10px 14px}}
 </style></head><body>{top}<main>{body}</main></body></html>""", status_code=status, headers={
             "X-Frame-Options": "DENY", "Cache-Control": "no-store",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
@@ -151,19 +153,64 @@ cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 
             return self._login_page()
         sid = request.cookies.get(COOKIE, "")
         items = self.vault_for(user).drafts()
+        notice = self._bulk_notice(request.query_params)
         if not items:
-            body = '<h1>승인 대기</h1><p class="meta">검토할 초안이 없습니다.</p>'
+            body = f'<h1>승인 대기</h1>{notice}<p class="meta">검토할 초안이 없습니다.</p>'
         else:
             rows = "".join(
-                f'<a class="card row" href="/review/note?path={quote(d["path"])}">'
+                f'<div class="card pick"><input type="checkbox" name="sel" id="d{i}" '
+                f'value="{html.escape(d["version"] + ":" + d["path"])}" aria-label="{html.escape(d["title"])} 선택">'
+                f'<input type="hidden" name="all" value="{html.escape(d["version"] + ":" + d["path"])}">'
+                f'<a class="row" href="/review/note?path={quote(d["path"])}">'
                 f'<span class="tag">{html.escape(TYPE_KO.get(d["type"] or "", d["type"] or "?"))}</span>'
                 f'<b>{html.escape(d["title"])}</b>'
                 f'<div class="meta">{html.escape(d["summary"][:120])}</div>'
-                f'<div class="meta">{html.escape(d["path"])} · {html.escape(str(d["updated"])[:16].replace("T", " "))}</div></a>'
-                for d in items
+                f'<div class="meta">{html.escape(d["path"])} · {html.escape(str(d["updated"])[:16].replace("T", " "))}</div></a></div>'
+                for i, d in enumerate(items)
             )
-            body = f"<h1>승인 대기 <small class='meta'>{len(items)}건</small></h1>{rows}"
+            bar = ('<div class="actions bulk"><button name="action" value="selected">선택한 노트 승인</button>'
+                   f'<button class="ghost" name="action" value="all">전체 승인 ({len(items)}건)</button></div>')
+            body = (f"<h1>승인 대기 <small class='meta'>{len(items)}건</small></h1>{notice}"
+                    f'<form method="post" action="/review/bulk"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                    f'{bar}{rows}</form>')
         return self._page("승인 대기", body, user=user, sid=sid)
+
+    @staticmethod
+    def _bulk_notice(q) -> str:
+        try:
+            done, skip = int(q.get("done", "-1")), int(q.get("skip", "0"))
+        except ValueError:
+            return ""
+        if done < 0:
+            return ""
+        msg = f"{done}건 승인했습니다." if done or skip else "선택한 노트가 없습니다."
+        if skip:
+            msg += f" {skip}건은 그사이 바뀌었거나 이미 처리돼 건너뛰었습니다. 다시 확인해 주세요."
+        return f'<p class="card notice" role="status">{html.escape(msg)}</p>'
+
+    async def bulk(self, request: Request) -> Response:
+        """여러 초안을 한 번에 승인한다. 목록을 본 뒤 바뀐 노트는 버전이 달라 건너뛴다."""
+        user = self._user(request)
+        if not user:
+            return RedirectResponse("/review", status_code=303)
+        sid = request.cookies.get(COOKIE, "")
+        form = await request.form()
+        if not self._check_csrf(sid, form):
+            return self._page("승인 대기", '<p class="err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
+                              '<a href="/review">돌아가기</a>', 400, user=user, sid=sid)
+        picked = form.getlist("all" if form.get("action") == "all" else "sel")
+        vault = self.vault_for(user)
+        done = skip = 0
+        for item in dict.fromkeys(map(str, picked)):
+            version, _, path = item.partition(":")
+            if not version or not path:
+                continue
+            try:
+                vault.review(user.username, path=path, base_hash=version, action="approve")
+                done += 1
+            except NoteError:
+                skip += 1
+        return RedirectResponse(f"/review?done={done}&skip={skip}", status_code=303)
 
     async def login(self, request: Request) -> Response:
         form = await request.form()
@@ -262,4 +309,5 @@ cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 
         server.custom_route("/review/login", methods=["POST"], include_in_schema=False)(self.login)
         server.custom_route("/review/logout", methods=["POST"], include_in_schema=False)(self.logout)
         server.custom_route("/review/open", methods=["GET"], include_in_schema=False)(self.open_title)
+        server.custom_route("/review/bulk", methods=["POST"], include_in_schema=False)(self.bulk)
         server.custom_route("/review/note", methods=["GET", "POST"], include_in_schema=False)(self.note)
