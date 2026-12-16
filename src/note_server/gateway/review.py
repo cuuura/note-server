@@ -442,12 +442,12 @@ class ReviewApp:
             side = f"""<aside class="side rvside"><div class="rvwrap">
 <form method="post" action="/review/note" class="rvbox rv-c">{hidden}
 <h3>의견 남기기</h3><label for="cm">고칠 점</label>
-<textarea id="cm" name="comment" rows="5" required placeholder="고칠 점을 적으면 노트의 '검토 의견' 섹션에 남고, 에이전트가 읽고 고쳐요"></textarea>
-<button class="gh" name="action" value="comment">의견 남기기</button>
+<textarea id="cm" name="comment" rows="5" required data-key="Alt+C" placeholder="고칠 점을 적으면 노트의 '검토 의견' 섹션에 남고, 에이전트가 읽고 고쳐요"></textarea>
+<button class="gh" name="action" value="comment" data-key="Ctrl+Enter">의견 남기기</button>
 <p class="tiny">노트는 초안으로 남아요.</p></form>
 <form method="post" action="/review/note" class="rvbox rv-a">{hidden}
 <h3>승인</h3><p class="tiny">내용이 맞으면 승인하세요. '검증됨'이 되고 목록에서 빠져요. 잘못 눌렀으면 목록 위에서 바로 되돌릴 수 있어요.</p>
-<button class="pri approve" name="action" value="approve">✓ 승인 (검증됨)</button></form></div></aside>"""
+<button class="pri approve" name="action" value="approve" data-key="Ctrl+Alt+A">✓ 승인 (검증됨)</button></form></div></aside>"""
         else:
             side = ('<aside class="side rvside"><div class="rvbox"><h3>검토</h3><p class="tiny">이미 처리된 노트예요.</p>'
                     f'<a class="btn" href="/notes/view?path={quote(data["path"])}">노트 보기에서 열기</a></div></aside>')

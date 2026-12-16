@@ -320,13 +320,13 @@ class SchedulePage:
         open_n = len(vault.schedule(start=(today - timedelta(days=365)).isoformat(),
                                     end=(today + timedelta(days=365)).isoformat())["items"])
 
-        seg = "".join(f'<a class="{"on" if k == view else ""}" href="/schedule?view={k}&amp;d={anchor}{fq}">{v}</a>'
-                      for k, v in VIEWS.items())
+        seg = "".join(f'<a class="{"on" if k == view else ""}" href="/schedule?view={k}&amp;d={anchor}{fq}" '
+                      f'data-key="Ctrl+Alt+{i}">{v}</a>' for i, (k, v) in enumerate(VIEWS.items(), 1))
         nav = ""
         if prev:
-            nav = (f'<div class="pager"><a class="ib" aria-label="이전" href="/schedule?view={view}&amp;d={prev}{fq}">‹</a>'
-                   f'<a class="ib" aria-label="다음" href="/schedule?view={view}&amp;d={nxt}{fq}">›</a>'
-                   f'<a class="today-btn" href="/schedule?view={view}{fq}">오늘</a></div>')
+            nav = (f'<div class="pager"><a class="ib" aria-label="이전" data-key="Ctrl+Alt+←" href="/schedule?view={view}&amp;d={prev}{fq}">‹</a>'
+                   f'<a class="ib" aria-label="다음" data-key="Ctrl+Alt+→" href="/schedule?view={view}&amp;d={nxt}{fq}">›</a>'
+                   f'<a class="today-btn" data-key="Ctrl+Alt+0" href="/schedule?view={view}{fq}">오늘</a></div>')
         opts = '<option value="">모든 구분</option>' + "".join(
             f'<option{" selected" if c["name"] == cat else ""}>{html.escape(c["name"])}</option>' for c in cats)
         filt = (f'<form class="sfilter" method="get" action="/schedule"><input type="hidden" name="view" value="{view}">'
@@ -335,7 +335,7 @@ class SchedulePage:
                 '<button class="gh">거르기</button>'
                 + (f'<a class="gh" href="/schedule?view={view}&amp;d={anchor}">필터 지우기</a>' if fparams else "")
                 + f'<span class="sp"></span><a class="gh" href="/schedule/settings">구분·공휴일 설정</a>'
-                f'<a class="pri addbtn" href="/schedule/edit?d={anchor}">+ 일정</a></form>')
+                f'<a class="pri addbtn" data-key="Alt+T" href="/schedule/edit?d={anchor}">+ 일정</a></form>')
         head = (f'<div class="shead"><div class="st"><h1>{title}</h1><span class="sum">미완료 {open_n}건'
                 + (f' · <b class="lt">기한 지남 {len(late)}건</b>' if late else "") + f'</span></div>{nav}'
                 f'<div class="seg">{seg}</div></div>{filt}')

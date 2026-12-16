@@ -19,6 +19,7 @@ import secrets
 import threading
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from starlette.applications import Starlette
@@ -26,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import (
     HTMLResponse,
+    JSONResponse,
     PlainTextResponse,
     RedirectResponse,
     Response,
@@ -56,6 +58,10 @@ MAX_IMPORT = 200 * 1024 * 1024
 MAX_IMPORT_FILES = 2000
 TEXT_EXT = {".txt", ".log", ".md", ".conf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".xml", ".properties",
             ".sql", ".sh", ".csv", ".java", ".js", ".py", ".out", ".err"}
+
+
+_LOGIC_WORD = re.compile(r"핵심\s*로직")
+_LOGIC_NAME = re.compile(r"핵심\s*로직\s*[:：]\s*([^\n]{1,60})")
 
 
 def _sid(accounts: Accounts, request: Request) -> str:
@@ -146,10 +152,10 @@ class IntakeApp:
                    '<button class="linkbtn">로그아웃</button></form>')
             top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>NeuroNote</span></a>'
                    f'<form class="search" role="search" method="get" action="/notes">{I_SEARCH}'
-                   '<input class="si" type="search" name="q" placeholder="노트 검색" aria-label="노트 검색"></form>'
-                   '<nav class="topnav" aria-label="메뉴"><a href="/notes">노트</a><a href="/notes/graph">그래프</a>'
-                   '<a href="/schedule">일정</a><a href="/notes/lint">점검</a><a href="/review">승인</a>'
-                   f'<a class="newbtn on" href="/collect" aria-current="page">{I_PLUS}새로 넣기</a>'
+                   '<input class="si" type="search" name="q" placeholder="노트 검색" aria-label="노트 검색" data-key="Ctrl+K"></form>'
+                   '<nav class="topnav" aria-label="메뉴"><a href="/notes" data-key="Alt+N">노트</a><a href="/notes/graph" data-key="Alt+G">그래프</a>'
+                   '<a href="/schedule" data-key="Alt+S">일정</a><a href="/notes/lint" data-key="Alt+L">점검</a><a href="/review" data-key="Alt+R">승인</a>'
+                   f'<a class="newbtn on" href="/collect" aria-current="page" data-key="Ctrl+Space">{I_PLUS}새로 넣기</a>'
                    f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
                    f'{out}</nav></header>')
             mh = (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
@@ -165,11 +171,11 @@ class IntakeApp:
 <body>{top}{mh}<div class="wrap"><main><div class="inner">{body}</div></main></div>{tabs}
 <div class="busy" hidden role="status" aria-live="polite"><div class="bx"><span class="spin" aria-hidden="true"></span>
 <b class="bt">넣는 중이에요</b><p class="bm">민감한 값을 찾아 가리고 있어요. 로컬 AI가 확인하는 동안 1~2분 걸릴 수 있어요.</p>
-<p class="bs"></p></div></div><script src="/collect/collect.js" defer></script></body></html>""",
+<p class="bs"></p></div></div><script src="/notes/app.js" defer></script><script src="/collect/collect.js" defer></script></body></html>""",
                             status_code=status, headers={
             "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src 'self'; "
-                                       "script-src 'self'",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src 'self' blob:; "
+                                       "script-src 'self'; connect-src 'self'",
         })
 
     async def script(self, request: Request) -> Response:
@@ -182,26 +188,41 @@ class IntakeApp:
         sid = _sid(self.accounts, request)
         return self.accounts.session_user(sid) if sid else None
 
-    def _form(self, sid: str, notice: str = "") -> HTMLResponse:
+    def form_html(self, sid: str, *, popup: bool = False) -> str:
+        """새로 넣기 입력 칸. 수집 페이지와 어느 화면에서나 뜨는 팝업이 같이 쓴다."""
         projects = [p["title"] for p in self.vault.index.list(type="project")]
-        opts = '<option value="">(고르지 않음)</option>' + "".join(
+        opts = '<option value="">프로젝트 고르지 않음</option>' + "".join(
             f'<option>{html.escape(t)}</option>' for t in projects)
+        return f"""<form class="form cform" method="post" action="/collect" enctype="multipart/form-data"{" data-popup" if popup else ""}>
+<input type="hidden" name="csrf" value="{_csrf(sid)}">
+<div class="cbox"><label for="memo" class="sr">메모와 지시</label>
+<textarea id="memo" name="memo" rows="7" placeholder="메모·로그·설정을 적거나 붙여 넣고, 무엇을 남길지 한 줄 적어 주세요.&#10;예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로"></textarea>
+<ul class="chips"></ul>
+<div class="cbar"><label class="attach" title="파일·사진 넣기" data-key="Ctrl+Alt+U">{I_PLUS}<input class="fpick" type="file" name="files" multiple></label>
+<span class="chint">파일·사진은 + 버튼, 붙여넣기, 끌어놓기로 넣어요 (최대 {MAX_FILES}개, 각 5MB)</span>
+<select name="project" aria-label="프로젝트">{opts}</select></div></div>
+<details class="adv"><summary>고급</summary>
+<label>종류 <small>보통은 자동으로 판단해요</small></label><div class="kinds k3">
+<label><input type="radio" name="kind" value="auto" checked><span><b>자동</b><span>로컬 AI가 내용을 보고 정해요</span></span></label>
+<label><input type="radio" name="kind" value="note"><span><b>일반 자료</b><span>수집함으로 들어가 노트로 정리돼요</span></span></label>
+<label><input type="radio" name="kind" value="logic"><span><b>핵심 로직</b><span>비밀 노트로만 보관, AI에게 안 보여요</span></span></label></div>
+<label for="lt">핵심 로직 이름 <small>비워 두면 자동으로 붙여요. 예: A사 로그인 로직</small></label><input id="lt" name="logic_title">
+</details>
+<div class="cact"><p class="cerr" role="alert" hidden></p><button class="go" data-key="Ctrl+Enter">넣기</button></div></form>"""
+
+    def _form(self, sid: str, notice: str = "") -> HTMLResponse:
         return self._page(f"""<div class="phead"><h1 class="title">새로 넣기</h1></div>
 <p class="lead">메모·로그·설정·사진을 넣으면 수집함에 들어가요. 원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봐요.
-무엇을 남길지 한 줄 적어 주면 그대로 처리돼요.</p>{notice}
-<form class="form" method="post" action="/collect" enctype="multipart/form-data">
-<input type="hidden" name="csrf" value="{_csrf(sid)}">
-<label>종류</label><div class="kinds">
-<label><input type="radio" name="kind" value="note" checked><span><b>일반 자료</b><span>수집함으로 들어가 노트로 정리돼요</span></span></label>
-<label><input type="radio" name="kind" value="logic"><span><b>핵심 로직</b><span>비밀 노트로만 보관, AI에게 안 보여요</span></span></label></div>
-<label for="memo">메모와 지시 <small>예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로. 핵심 로직이면 로직 본문</small></label>
-<textarea id="memo" name="memo" rows="6"></textarea>
-<label for="lt">핵심 로직 이름 <small>핵심 로직일 때만. 예: A사 로그인 로직</small></label><input id="lt" name="logic_title">
-<label for="pj">프로젝트</label><select id="pj" name="project">{opts}</select>
-<label for="fs">파일 <small>로그·설정·텍스트, 사진. 최대 {MAX_FILES}개, 각 5MB</small></label>
-<div class="drop"><input id="fs" type="file" name="files" multiple></div>
-<button class="go">넣기</button></form>
+어느 화면에서나 <kbd>Ctrl</kbd>+<kbd>Space</kbd>로 바로 넣을 수 있어요.</p>{notice}
+{self.form_html(sid)}
 <p class="foot"><a href="/collect/import">기존 노트 이관 →</a></p>""", sid=sid)
+
+    async def form_part(self, request: Request) -> Response:
+        """팝업용 입력 칸(HTML 조각)."""
+        if not self._user(request):
+            return PlainTextResponse("login required", status_code=401)
+        return HTMLResponse(self.form_html(_sid(self.accounts, request), popup=True),
+                            headers={"Cache-Control": "no-store"})
 
     # --- 라우트 ---
     async def index(self, request: Request) -> Response:
@@ -233,40 +254,80 @@ class IntakeApp:
         return r
 
     async def submit(self, request: Request) -> Response:
+        wants_json = "application/json" in request.headers.get("accept", "")
+
+        def reply(ok: bool, msg_html: str, data: dict | None = None, status: int = 200) -> Response:
+            if wants_json:
+                return JSONResponse({"ok": ok, "html": msg_html, **(data or {})}, status_code=status)
+            box = msg_html if ok else f'<p class="flash err">{msg_html}</p>'
+            return self._form(sid, box)
+
         user = self._user(request)
         if not user:
+            if wants_json:
+                return JSONResponse({"ok": False, "html": "로그인이 풀렸어요. 다시 로그인해 주세요."}, status_code=401)
             return RedirectResponse("/collect", status_code=303)
         sid = _sid(self.accounts, request)
         form = await request.form(max_files=MAX_FILES, max_part_size=MAX_FILE)
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
-            return self._form(sid, '<p class="flash err">요청이 만료됐습니다. 다시 넣어 주세요.</p>')
+            return reply(False, "요청이 만료됐습니다. 다시 넣어 주세요.", status=400)
         memo = str(form.get("memo", "")).strip()
         project = str(form.get("project", "")).strip()
         uploads = [f for f in form.getlist("files") if getattr(f, "filename", "")]
         if not memo and not uploads:
-            return self._form(sid, '<p class="flash err">메모나 파일을 넣어 주세요.</p>')
+            return reply(False, "메모나 파일을 넣어 주세요.", status=400)
         files = []
         for f in uploads:
             data = await f.read()
             if len(data) > MAX_FILE:
-                return self._form(sid, f'<p class="flash err">{html.escape(f.filename)}: 5MB를 넘습니다.</p>')
+                return reply(False, f"{html.escape(f.filename)}: 5MB를 넘습니다.", status=400)
             files.append((_safe_name(f.filename), data))
-        if str(form.get("kind", "")) == "logic":
-            res = self.add_logic(user.username, str(form.get("logic_title", "")), memo, files)
+        kind = str(form.get("kind", "auto"))
+        title = str(form.get("logic_title", "")).strip()
+        if kind not in ("note", "logic"):
+            kind, guess = await run_in_threadpool(self.judge_kind, memo, files)
+            title = title or guess
+        if kind == "logic":
+            res = self.add_logic(user.username, title, memo, files)
             if "error" in res:
-                return self._form(sid, f'<p class="flash err">{html.escape(res["error"])}</p>')
-            return self._form(sid, f'<div class="okbox">✓ 핵심 로직으로 보관했습니다: <b>{html.escape(res["title"])}</b><br>'
-                                   '<span class="meta">볼트와 AI에는 들어가지 않습니다. 수집물에 다시 나오면 이 노트 링크로 바뀝니다.'
-                                   '</span></div>')
+                return reply(False, html.escape(res["error"]), status=400)
+            return reply(True, f'<div class="okbox">✓ 핵심 로직으로 보관했습니다: <b>{html.escape(res["title"])}</b><br>'
+                               '<span class="meta">볼트와 AI에는 들어가지 않습니다. 수집물에 다시 나오면 이 노트 링크로 바뀝니다.'
+                               '</span></div>', {"kind": "logic", "title": res["title"]})
         if project not in {p["title"] for p in self.vault.index.list(type="project")}:
             project = ""
         # 로컬 AI를 기다리는 동안 서버 전체가 멈추지 않도록 따로 돌린다
         res = await run_in_threadpool(self.process_interactive, user.username, memo, project, files)
         ai = {"failed": " 로컬 AI가 응답하지 않아 새 값은 미분류에 적었습니다(PC가 켜지면 자동 정리).",
               "off": ""}.get(res["ai"], "")
-        return self._form(sid, f'<div class="okbox">✓ 넣었습니다: <b>{html.escape(res["title"])}</b><br>'
-                               f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}'
-                               + "</span></div>")
+        href = "/notes/view?path=" + quote(res["path"])
+        return reply(True, f'<div class="okbox">✓ 넣었습니다: <a href="{href}"><b>{html.escape(res["title"])}</b></a><br>'
+                           f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}'
+                           + "</span></div>", {"kind": "note", "title": res["title"], "href": href})
+
+    def judge_kind(self, memo: str, files: list[tuple[str, bytes]]) -> tuple[str, str]:
+        """종류를 고르지 않았을 때: 지시에 '핵심 로직'이 있으면 핵심 로직, 아니면 로컬 AI가 판단.
+        AI가 없거나 응답하지 않으면 일반 자료(수집함, 가린 사본)로 둔다."""
+        if _LOGIC_WORD.search(memo[:300]):
+            m = _LOGIC_NAME.search(memo[:300])
+            return "logic", (m.group(1).strip() if m else "")
+        if not self.checker:
+            return "note", ""
+        texts = [memo] if memo else []
+        for name, data in files:
+            if Path(name).suffix.lower() in TEXT_EXT and b"\x00" not in data[:4096]:
+                t = _decode(data)
+                if t:
+                    texts.append(t)
+        if not texts:
+            return "note", ""
+        masked = self.flow.masker().mask("\n\n".join(texts))
+        try:
+            with interactive():
+                logic, title = self.checker.judge_logic(masked)
+        except CheckFailed:
+            return "note", ""
+        return ("logic", title) if logic else ("note", "")
 
     async def health(self, request: Request) -> Response:
         return PlainTextResponse("ok")
@@ -544,6 +605,7 @@ class IntakeApp:
             Route("/collect/logout", self.logout, methods=["POST"]),
             Route("/collect/health", self.health, methods=["GET"]),
             Route("/collect/collect.js", self.script, methods=["GET"]),
+            Route("/collect/form", self.form_part, methods=["GET"]),
             Route("/collect/import", self.import_index, methods=["GET"]),
             Route("/collect/import", self.import_submit, methods=["POST"]),
             Route("/collect/import/retry", self.import_retry, methods=["POST"]),
@@ -615,6 +677,7 @@ class IntakeRouter:
             Route("/collect/logout", r("logout"), methods=["POST"]),
             Route("/collect/health", r("health"), methods=["GET"]),
             Route("/collect/collect.js", r("script"), methods=["GET"]),
+            Route("/collect/form", r("form_part"), methods=["GET"]),
             Route("/collect/import", r("import_index"), methods=["GET"]),
             Route("/collect/import", r("import_submit"), methods=["POST"]),
             Route("/collect/import/retry", r("import_retry"), methods=["POST"]),

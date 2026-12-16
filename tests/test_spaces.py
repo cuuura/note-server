@@ -451,3 +451,17 @@ def test_web_code_highlight_endpoint(vault_dir, tmp_path):
     assert me.post("/notes/hl", json={"code": "<i>", "lang": "text"}).text == "&lt;i&gt;"
     assert me.post("/notes/hl", content=b"x").status_code == 400
     assert "/notes/hl" in me.get("/notes/app.js").text
+
+
+def test_web_shortcut_keys(vault_dir, tmp_path):
+    """메뉴·새로 넣기·검색에 단축키 표시(data-key)가 붙고, app.js가 팝업과 단축키를 처리한다."""
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    Accounts(s.auth_db).add_user("me", PW, "full", reviewer=True)
+    me = _login(build(s, spaces=Spaces(s)).streamable_http_app(), "me")
+    page = me.get("/notes").text
+    for k in ('data-key="Ctrl+Space"', 'data-key="Ctrl+K"', 'data-key="Alt+N"', 'data-key="Alt+S"', 'data-key="Ctrl+Alt+F"'):
+        assert k in page
+    sched = me.get("/schedule?view=month").text
+    assert 'data-key="Ctrl+Alt+1"' in sched and 'data-key="Ctrl+Alt+0"' in sched
+    js = me.get("/notes/app.js").text
+    assert "/collect/form" in js and "dataset.key" in js

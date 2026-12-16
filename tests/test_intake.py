@@ -122,3 +122,56 @@ def test_close_fences():
     assert close_fences("> ```\n> ls\n") == "> ```\n> ls\n> ```\n"
     assert close_fences("a\n````\nls\n```\n") == "a\n````\nls\n```\n````\n"
     assert close_fences("x `y` z") == "x `y` z"
+
+
+class _Judge:
+    """로컬 AI 흉내: '정산'이 있으면 핵심 로직."""
+
+    def __init__(self):
+        self.seen = []
+
+    def judge_logic(self, text):
+        self.seen.append(text)
+        return ("정산" in text, "A사 정산 로직")
+
+    def find(self, text, allow):
+        return {}
+
+    def classify(self, text, items, notes):
+        return {}
+
+
+def test_collect_popup_form_auto_kind_and_json(vault, full, vault_dir, tmp_path):
+    """팝업용 입력 칸, 종류 자동 판단(지시의 '핵심 로직' → 로컬 AI 판단 → 일반 자료), 팝업 응답(JSON)."""
+    app, _ = _app(vault, tmp_path)
+    c = TestClient(app.app(), base_url="http://localhost")
+    assert TestClient(app.app(), base_url="http://localhost").get("/collect/form").status_code == 401
+    c.post("/collect/login", data={"username": "me", "password": PW})
+    part = c.get("/collect/form").text
+    assert part.startswith("<form") and "data-popup" in part and 'value="auto" checked' in part
+    assert '<details class="adv">' in part and 'name="logic_title"' in part.split('<details class="adv">')[1]
+    token = re.search(r'name="csrf" value="([^"]+)"', part).group(1)
+    js = {"Accept": "application/json"}
+    # 지시에 '핵심 로직'이 있으면 AI 없이도 핵심 로직으로, 이름은 '핵심 로직: 이름'에서
+    r = c.post("/collect", headers=js, data={"csrf": token, "memo": "핵심 로직: B사 인증 순서\nstep1 -> step2"})
+    assert r.json()["ok"] and r.json()["kind"] == "logic" and r.json()["title"] == "B사 인증 순서"
+    assert not list((vault_dir / "00-inbox").glob("*.md"))
+    # AI가 없으면 일반 자료(수집함)
+    r = c.post("/collect", headers=js, data={"csrf": token, "memo": "WAS 재기동 기록"})
+    assert r.json()["kind"] == "note" and r.json()["href"].startswith("/notes/view?path=")
+    # AI가 핵심 로직이라고 하면 비밀 노트로, 가린 사본만 AI에게
+    judge = _Judge()
+    app.checker = judge
+    r = c.post("/collect", headers=js, data={"csrf": token, "memo": "정산 금액 = 단가 * 수량 (10.20.3.15 기준)"})
+    assert r.json()["kind"] == "logic" and r.json()["title"] == "A사 정산 로직"
+    assert judge.seen and "10.20.3.15" not in judge.seen[-1]
+    assert (tmp_path / "private" / "A사 정산 로직.md").exists() or any((tmp_path / "private").rglob("A사 정산 로직.md"))
+    # 고급에서 고르면 AI에 묻지 않는다
+    n = len(judge.seen)
+    r = c.post("/collect", headers=js, data={"csrf": token, "kind": "note", "memo": "정산 회의 메모"})
+    assert r.json()["kind"] == "note" and len(judge.seen) == n
+    # 오류도 JSON
+    r = c.post("/collect", headers=js, data={"csrf": token, "memo": " "})
+    assert r.status_code == 400 and not r.json()["ok"]
+    r = c.post("/collect", headers=js, data={"csrf": "x", "memo": "a"})
+    assert r.status_code == 400

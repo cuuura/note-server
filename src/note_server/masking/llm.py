@@ -175,6 +175,26 @@ def _chunks(text: str, size: int = _CHUNK) -> list[str]:
     return out
 
 
+JUDGE_PROMPT = """너는 사내 기술 메모를 분류하는 검사기다. 아래 수집물이 '핵심 로직'인지 판단하라.
+핵심 로직: 회사가 직접 만든 로그인·인증 처리 로직, 업무 SQL 원문, 자체 알고리즘처럼 코드나 절차 자체가 자산이라
+따로 숨겨 보관해야 하는 것. 사용자가 '핵심 로직'으로 보관하라고 적었으면 핵심 로직이다.
+그 밖의 것(장애 기록, 작업 메모, 회의, 설정 값, 로그, 일반 명령어, 질문)은 핵심 로직이 아니다. 애매하면 아니다.
+핵심 로직이면 title에 짧은 이름(예: A사 로그인 로직)을 붙여라. 비밀값(IP·계정·비밀번호)은 이름에 넣지 마라.
+items에 하나만 담아라.
+
+수집물:
+"""
+
+JUDGE_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"logic": {"type": "boolean"}, "title": {"type": "string"}},
+        "required": ["logic"]}}},
+    "required": ["items"],
+}
+
+
 class LocalChecker:
     def __init__(self, url: str, model: str, timeout: float = 120.0, opener=None,
                  queue_wait: float | None = None, gate: Gate | None = None):
@@ -200,6 +220,13 @@ class LocalChecker:
         except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError, AttributeError) as e:
             raise CheckFailed(f"로컬 AI 응답 없음: {e}") from e
         return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
+
+    def judge_logic(self, text: str) -> tuple[bool, str]:
+        """수집물이 '핵심 로직'(따로 보관할 자체 로직)인지와 붙일 이름. 가린 사본만 보낸다."""
+        items = self._chat(JUDGE_PROMPT + text[:4000], JUDGE_SCHEMA)
+        it = items[0] if items else {}
+        title = it.get("title") if isinstance(it.get("title"), str) else ""
+        return it.get("logic") is True, title.strip()[:60]
 
     def ping(self) -> bool:
         try:

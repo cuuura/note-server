@@ -75,7 +75,7 @@ KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 �
 FOLDER_GROUP = {NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS: "customer", HUBS: "hub",
                 LOGS: "log", SCHEDULE: "task", INBOX: "inbox", META: "inbox"}
 
-APP_JS = """'use strict';
+APP_JS = r"""'use strict';
 if ('serviceWorker' in navigator) {
   // 알림(웹 푸시)을 위해 서비스 워커 범위를 사이트 전체로. 예전 /notes 범위 등록은 지운다.
   navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => {
@@ -89,6 +89,214 @@ if ('serviceWorker' in navigator) {
   let saved = null; try { saved = localStorage.getItem('tree-view'); } catch (e) {}
   if (saved) { const r = document.getElementById(saved); if (r) r.checked = true; }
   rs.forEach(r => r.addEventListener('change', () => { try { localStorage.setItem('tree-view', r.id); } catch (e) {} }));
+})();
+// 단축키: data-key="Ctrl+Space" 같은 표시가 붙은 요소를 누르거나 고른다.
+// Ctrl·Alt·Ctrl+Alt를 누르고 있으면 지금 화면에 보이는 요소 옆에 그 조합의 단축키를 띄운다.
+(function () {
+  const ARROW = {ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓'};
+  function keyName(e) {
+    const c = e.code || '';
+    if (c.startsWith('Key')) return c.slice(3);
+    if (c.startsWith('Digit')) return c.slice(5);
+    if (ARROW[c]) return ARROW[c];
+    if (c === 'Space' || c === 'Enter' || c === 'Escape') return c;
+    return '';
+  }
+  function mods(e) { return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : ''); }
+  function visible(el) {
+    if (!el.getClientRects().length) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return false;
+    return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+  }
+  function scope() { return document.querySelector('dialog[open]') || document; }
+  function targets() {
+    return [...scope().querySelectorAll('[data-key]')].filter(el => !el.disabled && visible(el));
+  }
+  function run(el) {
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      el.focus(); if (el.select && el.type !== 'file' && tag !== 'SELECT') el.select(); return;
+    }
+    const inp = tag === 'LABEL' && el.querySelector('input[type=file]');
+    (inp || el).click();
+  }
+  let hintTimer = null, shown = [];
+  function hide() { clearTimeout(hintTimer); shown.forEach(h => h.remove()); shown = []; }
+  function show(prefix) {
+    hide();
+    const boxes = [];
+    targets().forEach(el => {
+      const k = el.dataset.key;
+      if (!k.startsWith(prefix) || k.slice(prefix.length).includes('+')) return;
+      const r = el.getBoundingClientRect(), h = document.createElement('span');
+      h.className = 'kh'; h.textContent = k.replace(/\+/g, '-');
+      h.style.left = '0px'; h.style.top = '0px'; (document.querySelector('dialog[open]') || document.body).appendChild(h);
+      const w = h.offsetWidth, ht = h.offsetHeight;
+      // 위 → 아래 → 더 위·아래 순서로, 이미 띄운 표시와 겹치지 않는 자리를 찾는다
+      const xs = [r.left, r.left + r.width / 2 - w / 2], ys = [r.top - ht - 2, r.bottom + 2, r.top - 2 * ht - 4, r.bottom + ht + 4];
+      let pos = null;
+      for (const y of ys) { for (const x0 of xs) {
+        const x = Math.min(Math.max(4, x0), innerWidth - w - 4), yy = Math.min(Math.max(4, y), innerHeight - ht - 4);
+        if (!boxes.some(b => x < b[2] && x + w > b[0] && yy < b[3] && yy + ht > b[1])) { pos = [x, yy]; break; } }
+        if (pos) break; }
+      if (!pos) pos = [Math.min(Math.max(4, r.left), innerWidth - w - 4), Math.max(4, r.top - ht - 2)];
+      boxes.push([pos[0], pos[1], pos[0] + w, pos[1] + ht]);
+      h.style.left = pos[0] + 'px'; h.style.top = pos[1] + 'px'; shown.push(h);
+    });
+  }
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Control' || e.key === 'Alt') {
+      const m = mods(e);
+      clearTimeout(hintTimer);
+      if (m) hintTimer = setTimeout(() => show(m), 300);
+      return;
+    }
+    hide();
+    if (e.repeat || e.isComposing && !(e.ctrlKey || e.altKey)) return;
+    const k = keyName(e), m = mods(e);
+    if (!k || !m) return;
+    const combo = m + k, el = targets().find(x => x.dataset.key === combo);
+    if (!el) return;
+    e.preventDefault(); e.stopPropagation();
+    run(el);
+  }, true);
+  document.addEventListener('keyup', e => {
+    if (e.key === 'Control' || e.key === 'Alt') {
+      if (shown.length && e.key === 'Alt') e.preventDefault();  // 알트만 눌렀다 뗄 때 브라우저 메뉴로 가지 않게
+      const m = mods(e);
+      if (m) { hide(); hintTimer = setTimeout(() => show(m), 300); } else hide();
+    }
+  }, true);
+  window.addEventListener('blur', hide);
+  window.addEventListener('scroll', hide, true);
+})();
+// 새로 넣기: 메모 칸에 붙여넣기·끌어놓기·+ 버튼으로 파일 넣기(작은 목록으로 보여 줌)
+function initCollect(form) {
+  if (form.dataset.ready) return; form.dataset.ready = '1';
+  const ta = form.querySelector('textarea'), pick = form.querySelector('.fpick'),
+    list = form.querySelector('.chips'), box = form.querySelector('.cbox'), err = form.querySelector('.cerr');
+  const MAX = 10, MAXB = 5 * 1024 * 1024;
+  let files = [];
+  function say(m) { if (err) { err.textContent = m || ''; err.hidden = !m; } }
+  function sync() {
+    try { const dt = new DataTransfer(); files.forEach(f => dt.items.add(f)); pick.files = dt.files; } catch (e) {}
+    list.textContent = '';
+    files.forEach((f, i) => {
+      const li = document.createElement('li');
+      if (f.type.startsWith('image/')) { const im = document.createElement('img'); im.alt = ''; im.src = URL.createObjectURL(f); li.appendChild(im); }
+      else { const fi = document.createElement('span'); fi.className = 'fi'; fi.textContent = (f.name.split('.').pop() || '').slice(0, 4); li.appendChild(fi); }
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = f.name; li.appendChild(nm);
+      const sz = document.createElement('span'); sz.className = 'sz';
+      sz.textContent = f.size < 1024 * 1024 ? Math.max(1, Math.round(f.size / 1024)) + 'KB' : (f.size / 1048576).toFixed(1) + 'MB';
+      li.appendChild(sz);
+      const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', f.name + ' 빼기');
+      x.addEventListener('click', () => { files.splice(i, 1); sync(); }); li.appendChild(x);
+      list.appendChild(li);
+    });
+  }
+  function add(fs) {
+    say('');
+    for (let f of fs) {
+      if (files.length >= MAX) { say('파일은 ' + MAX + '개까지 넣을 수 있어요.'); break; }
+      if (f.size > MAXB) { say(f.name + ': 5MB를 넘어요.'); continue; }
+      if (!f.name || /^image\.(png|jpe?g|gif|webp)$/i.test(f.name)) {
+        const d = new Date(), p = n => String(n).padStart(2, '0');
+        const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+        f = new File([f], '붙여넣은 그림 ' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '-' + (files.length + 1) + '.' + ext, {type: f.type});
+      }
+      files.push(f);
+    }
+    sync();
+  }
+  form.reset_files = () => { files = []; sync(); };
+  form.file_count = () => files.length;
+  pick.addEventListener('change', () => add([...pick.files]));
+  box.addEventListener('paste', e => {
+    const fs = [...((e.clipboardData && e.clipboardData.files) || [])];
+    if (!fs.length) return;
+    const txt = e.clipboardData.getData('text/plain');
+    if (txt && !fs.some(f => txt.includes(f.name))) return;  // 글과 그림이 같이 오면 글을 넣는다
+    e.preventDefault(); add(fs);
+  });
+  box.addEventListener('dragover', e => {
+    if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); box.classList.add('over'); }
+  });
+  box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('over'); });
+  box.addEventListener('drop', e => {
+    box.classList.remove('over');
+    if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); add([...e.dataTransfer.files]); }
+  });
+  ta.addEventListener('input', () => say(''));
+}
+document.querySelectorAll('form.cform').forEach(initCollect);
+if (document.querySelector('form.cform')) {  // 칸 밖에 떨어뜨려도 파일이 열리지 않게
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('drop', e => { e.preventDefault(); const f = document.querySelector('form.cform');
+    if (f && e.dataTransfer && e.dataTransfer.files.length) f.querySelector('.cbox').dispatchEvent(new DragEvent('drop', {dataTransfer: e.dataTransfer})); });
+}
+// 새로 넣기 팝업: 어느 화면에서나 Ctrl+Space나 '새로 넣기' 버튼으로 연다. 닫아도 적던 내용은 남는다.
+(function () {
+  const onPage = location.pathname === '/collect';
+  let dlg = null, timer = null;
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+  async function load() {
+    let r;
+    try { r = await fetch('/collect/form', {credentials: 'same-origin'}); } catch (e) { return false; }
+    if (!r.ok) return false;
+    const body = dlg.querySelector('.mb');
+    body.innerHTML = await r.text();
+    const wait = el('div', 'mwait'); wait.hidden = true;
+    wait.innerHTML = '<span class="spin" aria-hidden="true"></span><b>넣는 중이에요</b><p>민감한 값을 찾아 가리고 있어요. 로컬 AI가 확인하는 동안 1~2분 걸릴 수 있어요.</p><p class="ws"></p>';
+    body.appendChild(wait);
+    const form = body.querySelector('form.cform');
+    initCollect(form);
+    form.addEventListener('submit', ev => { ev.preventDefault(); send(form, wait); });
+    return true;
+  }
+  async function send(form, wait) {
+    const err = form.querySelector('.cerr');
+    if (!form.memo.value.trim() && !form.file_count()) { err.textContent = '메모나 파일을 넣어 주세요.'; err.hidden = false; form.memo.focus(); return; }
+    if (form.dataset.sent) return;
+    form.dataset.sent = '1'; wait.hidden = false;
+    const t0 = Date.now(), ws = wait.querySelector('.ws');
+    timer = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000);
+      ws.textContent = s + '초 지남' + (s >= 60 ? ' · 아직 처리 중이에요. 창을 닫지 말아 주세요' : ''); }, 1000);
+    let data = null, status = 0;
+    try {
+      const r = await fetch('/collect', {method: 'POST', body: new FormData(form), credentials: 'same-origin',
+        headers: {Accept: 'application/json'}});
+      status = r.status; data = await r.json();
+    } catch (e) { data = null; }
+    clearInterval(timer); wait.hidden = true; delete form.dataset.sent;
+    if (!data) { err.textContent = status ? '넣지 못했어요(' + status + '). 잠시 뒤 다시 해 주세요.' : '서버에 닿지 못했어요. 연결을 확인해 주세요.'; err.hidden = false; return; }
+    if (!data.ok) { const t = el('div'); t.innerHTML = data.html; err.textContent = t.textContent; err.hidden = false; return; }
+    const done = el('div', 'mdone'); done.innerHTML = data.html;
+    const row = el('div', 'row'), more = el('button', '', '하나 더 넣기'), close = el('button', 'pri', '닫기');
+    more.type = close.type = 'button'; more.dataset.key = 'Ctrl+Enter';
+    more.addEventListener('click', async () => { if (await load()) dlg.querySelector('textarea').focus(); });
+    close.addEventListener('click', () => dlg.close());
+    row.append(more, close); done.appendChild(row);
+    const body = dlg.querySelector('.mb'); body.textContent = ''; body.appendChild(done); close.focus();
+  }
+  async function open() {
+    if (onPage) { const m = document.getElementById('memo'); if (m) m.focus(); return; }
+    if (!dlg) {
+      dlg = el('dialog', 'cmodal'); dlg.setAttribute('aria-label', '새로 넣기');
+      dlg.innerHTML = '<div class="mh"><h2>새로 넣기</h2><a href="/collect">전체 화면으로</a>' +
+        '<button type="button" class="x" aria-label="닫기">×</button></div><div class="mb"></div>';
+      dlg.querySelector('.x').addEventListener('click', () => dlg.close());
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });  // 바깥(배경) 누르면 닫기
+      document.body.appendChild(dlg);
+    }
+    if (!dlg.querySelector('form.cform') && !(await load())) { location.href = '/collect'; return; }
+    dlg.showModal();
+    const t = dlg.querySelector('textarea'); if (t) t.focus();
+  }
+  document.querySelectorAll('a.newbtn, a.newm').forEach(a => a.addEventListener('click', e => {
+    if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault(); open();
+  }));
 })();
 // 코드 블록: 복사 버튼, 언어 고르기(고른 언어로 서버가 색을 다시 입힘, 이 기기에 기억)
 (function () {
@@ -498,6 +706,50 @@ box-shadow:0 12px 40px rgba(0,0,0,.2)}.busy .bt{display:block;font-size:17px;mar
 animation:spin .9s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation-duration:2.4s}}
 .form button:disabled{opacity:.6;cursor:wait}
+.sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.cform .cbox{border:1px solid var(--line);border-radius:12px;background:var(--card);margin-top:8px;transition:border-color .15s}
+.cform .cbox:focus-within{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.cform .cbox.over{border-color:var(--acc);border-style:dashed;background:var(--panel)}
+.cform .cbox textarea{border:0!important;outline:0!important;background:transparent;resize:vertical;min-height:150px;border-radius:12px 12px 0 0}
+.cform .cbar{display:flex;align-items:center;gap:10px;padding:8px 10px;border-top:1px solid var(--line)}
+.cform .attach{margin:0!important;flex:none;width:34px;height:34px;border-radius:99px;border:1px solid var(--line);display:inline-flex;
+align-items:center;justify-content:center;cursor:pointer;color:var(--fg);background:var(--panel)}
+.cform .attach:hover{border-color:var(--acc);color:var(--acc)}.cform .attach input{display:none}
+.cform .cbar .chint{flex:1;font-size:12px;color:var(--mut);min-width:0}
+.cform .cbar select{width:auto!important;max-width:42%;padding:6px 8px!important;font-size:13px}
+.cform .chips{list-style:none;margin:0;padding:0 10px 4px;display:flex;flex-wrap:wrap;gap:6px}.cform .chips:empty{display:none}
+.cform .chips li{display:flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:8px;
+padding:4px 6px 4px 4px;font-size:12px;max-width:100%}
+.cform .chips img{width:32px;height:32px;object-fit:cover;border-radius:5px}
+.cform .chips .fi{width:32px;height:32px;border-radius:5px;background:var(--soft);display:inline-flex;align-items:center;justify-content:center;
+font-size:10px;color:var(--mut);text-transform:uppercase}
+.cform .chips .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}.cform .chips .sz{color:var(--mut)}
+.cform .chips button{border:0;background:none;color:var(--mut);font-size:16px;line-height:1;cursor:pointer;padding:0 2px}
+.cform .adv{margin-top:12px}.cform .adv summary{cursor:pointer;font-size:13px;color:var(--mut);padding:4px 0}
+.cform .kinds.k3{grid-template-columns:1fr 1fr 1fr}
+.cform .cact{display:flex;align-items:center;gap:12px;margin-top:16px}.cform .cact .go{margin:0;width:auto;padding:11px 26px;margin-left:auto}
+.cform .cerr{margin:0;color:var(--miss);font-size:13px}
+@media (max-width:640px){.cform .kinds.k3{grid-template-columns:1fr}.cform .cbar .chint{display:none}
+.cform .cbar select{max-width:none;flex:1}.cform .cact .go{width:100%}}
+dialog.cmodal{border:0;border-radius:16px;padding:0;width:min(640px,calc(100vw - 32px));max-height:calc(100vh - 48px);
+background:var(--bg);color:var(--fg);box-shadow:0 20px 60px rgba(0,0,0,.3)}
+dialog.cmodal::backdrop{background:rgba(20,24,22,.45)}
+.cmodal .mh{display:flex;align-items:center;gap:8px;padding:16px 20px 0}.cmodal .mh h2{margin:0;font-size:18px;flex:1}
+.cmodal .mh .x{border:0;background:none;font-size:22px;color:var(--mut);cursor:pointer;padding:0 4px}
+.cmodal .mh a{font-size:12px;color:var(--mut)}
+.cmodal .mb{padding:4px 20px 20px;position:relative}
+.cmodal .mwait{position:absolute;inset:0;background:color-mix(in srgb,var(--bg) 85%,transparent);display:flex;flex-direction:column;
+align-items:center;justify-content:center;text-align:center;padding:20px;border-radius:0 0 16px 16px}
+.cmodal .mwait[hidden]{display:none}.cmodal .mwait b{margin-top:12px}.cmodal .mwait p{font-size:13px;color:var(--mut);margin:6px 0 0}
+.cmodal .mdone .okbox{margin:12px 0}.cmodal .mdone .row{display:flex;gap:8px;justify-content:flex-end}
+.cmodal .mdone button{padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;cursor:pointer}
+.cmodal .mdone button.pri{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
+@media (max-width:640px){dialog.cmodal{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;margin:0}}
+.kh{position:fixed;z-index:100;pointer-events:none;background:#1f2421;color:#fff;font:600 11px/1 system-ui,sans-serif;padding:4px 6px;
+border-radius:5px;box-shadow:0 2px 8px rgba(0,0,0,.3);white-space:nowrap}
+.kh small{opacity:.7;font-weight:400;margin-left:4px}
+kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--card)}
+
 .tvr{position:absolute;opacity:0;pointer-events:none}
 .tswitch{display:grid;grid-template-columns:repeat(4,1fr);background:var(--soft);border-radius:8px;padding:3px;margin:0 2px 12px;gap:2px}
 .tswitch label{text-align:center;font-size:12px;padding:5px 0;border-radius:6px;color:var(--mut);cursor:pointer}
@@ -850,7 +1102,7 @@ class Viewer:
         views = [("f", "폴더", folders), *self._groupings(vault, current)]
         radios = "".join(f'<input type="radio" name="tv" id="tv-{k}" class="tvr"{" checked" if k == "f" else ""}>'
                          for k, _, _ in views)
-        labels = "".join(f'<label for="tv-{k}">{lbl}</label>' for k, lbl, _ in views)
+        labels = "".join(f'<label for="tv-{k}" data-key="Ctrl+Alt+{k.upper()}">{lbl}</label>' for k, lbl, _ in views)
         panels = "".join(f'<div class="tp tp-{k}">{inner}</div>' for k, _, inner in views)
         return (f'<nav aria-label="노트 목록" class="tree">{radios}<div class="tswitch" role="group" aria-label="묶는 기준">'
                 f'{labels}</div>{panels}'
@@ -931,20 +1183,20 @@ class Viewer:
             unread = push.unread(user.space or self.r.spaces.default) if push else 0
         except Exception:  # noqa: BLE001
             unread = 0
-        bell = (f'<a class="bell{" on" if tab == "alerts" else ""}" href="/alerts" aria-label="알림 {unread}건">{I_BELL}'
+        bell = (f'<a class="bell{" on" if tab == "alerts" else ""}" href="/alerts" data-key="Alt+A" aria-label="알림 {unread}건">{I_BELL}'
                 + (f'<span class="badge">{unread}</span>' if unread else "") + "</a>") if push else ""
         q = html.escape(request.query_params.get("q", "")) if tab in ("notes", "search") else ""
         top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>NeuroNote</span></a>'
                f'<span class="chip">{html.escape(self._space_label(user))}</span>'
                f'<form class="search" role="search" method="get" action="/notes">{I_SEARCH}'
-               f'<input id="tq" class="si" type="search" name="q" value="{q}" placeholder="노트 검색" aria-label="노트 검색"></form>'
-               f'<nav class="topnav" aria-label="메뉴"><a href="/notes"{" class=on" if tab in ("notes", "search") else ""}>노트</a>'
-               f'<a href="/notes/graph"{" class=on" if tab == "graph" else ""}>그래프</a><a href="/schedule"{" class=on" if tab == "schedule" else ""}>일정</a>'
-               f'<a href="/notes/lint"{" class=on" if tab == "lint" else ""}>점검</a>'
-               f'<a href="/review"{" class=on" if tab == "review" else ""}>승인{badge}</a>'
-               + (f'<a href="/admin"{" class=on" if tab == "admin" else ""}>관리</a>' if getattr(user, "admin", False) else "")
+               f'<input id="tq" class="si" type="search" name="q" value="{q}" placeholder="노트 검색" aria-label="노트 검색" data-key="Ctrl+K"></form>'
+               f'<nav class="topnav" aria-label="메뉴"><a href="/notes" data-key="Alt+N"{" class=on" if tab in ("notes", "search") else ""}>노트</a>'
+               f'<a href="/notes/graph" data-key="Alt+G"{" class=on" if tab == "graph" else ""}>그래프</a><a href="/schedule" data-key="Alt+S"{" class=on" if tab == "schedule" else ""}>일정</a>'
+               f'<a href="/notes/lint" data-key="Alt+L"{" class=on" if tab == "lint" else ""}>점검</a>'
+               f'<a href="/review" data-key="Alt+R"{" class=on" if tab == "review" else ""}>승인{badge}</a>'
+               + (f'<a href="/admin" data-key="Alt+M"{" class=on" if tab == "admin" else ""}>관리</a>' if getattr(user, "admin", False) else "")
                + f'{bell}'
-               f'<a class="newbtn" href="/collect">{I_PLUS}새로 넣기</a>'
+               f'<a class="newbtn" href="/collect" data-key="Ctrl+Space">{I_PLUS}새로 넣기</a>'
                f'<span class="avatar" title="{html.escape(user.username)}">{html.escape(user.username[:1].upper())}</span>'
                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                f'<button class="linkbtn">로그아웃</button></form></nav></header>')
@@ -972,7 +1224,7 @@ class Viewer:
         headers = {
             "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
-            "script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self'",
+            "script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' blob:",
         }
         if keep_copy and status == 200:
             headers["X-Note-Page"] = "1"  # 기기 사본으로 남겨도 되는 화면
