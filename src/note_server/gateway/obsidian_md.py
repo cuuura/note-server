@@ -27,7 +27,72 @@ try:
 except ImportError:  # pragma: no cover - 의존성이 없으면 수식은 글자로
     _latex = None
 
+try:
+    from pygments import highlight as _pyg
+    from pygments.formatters import HtmlFormatter
+    from pygments.lexers import get_lexer_by_name
+    from pygments.util import ClassNotFound
+except ImportError:  # pragma: no cover - 의존성이 없으면 색 없이
+    _pyg = None
+
+# 코드 블록에서 고를 수 있는 언어(값은 pygments 이름). 펜스에 적힌 다른 언어도 그대로 쓴다.
+CODE_LANGS = [
+    ("text", "텍스트"), ("sql", "SQL"), ("plsql", "PL/SQL"), ("tsql", "T-SQL"), ("mysql", "MySQL"),
+    ("postgresql", "PostgreSQL"), ("bash", "Bash"), ("powershell", "PowerShell"), ("batch", "CMD"),
+    ("python", "Python"), ("java", "Java"), ("javascript", "JavaScript"), ("typescript", "TypeScript"),
+    ("csharp", "C#"), ("c", "C"), ("cpp", "C++"), ("go", "Go"), ("rust", "Rust"), ("php", "PHP"),
+    ("kotlin", "Kotlin"), ("json", "JSON"), ("yaml", "YAML"), ("xml", "XML"), ("html", "HTML"),
+    ("css", "CSS"), ("ini", "INI"), ("toml", "TOML"), ("properties", "Properties"),
+    ("docker", "Dockerfile"), ("nginx", "nginx"), ("diff", "Diff"), ("markdown", "Markdown"),
+]
+_LANG_ALIAS = {"sh": "bash", "shell": "bash", "zsh": "bash", "console": "bash", "ps": "powershell",
+               "ps1": "powershell", "cmd": "batch", "bat": "batch", "js": "javascript", "ts": "typescript",
+               "py": "python", "cs": "csharp", "c#": "csharp", "c++": "cpp", "yml": "yaml", "md": "markdown",
+               "dockerfile": "docker", "oracle": "plsql", "psql": "postgresql", "mssql": "tsql",
+               "txt": "text", "plain": "text", "plaintext": "text", "": "text"}
+_LANG_LABEL = dict(CODE_LANGS)
+_LEXER = {"plsql": "sql"}  # pygments에 따로 없는 것은 가까운 문법으로
+
+
+def code_lang(name: str) -> str:
+    n = (name or "").strip().lower()
+    return _LANG_ALIAS.get(n, n)
+
+
+def code_html(code: str, lang: str) -> str:
+    """코드에 색을 입힌 <code> 안쪽 HTML. 모르는 언어나 텍스트는 이스케이프만."""
+    lang = code_lang(lang)
+    if _pyg and lang != "text":
+        try:
+            lx = get_lexer_by_name(_LEXER.get(lang, lang), stripnl=False, ensurenl=False)
+        except ClassNotFound:
+            lx = None
+        if lx is not None:
+            return _pyg(code, lx, HtmlFormatter(nowrap=True))
+    return html.escape(code)
+
+
+def code_css() -> str:
+    """코드 블록 배경은 늘 어두우므로 어두운 색 구성의 토큰 색만 쓴다."""
+    if not _pyg:
+        return ""
+    rules = HtmlFormatter(style="github-dark").get_style_defs(".hl")
+    return "\n".join(r for r in rules.splitlines() if r.startswith(".hl .") and "background" not in r.split("{", 1)[1])
+
+
+def _fence(self, tokens, idx, options, env) -> str:
+    tok = tokens[idx]
+    code, words = tok.content, tok.info.split()
+    raw = words[0] if words else ""
+    lang = code_lang(raw)
+    label = _LANG_LABEL.get(lang, raw or lang)
+    return (f'<div class="cb"><div class="cbh"><span class="cbn">{html.escape(label)}</span>'
+            f'<button type="button" class="cbc">복사</button></div>'
+            f'<pre><code class="hl" data-lang="{html.escape(lang)}">{code_html(code, lang)}</code></pre></div>\n')
+
+
 _MD = MarkdownIt("commonmark", {"html": False}).enable("table").enable("strikethrough")
+_MD.add_render_rule("fence", _fence)
 
 # 본문 안에 잠깐 끼워 두는 자리표시(사용자 글에 나올 일이 없는 문자)
 _P0, _P1 = "", ""

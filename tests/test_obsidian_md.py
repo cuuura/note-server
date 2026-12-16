@@ -1,4 +1,4 @@
-from note_server.gateway.obsidian_md import render, section
+from note_server.gateway.obsidian_md import code_html, render, section
 
 
 def test_obsidian_syntax():
@@ -31,3 +31,13 @@ def test_section():
     assert section(body, "정의") == "내용 ^blk1\n### 하위\n더"
     assert section(body, "^blk1") == "내용"
     assert section(body, "없음") is None
+
+
+def test_code_blocks_have_language_and_copy():
+    h = render("```sql\nselect '<x>' from t;\n```\n\n```sh\necho hi\n```\n\n```\n[[링크]]\n```\n")
+    assert h.count('class="cbc"') == 3
+    assert 'data-lang="sql"' in h and '<span class="cbn">SQL</span>' in h and '<span class="k">select</span>' in h
+    assert "&#39;&lt;x&gt;&#39;" in h or "'&lt;x&gt;'" in h  # 코드 속 꺾쇠는 이스케이프
+    assert 'data-lang="bash"' in h  # sh → bash
+    assert 'data-lang="text"' in h and "[[링크]]" in h and "<a " not in h
+    assert code_html("<b>", "모르는언어") == "&lt;b&gt;"

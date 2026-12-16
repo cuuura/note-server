@@ -45,7 +45,7 @@ from ..core.schema import (
     SEALED_FOLDERS,
 )
 from ..masking.private import _split
-from .obsidian_md import IMAGE_EXT, section
+from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
 from .obsidian_md import render as md_render
 from .review import APP_HEAD, BRAND_ICON as ICON, COOKIE, TYPE_KO, ReviewApp, _csrf
@@ -90,7 +90,51 @@ if ('serviceWorker' in navigator) {
   if (saved) { const r = document.getElementById(saved); if (r) r.checked = true; }
   rs.forEach(r => r.addEventListener('change', () => { try { localStorage.setItem('tree-view', r.id); } catch (e) {} }));
 })();
-"""
+// 코드 블록: 복사 버튼, 언어 고르기(고른 언어로 서버가 색을 다시 입힘, 이 기기에 기억)
+(function () {
+  const blocks = document.querySelectorAll('.cb');
+  if (!blocks.length) return;
+  const LANGS = __LANGS__;
+  function legacy(text) {  // http 접속이나 권한 거절 때
+    const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', '');
+    t.style.position = 'fixed'; t.style.opacity = '0'; document.body.appendChild(t); t.select();
+    let ok = false; try { ok = document.execCommand('copy'); } finally { t.remove(); }
+    return ok ? Promise.resolve() : Promise.reject(new Error('copy'));
+  }
+  function copy(text) {
+    if (navigator.clipboard && window.isSecureContext)
+      return navigator.clipboard.writeText(text).catch(() => legacy(text));
+    return legacy(text);
+  }
+  function flash(btn, msg, cls) {
+    btn.textContent = msg; if (cls) btn.classList.add(cls);
+    setTimeout(() => { btn.textContent = '복사'; btn.classList.remove('ok'); }, 1500);
+  }
+  async function paint(code, lang) {
+    try {
+      const r = await fetch('/notes/hl', {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({code: code.textContent, lang: lang})});
+      if (r.ok) { code.innerHTML = await r.text(); code.dataset.lang = lang; }
+    } catch (e) {}
+  }
+  blocks.forEach((b, i) => {
+    const code = b.querySelector('code'), btn = b.querySelector('.cbc'), name = b.querySelector('.cbn');
+    const key = 'cb:' + location.pathname + location.search + ':' + i;
+    btn.addEventListener('click', () => copy(code.textContent).then(
+      () => flash(btn, '복사됨', 'ok'), () => flash(btn, '복사 실패')));
+    const sel = document.createElement('select'); sel.className = 'cbl'; sel.setAttribute('aria-label', '코드 언어');
+    const cur = code.dataset.lang || 'text';
+    const opts = LANGS.some(l => l[0] === cur) ? LANGS : [[cur, name.textContent]].concat(LANGS);
+    opts.forEach(l => { const o = document.createElement('option'); o.value = l[0]; o.textContent = l[1];
+      if (l[0] === cur) o.selected = true; sel.appendChild(o); });
+    name.replaceWith(sel);
+    sel.addEventListener('change', () => { paint(code, sel.value);
+      try { localStorage.setItem(key, sel.value); } catch (e) {} });
+    let saved = null; try { saved = localStorage.getItem(key); } catch (e) {}
+    if (saved && saved !== cur && opts.some(l => l[0] === saved)) { sel.value = saved; paint(code, saved); }
+  });
+})();
+""".replace("__LANGS__", json.dumps([list(x) for x in CODE_LANGS], ensure_ascii=False))
 
 # 네트워크 우선. 실패(오프라인)할 때만 기기 사본을 보여 준다. 로그인 화면으로 돌려보내진 응답은 저장하지 않는다.
 SW_JS = """'use strict';
@@ -504,7 +548,17 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .alerts .quiet input[type=time]{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 8px;
 background:var(--bg);color:inherit;font:inherit}
 #pushhint{color:var(--miss)}
-"""
+.cb{margin:14px 0;border-radius:8px;overflow:hidden;background:var(--code-bg)}
+.cb .cbh{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;border-bottom:1px solid #ffffff14}
+.cb .cbn,.cb .cbl{font-size:12px;color:#aab4ae}
+.cb .cbl{background:transparent;border:1px solid #ffffff22;border-radius:6px;padding:3px 6px;font:inherit;font-size:12px;
+color:#cfd8d2;max-width:150px}
+.cb .cbl option{background:#1f2421;color:#e7ece9}
+.cb .cbc{margin-left:auto;background:#ffffff12;border:1px solid #ffffff22;color:#e7ece9;border-radius:6px;
+padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
+.cb .cbc:hover{background:#ffffff22}.cb .cbc.ok{color:#8fd6b0;border-color:#8fd6b055}
+.body .cb pre{margin:0;border-radius:0}
+""" + code_css() + "\n"
 
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
@@ -1247,6 +1301,20 @@ class Viewer:
             "shortcuts": [{"name": "일정", "url": "/schedule"}, {"name": "알림", "url": "/alerts"}],
         }, media_type="application/manifest+json")
 
+    async def hl(self, request: Request) -> Response:
+        """코드 블록 언어를 바꿨을 때 그 언어로 색을 다시 입힌다(읽기 전용, 저장 안 함)."""
+        if not self.r._user(request):
+            return Response("login required", status_code=401)
+        try:
+            data = await request.json()
+            code, lang = str(data["code"]), str(data["lang"])
+        except Exception:  # noqa: BLE001 - 잘못된 요청은 400
+            return Response("bad request", status_code=400)
+        if len(code) > 200_000 or len(lang) > 40:
+            return Response("too large", status_code=413)
+        return Response(code_html(code, lang), media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-store"})
+
     async def app_js(self, request: Request) -> Response:
         return Response(APP_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
@@ -1278,6 +1346,7 @@ class Viewer:
                          ("/notes/icon.svg", self.icon), ("/notes/push.js", self.push_js),
                          *((f"/notes/{n}", self.png) for n in PNGS)):
             server.custom_route(path, methods=["GET"], include_in_schema=False)(fn)
+        server.custom_route("/notes/hl", methods=["POST"], include_in_schema=False)(self.hl)
 
 
 # 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)

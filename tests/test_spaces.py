@@ -435,3 +435,19 @@ def test_web_tree_groupings(vault_dir, tmp_path):
     assert "<span>장애</span>" in kinds and "<span>참고</span>" in kinds
     proj = tree.split('class="tp tp-p"', 1)[1]
     assert "<span>A사 차세대</span>" in proj
+
+
+def test_web_code_highlight_endpoint(vault_dir, tmp_path):
+    """코드 블록 언어를 바꾸면 /notes/hl이 그 언어로 색을 입혀 준다. 로그인 필요."""
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    sp = Spaces(s)
+    Accounts(s.auth_db).add_user("me", PW, "full", reviewer=True)
+    app = build(s, spaces=sp).streamable_http_app()
+    with TestClient(app) as anon:
+        assert anon.post("/notes/hl", json={"code": "ls", "lang": "bash"}).status_code == 401
+    me = _login(app, "me")
+    r = me.post("/notes/hl", json={"code": "SELECT 1 FROM dual", "lang": "plsql"})
+    assert r.status_code == 200 and 'class="k"' in r.text
+    assert me.post("/notes/hl", json={"code": "<i>", "lang": "text"}).text == "&lt;i&gt;"
+    assert me.post("/notes/hl", content=b"x").status_code == 400
+    assert "/notes/hl" in me.get("/notes/app.js").text
