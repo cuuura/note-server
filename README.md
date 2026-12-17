@@ -85,6 +85,8 @@ main에 머지될 때마다 GitHub Actions가 테스트 후 `ghcr.io/cuuura/note
 
 서버가 직접 OAuth 인가 서버가 된다. Claude 앱 같은 클라이언트는 `NOTE_PUBLIC_URL/mcp`를 등록하면 동적 등록과 PKCE로 붙고, 인가 단계에서 서버의 로그인 화면이 뜬다. 계정은 컨테이너 안에서 관리한다.
 
+**새로 설치한 서버**: 계정이 하나도 없으면 어느 화면(`/notes`, `/admin`, `/collect` 등)으로 들어가든 `/setup`으로 넘어가고, 처음 접속한 사람이 아이디·비밀번호를 정해 관리자 계정(기본 공간, full, 검토자, 관리자)을 만든 뒤 바로 로그인된다. 계정이 생기면 `/setup`은 닫힌다. 그 사이엔 누구나 먼저 만들 수 있으니, 공개 주소를 열기 전에(또는 내부망 주소로) 먼저 만들어 두자. 서버 로그에도 안내가 찍힌다. 다른 회원은 회원 관리 화면에서 추가한다.
+
 ```
 note-server user add <아이디> <read|draft|full> [--agent <커밋에 남을 이름>]
 note-server user passwd <아이디>      # 바꾸면 발급된 토큰이 모두 끊긴다

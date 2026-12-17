@@ -137,3 +137,32 @@ def test_admin_migration(tmp_path):
     con.close()
     acc = Accounts(db)
     assert [u.username for u in acc.list_users() if u.admin] == ["jo"]
+
+
+def test_first_visitor_becomes_admin(vault, tmp_path):
+    s = Settings(vault=vault.root, index_path=tmp_path / "idx.db", auth_mode="local",
+                 public_url="http://localhost", auth_db=tmp_path / "auth.sqlite3",
+                 spaces_dir=tmp_path / "spaces")
+    acc = Accounts(s.auth_db)
+    c = TestClient(build(s, vault).streamable_http_app(), base_url="http://localhost")
+    # 계정이 없으면 어느 로그인 화면이든 첫 관리자 만들기로
+    for path in ("/notes", "/admin", "/review", "/schedule"):
+        r = c.get(path, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/setup"
+    assert "관리자 계정 만들기" in c.get("/setup").text
+    assert "/setup" in c.get("/login").text  # AI 앱 연결(OAuth) 로그인도 안내
+    r = c.post("/setup", data={"username": "boss", "password": PW, "password2": "different pw!!"})
+    assert r.status_code == 400 and not acc.has_users()
+    r = c.post("/setup", data={"username": "boss", "password": "short", "password2": "short"})
+    assert r.status_code == 400 and "12자" in r.text
+    r = c.post("/setup", data={"username": "Boss", "password": PW, "password2": PW}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/admin"
+    u = acc.get_user("boss")
+    assert u.admin and u.reviewer and u.grade == "full" and u.space == "" and not u.disabled
+    assert c.get("/admin").status_code == 200  # 바로 로그인돼 있다
+    # 한 번 만들고 나면 닫힌다
+    c2 = TestClient(build(s, vault).streamable_http_app(), base_url="http://localhost")
+    r = c2.post("/setup", data={"username": "evil", "password": PW, "password2": PW}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/notes" and acc.get_user("evil") is None
+    assert "로그인" in c2.get("/notes").text
+    assert acc.create_first_admin("evil2", PW) is False

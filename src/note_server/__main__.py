@@ -119,6 +119,13 @@ def main(argv: list[str] | None = None) -> int:
         app = QueryKeyMiddleware(app)
     elif settings.auth_mode == "none":
         print("경고: NOTE_AUTH=none 으로 HTTP를 엽니다. 외부에 노출하지 마세요.", file=sys.stderr)
+    elif settings.auth_mode == "local":
+        from .gateway.accounts import Accounts
+
+        if not Accounts(settings.auth_db).has_users():
+            base = settings.public_url.rstrip("/")
+            print(f"계정이 아직 없습니다. {base}/setup 에 처음 접속한 사람이 관리자 계정을 만듭니다. "
+                  "공개 주소를 열기 전에 먼저 만들어 두세요.", file=sys.stderr)
     uvicorn.run(app, host=settings.host, port=settings.port, proxy_headers=True, forwarded_allow_ips="*",
                 access_log=settings.auth_mode != "token")  # ?key= 토큰이 로그에 남지 않게
     return 0

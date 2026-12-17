@@ -94,12 +94,11 @@ def _csrf(sid: str) -> str:
     return hashlib.sha256(("csrf:" + sid).encode()).hexdigest()[:32]
 
 
-def login_page(where: str, action: str, *, error: str = "", status: int = 200, next_: str = "") -> HTMLResponse:
-    """사람 화면 공통 로그인 화면(노트 보기·승인·일정은 창구, 수집은 수집 컨테이너가 띄운다)."""
+def _auth_card(title: str, sub: str, error: str, form: str, foot: str, status: int) -> HTMLResponse:
+    """로그인·첫 관리자 만들기 화면 공통 틀."""
     err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
-    hidden = f'<input type="hidden" name="next" value="{html.escape(next_)}">' if next_ else ""
     page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>로그인 · NeuroNote</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · NeuroNote</title>
 <meta name="theme-color" content="#2f5d50"><link rel="icon" href="/notes/icon.svg"><style>
 :root{{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--fg:#1f2421;--mut:#5b625e;--line:#d7dad4;--acc:#2f5d50;--acc-fg:#fff;--err:#b42318}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#161716;--card:#212321;--fg:#e9ece9;--mut:#a3aaa6;--line:#3a3d3a;--acc:#7fb8a6;--acc-fg:#10201a;--err:#f08a7a}}}}
@@ -114,17 +113,39 @@ input{{width:100%;height:46px;padding:0 14px;border:1px solid var(--line);border
 font:inherit;margin:0 0 16px}}input:focus{{outline:2px solid var(--acc);outline-offset:1px;border-color:transparent}}
 button{{width:100%;height:48px;border:0;border-radius:10px;background:var(--acc);color:var(--acc-fg);font:inherit;font-weight:600;
 cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 16px}}
+.hint{{color:var(--mut);font-size:12px;margin:-10px 0 16px}}
 .foot{{color:var(--mut);font-size:12px;text-align:center;margin:20px 0 0}}
 </style></head><body><main class="box"><div class="brand">{BRAND_ICON}<h1>NeuroNote</h1></div>
-<p class="sub">{where} · 로그인이 필요해요</p>{err}
-<form method="post" action="{action}">{hidden}
-<label for="u">아이디</label><input id="u" name="username" autocomplete="username" required autofocus>
-<label for="p">비밀번호</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-<button>로그인</button></form><p class="foot">노트 보기 · 승인 · 일정 · 수집이 같은 계정을 써요</p></main></body></html>"""
+<p class="sub">{sub}</p>{err}{form}<p class="foot">{foot}</p></main></body></html>"""
     return HTMLResponse(page, status_code=status, headers={
         "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src 'self'",
     })
+
+
+def login_page(where: str, action: str, *, error: str = "", status: int = 200, next_: str = "") -> HTMLResponse:
+    """사람 화면 공통 로그인 화면(노트 보기·승인·일정은 창구, 수집은 수집 컨테이너가 띄운다)."""
+    hidden = f'<input type="hidden" name="next" value="{html.escape(next_)}">' if next_ else ""
+    form = f"""<form method="post" action="{action}">{hidden}
+<label for="u">아이디</label><input id="u" name="username" autocomplete="username" required autofocus>
+<label for="p">비밀번호</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+<button>로그인</button></form>"""
+    return _auth_card("로그인", f"{where} · 로그인이 필요해요", error, form,
+                      "노트 보기 · 승인 · 일정 · 수집이 같은 계정을 써요", status)
+
+
+def setup_page(*, error: str = "", username: str = "", status: int = 200) -> HTMLResponse:
+    """새로 설치한 서버에 계정이 하나도 없을 때: 처음 들어온 사람이 관리자 계정을 만든다."""
+    form = f"""<form method="post" action="/setup">
+<label for="u">아이디</label><input id="u" name="username" value="{html.escape(username)}" autocomplete="username"
+ autocapitalize="none" required autofocus>
+<p class="hint">영문 소문자·숫자·.·-·_ 2~32자</p>
+<label for="p">비밀번호</label><input id="p" name="password" type="password" autocomplete="new-password" minlength="12" required>
+<p class="hint">12자 이상</p>
+<label for="p2">비밀번호 확인</label><input id="p2" name="password2" type="password" autocomplete="new-password" minlength="12" required>
+<button>관리자 계정 만들기</button></form>"""
+    return _auth_card("처음 설정", "처음 설치한 서버예요 · 관리자 계정을 만들어 주세요", error, form,
+                      "이 계정이 회원 관리(관리자)·노트 검토 권한을 가져요. 다른 회원은 회원 관리에서 추가해요", status)
 
 
 class ReviewApp:
@@ -153,7 +174,9 @@ class ReviewApp:
     def _user(self, request: Request):
         return self.accounts.session_user(request.cookies.get(COOKIE, ""))
 
-    def _login_page(self, error: str = "", status: int = 200, next_: str = "/review") -> HTMLResponse:
+    def _login_page(self, error: str = "", status: int = 200, next_: str = "/review") -> Response:
+        if not self.accounts.has_users():  # 새로 설치한 서버: 첫 관리자부터 만든다
+            return RedirectResponse("/setup", status_code=303)
         nxt = next_ if next_ in NEXT_PAGES else "/review"
         where = {"/notes": "노트 보기", "/schedule": "일정", "/review": "노트 검토", "/alerts": "알림", "/admin": "회원 관리"}.get(nxt, "노트 보기")
         return login_page(where, "/review/login", error=error, status=status, next_=nxt)
@@ -365,6 +388,28 @@ class ReviewApp:
                      samesite="lax")
         return r
 
+    async def setup(self, request: Request) -> Response:
+        """계정이 없을 때만 열린다. 처음 들어온 사람이 관리자가 되고 바로 로그인된다."""
+        if self.accounts.has_users():
+            return RedirectResponse("/notes", status_code=303)
+        if request.method == "GET":
+            return setup_page()
+        form = await request.form()
+        name = str(form.get("username", "")).strip().lower()
+        pw = str(form.get("password", ""))
+        if pw != str(form.get("password2", "")):
+            return setup_page(error="두 비밀번호가 다릅니다.", username=name, status=400)
+        try:
+            made = self.accounts.create_first_admin(name, pw)
+        except ValueError as e:
+            return setup_page(error=str(e), username=name, status=400)
+        if not made:  # 그 사이 다른 사람이 먼저 만들었다
+            return RedirectResponse("/notes", status_code=303)
+        sid = self.accounts.new_session(name)
+        r = RedirectResponse("/admin", status_code=303)
+        r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure, samesite="lax")
+        return r
+
     async def logout(self, request: Request) -> Response:
         sid = request.cookies.get(COOKIE, "")
         form = await request.form()
@@ -459,6 +504,7 @@ class ReviewApp:
     def mount(self, server) -> None:
         server.custom_route("/review", methods=["GET"], include_in_schema=False)(self.index)
         server.custom_route("/review/login", methods=["POST"], include_in_schema=False)(self.login)
+        server.custom_route("/setup", methods=["GET", "POST"], include_in_schema=False)(self.setup)
         server.custom_route("/review/logout", methods=["POST"], include_in_schema=False)(self.logout)
         server.custom_route("/review/open", methods=["GET"], include_in_schema=False)(self.open_title)
         server.custom_route("/review/bulk", methods=["POST"], include_in_schema=False)(self.bulk)

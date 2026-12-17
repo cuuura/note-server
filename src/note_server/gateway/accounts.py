@@ -163,6 +163,24 @@ class Accounts:
         if admin:
             self._x("update users set admin=1 where username=?", (username,))
 
+    def has_users(self) -> bool:
+        return bool(self._x("select 1 from users limit 1"))
+
+    def create_first_admin(self, username: str, password: str) -> bool:
+        """새로 설치한 서버의 첫 계정을 관리자로 만든다(기본 공간, full, 검토자).
+        계정이 하나라도 있으면 아무것도 하지 않고 False. 동시에 두 명이 보내도 한 명만 된다."""
+        if not USERNAME.match(username or ""):
+            raise ValueError("아이디는 영문 소문자·숫자·.·-·_ 로 2~32자, 첫 글자는 영문 소문자나 숫자입니다.")
+        if len(password) < 12:
+            raise ValueError("비밀번호는 12자 이상이어야 합니다.")
+        pw = hash_password(password)
+        with self._lock:
+            cur = self.db.execute(
+                "insert into users (username, pw_hash, grade, agent, created, disabled, reviewer, space, admin) "
+                "select ?,?,'full',?,?,0,1,'',1 where not exists (select 1 from users)",
+                (username, pw, username, time.time()))
+            return cur.rowcount == 1
+
     def set_space(self, username: str, space: str) -> None:
         """공간을 옮기면 발급된 토큰을 모두 끊는다(옛 공간에 붙어 있던 연결이 남지 않게)."""
         self._require(username)

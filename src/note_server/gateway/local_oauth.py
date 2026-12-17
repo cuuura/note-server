@@ -153,6 +153,9 @@ class LocalOAuthProvider:
                                 status_code=302)
 
     def _page(self, pid: str, error: str, status: int = 200) -> Response:
+        if not self.accounts.has_users():
+            error, status, pid = (f"아직 계정이 없습니다. 먼저 {self.public_url.rstrip('/')}/setup 에서 "
+                                  "관리자 계정을 만든 뒤 앱에서 다시 연결해 주세요."), 503, ""
         pending = self.accounts.load_pending(pid) if pid else None
         if not pending and not error:
             error, status = "로그인 요청이 없거나 만료됐습니다. 앱에서 다시 연결해 주세요.", 400

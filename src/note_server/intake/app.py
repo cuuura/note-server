@@ -181,7 +181,9 @@ class IntakeApp:
     async def script(self, request: Request) -> Response:
         return Response(COLLECT_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
-    def _login(self, error: str = "", status: int = 200) -> HTMLResponse:
+    def _login(self, error: str = "", status: int = 200) -> Response:
+        if not self.accounts.has_users():  # 새로 설치한 서버: 창구의 첫 관리자 만들기로
+            return RedirectResponse("/setup", status_code=303)
         return login_page("새로 넣기(수집)", "/collect/login", error=error, status=status)
 
     def _user(self, request: Request):
