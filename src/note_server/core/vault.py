@@ -27,6 +27,7 @@ from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .schedule_settings import ScheduleSettings, holidays_between
+from .space_profile import SpaceProfile
 from .schedule import (
     DONE_MARK,
     RANGES,
@@ -134,6 +135,7 @@ class Vault:
         self._mutex = threading.Lock()
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
+        self.profile = SpaceProfile(self.root)  # 공간 설정: 필터 정책·작성 요령
         self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 노트 번호
         self._refs: tuple[Any, dict[str, str], dict[str, str]] = (None, {}, {})
         self._refs_lock = threading.Lock()

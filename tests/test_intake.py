@@ -188,7 +188,7 @@ class _Judge:
         self.seen.append(text)
         return ("정산" in text, "A사 정산 로직")
 
-    def find(self, text, allow):
+    def find(self, text, allow, **kw):
         return {}
 
     def classify(self, text, items, notes):
@@ -240,7 +240,7 @@ class _Recheck(_Judge):
     def ping(self):
         return True
 
-    def find(self, text, allow):
+    def find(self, text, allow, **kw):
         return {"Kestrel": "key"} if "Kestrel" in text else {}
 
 

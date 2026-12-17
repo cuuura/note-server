@@ -132,7 +132,9 @@ class IntakeApp:
                         if settings.llm_url and settings.llm_model else None)
         self.queue = ImportQueue(self.raw, self.tz)
         self._submit_lock = threading.Lock()
-        self.flow = SecretFlow(self.private, self.vault, self.raw, self._checker, settings.mask_allow, self.tz)
+        # 공간 설정의 필터 정책(관리 화면에서 바꿈)을 따른다
+        self.flow = SecretFlow(self.private, self.vault, self.raw, self._checker, settings.mask_allow, self.tz,
+                               self.vault.profile)
         # WebDAV가 80-private를 볼트 안에 겹쳐 보여 줄 자리. 창구에서는 빈 폴더로 보인다.
         try:
             (self.vault.root / "80-private").mkdir(exist_ok=True)
@@ -373,7 +375,7 @@ class IntakeApp:
         if _LOGIC_WORD.search(memo[:300]):
             m = _LOGIC_NAME.search(memo[:300])
             return "logic", (m.group(1).strip() if m else "")
-        if not self.checker:
+        if not self.checker or not self.flow.policy().logic_judge:
             return "note", ""
         texts = [memo] if memo else []
         for name, data in files:
@@ -415,7 +417,6 @@ class IntakeApp:
                 (raw / n).write_bytes(data)
 
         masker = self.flow.masker()
-        allow = self.settings.mask_allow
         parts = []
         sources = [("memo.txt", memo)] if memo else []
         attachments = []
@@ -433,7 +434,7 @@ class IntakeApp:
             masked_text = masker.mask(text)
             if self.checker and ai_state == "ok":
                 try:
-                    masked_text = masker.add(masked_text, self.checker.find(masked_text, allow))
+                    masked_text = self.flow.find(masker, masked_text)
                 except CheckFailed:
                     ai_state = "failed"
             if name == "memo.txt":
@@ -742,12 +743,11 @@ class IntakeApp:
         if not self.checker:
             item["status"], item["note"] = "held", "로컬 AI가 설정되지 않음"
             return item
-        allow = self.settings.mask_allow
         masker = self.flow.masker()
         # 첫 줄에 원래 경로를 붙여 경로 속 값도 같이 가린다
         masked = masker.mask(f"{item['rel']}\n{text}")
         try:
-            masked = masker.add(masked, self.checker.find(masked, allow))
+            masked = self.flow.find(masker, masked)
         except CheckFailed:
             item["status"], item["note"] = "held", "로컬 AI 응답이 없어 보류. PC와 Ollama가 켜져 있는지 확인하세요."
             return item

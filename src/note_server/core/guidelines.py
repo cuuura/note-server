@@ -166,8 +166,46 @@ GENERAL = """\
 """
 
 
-def guidelines(note_type: str | None = None, vault_names: dict[str, list[str]] | None = None) -> dict:
-    """vault_names: 지금 볼트에 있는 허브·고객사·프로젝트 이름. 속성 링크는 이 안에서만 고른다."""
+PERSONAL = """\
+# 이 공간은 개인·일상용 볼트입니다
+
+아래 업무용 규정 가운데 이 절과 부딪히는 부분은 이 절을 따릅니다. 형식(종류별 필수 속성·섹션)은 그대로 서버가 검사합니다.
+
+## 무엇을 남기는가
+- 남긴다: 다시 찾아볼 생활 정보(가전·차량·집 관리, 수리 기록), 레시피, 여행·행사 기록, 배운 것, 취미 활동,
+  구매·선택처럼 이유가 있는 결정, 가족·개인 일정.
+- 남기지 않는다: 한 번 묻고 끝난 질문, 다른 사람의 연락처·주민번호, 계좌·카드 번호.
+
+## 분류
+- hubs는 기술 영역이 아니라 생활 주제(예: 요리, 집, 여행, 취미)다. 쓸 수 있는 이름은 vault 항목에 있는 것만이고,
+  없으면 만들지 말고 사용자에게 묻는다.
+- customer·project는 보통 비운다. 모임·동호회 활동처럼 묶음이 필요할 때만 project를 쓴다.
+- 종류는 이렇게 고른다: 레시피·하는 방법 → howto(applies_to에는 대상, 예: 우리 집 보일러),
+  고장·문제 해결 → troubleshooting, 구매·선택 이유 → decision, 자료·링크·메모 → reference(source에 출처나 "직접 입력").
+- 업무용 '작업별로 남는 노트'와 '작업 흐름'(일지·고객사 절차·접속 정보 반납)은 쓰지 않는다.
+
+## 일정
+- 일정 규칙은 그대로 쓰되, 제목은 고객사 없이 '대상 + 할 일'로 쓴다(예: 자동차 정기 점검, 아이 학원 상담).
+- 담당(owner)은 본인이면 "나", 가족은 부르는 이름(예: 엄마, 지민)을 쓴다.
+
+"""
+
+PRESET_TEXT = {"work": "", "personal": PERSONAL}
+
+
+def rules_for(preset: str = "work", extra: str = "") -> str:
+    """공간 설정에 맞춘 작성 규정: 틀(업무용·개인용) + 업무용 기본 규정 + 회원 전용 안내."""
+    out = PRESET_TEXT.get(preset, "") + GENERAL
+    extra = (extra or "").strip()
+    if extra:
+        out = out.rstrip("\n") + "\n\n## 이 회원 전용 안내 (위 규정과 부딪히면 이 안내를 따른다)\n\n" + extra + "\n"
+    return out
+
+
+def guidelines(note_type: str | None = None, vault_names: dict[str, list[str]] | None = None,
+               preset: str = "work", extra: str = "") -> dict:
+    """vault_names: 지금 볼트에 있는 허브·고객사·프로젝트 이름. 속성 링크는 이 안에서만 고른다.
+    preset·extra: 공간(회원)별 작성 요령(core.space_profile)."""
     types = {
         name: {
             "folder": spec.folder,
@@ -180,7 +218,7 @@ def guidelines(note_type: str | None = None, vault_names: dict[str, list[str]] |
     }
     out: dict = {"ok": True, "types": types}
     if note_type is None:
-        out["rules"] = GENERAL
+        out["rules"] = rules_for(preset, extra)
         if vault_names is not None:
             out["vault"] = vault_names
     elif not types:

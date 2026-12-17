@@ -151,7 +151,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
             "customers": [r["title"] for r in vault.index.list(folder=CUSTOMERS)],
             "projects": [r["title"] for r in vault.index.list(folder=PROJECTS)],
         }
-        return guidelines(None, {k: sorted(v)[:200] for k, v in names.items()})
+        g = vault.profile.load().guide
+        return guidelines(None, {k: sorted(v)[:200] for k, v in names.items()}, g.preset, g.extra)
 
     @tool
     def search(

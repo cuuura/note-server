@@ -144,6 +144,7 @@ class Masker:
     secrets: list[Secret] = field(default_factory=list)
     allow: frozenset[str] | set[str] = frozenset()
     excluded: frozenset[str] | set[str] = frozenset()  # AI가 비밀이 아니라고 뺀 값(norm)
+    off_kinds: frozenset[str] | set[str] = frozenset()  # 공간 설정으로 끈 종류(ip·account·id). 사전 값은 계속 가린다
     mapping: dict[str, tuple[str, str]] = field(default_factory=dict)  # "IP-1" -> (종류, 원래 값)
     counts: dict[str, int] = field(default_factory=dict)
 
@@ -214,6 +215,9 @@ class Masker:
                 if not self._skip(m.group(0)):
                     spans.append((m.start(), m.end(), kind, m.group(0), False))
 
+        if self.off_kinds:
+            # 주민등록번호는 종류를 꺼도 늘 가린다
+            spans = [sp for sp in spans if sp[4] or sp[2] not in self.off_kinds or _RRN.fullmatch(sp[3])]
         # 겹침 정리: 앞선 것, 같은 시작이면 긴 것, 사전 대조 우선
         spans.sort(key=lambda x: (x[0], -(x[1] - x[0]), not x[4]))
         out, pos = [], 0
@@ -244,7 +248,7 @@ class Masker:
     def add(self, text: str, found: dict[str, str]) -> str:
         """로컬 AI가 찾은 값(값 -> 종류)을 긴 것부터 가린다."""
         for value in sorted(found, key=len, reverse=True):
-            if value not in text or self._skip(value):
+            if value not in text or self._skip(value) or found[value] in self.off_kinds:
                 continue
             kind = found[value]
             # 짧은 값(계정 sa 등)이 다른 낱말 속에서 바뀌지 않게 낱말 경계에서만 바꾼다

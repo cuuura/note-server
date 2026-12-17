@@ -22,12 +22,15 @@ from zoneinfo import ZoneInfo
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
+from ..core.space_profile import KIND_KO, OPTIONAL_KINDS, PRESETS, parse_allow
 from ..core.spaces import check_name
 from ..core.vault import GRADES
 from .accounts import User
 from .review import COOKIE, ReviewApp, _csrf
 
 GRADE_KO = {"read": "읽기", "draft": "초안 쓰기", "full": "전체"}
+PRESET_DESC = {"work": "고객사·프로젝트·장애·절차 중심(지금까지의 규정)",
+               "personal": "생활 주제·레시피·여행·가족 일정 중심. 형식 검사는 같아요"}
 GRADE_DESC = {"read": "검색·읽기만", "draft": "초안까지(사람이 승인)", "full": "검증된 노트도 바로 고침"}
 
 CSS = """<style>
@@ -163,8 +166,9 @@ class AdminPage:
 <label class="ck"><input type="checkbox" name="webdav" value="1"><div>WebDAV 비밀번호도 만들기<span>옵시디언 동기화(Remotely Save)용. 사람 계정만</span></div></label>
 <label class="ck"><input type="checkbox" name="admin" value="1"><div>관리자<span>이 화면에 들어올 수 있어요. 사람 계정만</span></div></label>
 <button class="go">회원 만들기</button></form>"""
-        sp = "".join(f'<span class="pill">{html.escape(n)}{" (기본)" if n == self.spaces.default else ""} · '
-                     f'{members.get(n, 0)}명</span>' for n in self.spaces.names())
+        sp = "".join(f'<a class="pill" href="/admin/space?s={quote(n)}">{html.escape(n)}'
+                     f'{" (기본)" if n == self.spaces.default else ""} · {members.get(n, 0)}명 · 설정</a>'
+                     for n in self.spaces.names())
         can_space = self.spaces.settings.spaces_dir is not None
         space_form = (f'<form method="post" action="/admin/space/add" class="form row2">'
                       f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
@@ -177,7 +181,7 @@ class AdminPage:
                 f'<h2 class="sub">사람 {len(people)}</h2><div class="ulist">{"".join(map(row, people)) or "<p class=none>없어요</p>"}</div>'
                 f'<h2 class="sub">에이전트 계정 {len(agents)}</h2><div class="ulist">{"".join(map(row, agents)) or "<p class=none>없어요</p>"}</div>'
                 f'{add}<h2 class="sub">공간</h2><div class="box"><p class="tiny">공간마다 볼트·비밀 노트·수집 원본이 따로 있어요. '
-                f'회원은 자기 공간만 봐요.</p><div class="spaces" style="margin-top:10px">{sp}</div>{space_form}</div>')
+                f'회원은 자기 공간만 봐요. 공간을 누르면 민감정보 필터와 노트 작성 요령을 정해요.</p><div class="spaces" style="margin-top:10px">{sp}</div>{space_form}</div>')
         return self._page(request, user, "회원 관리", body)
 
     def _back(self, err: str = "", ok: str = "", u: str = "") -> RedirectResponse:
@@ -297,7 +301,8 @@ class AdminPage:
             return (f'<form method="post" action="/admin/user">{hid}<input type="hidden" name="action" value="{action}">'
                     f'<button class="{cls}">{label}</button></form>')
 
-        info = (f'<dl class="kv"><dt>공간</dt><dd>{html.escape(self._space(u))}</dd>'
+        info = (f'<dl class="kv"><dt>공간</dt><dd>{html.escape(self._space(u))} '
+                f'<a class="tiny" href="/admin/space?s={quote(self._space(u))}">필터·작성 요령 설정 →</a></dd>'
                 f'<dt>만든 날</dt><dd>{_day(u.created, self.spaces.settings.tz)}</dd>'
                 f'<dt>로그인 중인 기기</dt><dd>{t.get("session", 0)}</dd>'
                 f'<dt>연결된 앱</dt><dd>{t.get("access", 0)} <span class="tiny">(MCP로 연결한 AI 앱)</span></dd></dl>')
@@ -349,6 +354,81 @@ class AdminPage:
                 f'<div class="phead"><h1 class="title">{html.escape(u.username)}</h1>{self._pills(u, has_dav)}</div>'
                 f'{self._flash(request.query_params)}{info}{perms}{space}{pw}{mcp}{dav}{conn}{danger}')
         return self._page(request, me, u.username, body)
+
+    # --- 공간 설정: 민감정보 필터·작성 요령 ---
+    def _space_back(self, name: str, err: str = "", ok: str = "") -> RedirectResponse:
+        q = {k: v for k, v in (("s", name), ("err", err), ("ok", ok)) if v}
+        return RedirectResponse("/admin/space?" + urlencode(q), status_code=303)
+
+    async def space(self, request: Request) -> Response:
+        me, deny = self._admin(request)
+        if deny:
+            return deny
+        sid = request.cookies.get(COOKIE, "")
+        if request.method == "POST":
+            form = await request.form()
+            name = str(form.get("s", ""))
+            if not self.r._check_csrf(sid, form):
+                return self._space_back(name, err="요청이 만료됐습니다. 다시 시도해 주세요.")
+            return self._space_act(name, form)
+        name = request.query_params.get("s", "") or self.spaces.default
+        if not self.spaces.exists(name):
+            return self._page(request, me, "없는 공간", '<p class="empty">없는 공간이에요.</p><a href="/admin">목록으로</a>',
+                              status=404)
+        prof = self.spaces.vault(name).profile.load()
+        f, g = prof.filter, prof.guide
+        hid = (f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
+               f'<input type="hidden" name="s" value="{html.escape(name)}">')
+        members = [u.username for u in self.acc.list_users() if self._space(u) == name]
+        kinds = "".join(
+            f'<label class="ck"><input type="checkbox" name="mask" value="{k}"{"" if k in f.off_kinds else " checked"}>'
+            f'<div>{html.escape(KIND_KO[k])}</div></label>' for k in OPTIONAL_KINDS)
+        flt = f"""<form method="post" action="/admin/space" class="form box">{hid}<input type="hidden" name="action" value="filter">
+<h3>민감정보 필터</h3><p class="tiny">수집(새로 넣기)과 기존 노트 이관에 적용돼요. 가린 값만 AI 앱에 안 보여요.
+비밀번호·키·접속 문자열·주민등록번호와 비밀 노트에 이미 있는 값은 항상 가려요.</p>
+<label>가릴 것</label>{kinds}
+<label class="ck"><input type="checkbox" name="ai_find" value="1"{" checked" if f.ai_find else ""}><div>로컬 AI 검사<span>규칙이 놓친 값을 PC의 로컬 AI가 한 번 더 찾아요. 끄면 규칙과 비밀 노트 사전만 써요</span></div></label>
+<label class="ck"><input type="checkbox" name="logic_judge" value="1"{" checked" if f.logic_judge else ""}><div>핵심 로직 자동 판단<span>끄면 '핵심 로직'이라고 적거나 고급에서 고를 때만 따로 보관해요</span></div></label>
+<label for="al">가리지 않을 값 <small>한 줄에 하나(또는 쉼표). 서버 전체 NOTE_MASK_ALLOW에 더해져요</small></label>
+<textarea id="al" name="allow" rows="3">{html.escape(chr(10).join(sorted(f.allow)))}</textarea>
+<label for="ax">로컬 AI에 줄 추가 지시 <small>예: 'ABC-'로 시작하는 사내 코드도 계정으로 본다</small></label>
+<textarea id="ax" name="ai_extra" rows="3">{html.escape(f.ai_extra)}</textarea>
+<button class="go">필터 저장</button></form>"""
+        presets = "".join(
+            f'<label><input type="radio" name="preset" value="{k}"{" checked" if g.preset == k else ""}>'
+            f'<div><b>{v}</b><span>{PRESET_DESC[k]}</span></div></label>' for k, v in PRESETS.items())
+        guide = f"""<form method="post" action="/admin/space" class="form box">{hid}<input type="hidden" name="action" value="guide">
+<h3>노트 작성 요령</h3><p class="tiny">AI 앱이 노트를 쓰기 전에 읽는 규정(get_guidelines)이에요. 틀을 고르고, 이 공간만의 안내를 덧붙여요.</p>
+<label>틀</label><div class="kinds">{presets}</div>
+<label for="gx">이 공간만의 안내 <small>규정 끝에 붙고, 부딪히면 이 안내가 우선해요</small></label>
+<textarea id="gx" name="extra" rows="6" placeholder="예: 회의록은 항상 참석자를 사람 노트로 잇는다.&#10;예: 레시피는 재료와 순서 섹션을 나눠 쓴다.">{html.escape(g.extra)}</textarea>
+<button class="go">작성 요령 저장</button></form>"""
+        body = (f'<a class="crumb" href="/admin">← 회원 관리</a>'
+                f'<div class="phead"><h1 class="title">공간 {html.escape(name)}</h1>'
+                f'<span class="cnt">{"기본 공간 · " if name == self.spaces.default else ""}회원 '
+                f'{html.escape(", ".join(members) or "없음")}</span></div>'
+                f'{self._flash(request.query_params)}{flt}{guide}')
+        return self._page(request, me, f"공간 {name}", body)
+
+    def _space_act(self, name: str, form) -> Response:
+        if not self.spaces.exists(name):
+            return self._back(err=f"없는 공간입니다: {name}")
+        prof = self.spaces.vault(name).profile
+        action = str(form.get("action", ""))
+        try:
+            if action == "filter":
+                on = set(form.getlist("mask"))
+                prof.set_filter(off_kinds=[k for k in OPTIONAL_KINDS if k not in on],
+                                allow=parse_allow(str(form.get("allow", ""))),
+                                ai_extra=str(form.get("ai_extra", "")),
+                                logic_judge=form.get("logic_judge") == "1", ai_find=form.get("ai_find") == "1")
+                return self._space_back(name, ok="필터를 저장했어요. 다음 수집부터 적용돼요.")
+            if action == "guide":
+                prof.set_guide(preset=str(form.get("preset", "work")), extra=str(form.get("extra", "")))
+                return self._space_back(name, ok="작성 요령을 저장했어요. AI 앱이 get_guidelines를 다시 읽으면 반영돼요.")
+        except (ValueError, OSError) as e:
+            return self._space_back(name, err=str(e))
+        return self._space_back(name, err="알 수 없는 요청이에요.")
 
     def _act(self, request: Request, me: User, name: str, form) -> Response:
         action = str(form.get("action", ""))
@@ -418,5 +498,6 @@ class AdminPage:
         server.custom_route("/admin", methods=["GET"], include_in_schema=False)(self.index)
         server.custom_route("/admin/user", methods=["GET", "POST"], include_in_schema=False)(self.user)
         server.custom_route("/admin/user/add", methods=["POST"], include_in_schema=False)(self.add_user)
+        server.custom_route("/admin/space", methods=["GET", "POST"], include_in_schema=False)(self.space)
         server.custom_route("/admin/space/add", methods=["POST"], include_in_schema=False)(self.add_space)
 

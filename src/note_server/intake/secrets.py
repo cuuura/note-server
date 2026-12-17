@@ -21,6 +21,7 @@ import yaml
 
 from ..core.note import close_fences, link_targets, version_hash
 from ..core.schema import INBOX, META, PRIVATE
+from ..core.space_profile import FilterPolicy, SpaceProfile
 from ..core.vault import Vault
 from ..masking.detect import detect
 from ..masking.llm import CheckFailed, LocalChecker
@@ -73,19 +74,34 @@ def _decode(data: bytes) -> str | None:
 
 class SecretFlow:
     def __init__(self, store: PrivateStore, vault: Vault, raw_root: Path, checker: LocalChecker | None,
-                 allow: frozenset[str], tz):
+                 allow: frozenset[str], tz, profile: SpaceProfile | None = None):
         self.store = store
         self.vault = vault
         self.raw = raw_root
         self.checker = checker
-        self.allow = allow
+        self.base_allow = allow
         self.tz = tz
+        self.profile = profile
+
+    def policy(self) -> FilterPolicy:
+        """공간 설정의 필터 정책(매번 파일에서 읽어 관리 화면의 변경이 바로 반영된다)."""
+        return self.profile.load().filter if self.profile else FilterPolicy()
 
     def _when(self) -> str:
         return datetime.now(self.tz).strftime("%Y-%m-%d %H:%M")
 
     def masker(self) -> Masker:
-        return Masker(self.store.secrets(), self.allow, frozenset(self.store.excluded()))
+        pol = self.policy()
+        return Masker(self.store.secrets(), frozenset(self.base_allow) | pol.allow, frozenset(self.store.excluded()),
+                      off_kinds=pol.off_kinds)
+
+    def find(self, masker: Masker, text: str) -> str:
+        """로컬 AI가 규칙이 놓친 값을 더 가린다(공간 설정이 AI 검사를 끄면 그대로). CheckFailed는 부른 쪽이 처리."""
+        pol = self.policy()
+        if not self.checker or not pol.ai_find:
+            return text
+        found = self.checker.find(text, frozenset(self.base_allow) | pol.allow, off=pol.off_kinds, extra=pol.ai_extra)
+        return masker.add(text, found)
 
     # --- 새 값 기록 ---
     def resolve(self, new: dict[str, tuple[str, str]], context: str, source: str, use_ai: bool
