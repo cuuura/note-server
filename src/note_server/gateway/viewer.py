@@ -46,6 +46,7 @@ from ..core.schema import (
     SEALED_FOLDERS,
 )
 from ..masking.private import _split
+from ..core.upload_guard import magic_mime, request_too_big
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
 from .obsidian_md import render as md_render
@@ -1218,12 +1219,17 @@ class Viewer:
         f = self._attachment(vault, request.query_params.get("name", ""))
         if not f:
             return Response("not found", status_code=404)
-        ext = f.suffix.lower().lstrip(".")
-        mt = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp",
-              "bmp": "image/bmp", "avif": "image/avif"}[ext]
+        try:
+            with f.open("rb") as fh:
+                mt = magic_mime(fh.read(16))
+        except OSError:
+            mt = None
+        if not mt:  # 이름만 그림인 파일(HTML 등)은 내보내지 않는다
+            return Response("not an image", status_code=415)
         return FileResponse(f, media_type=mt, headers={
             "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'", "Referrer-Policy": "no-referrer"})
+            "Content-Security-Policy": "default-src 'none'; sandbox", "Referrer-Policy": "no-referrer",
+            "Cross-Origin-Resource-Policy": "same-origin"})
 
     def _link_kind(self, user, vault):
         titles = vault.index.titles()
@@ -1875,9 +1881,13 @@ class Viewer:
         data = self.r.accounts.get_avatar(user.username) if user else None
         if not data:
             return Response(status_code=404)
-        return Response(data, media_type=avatar_type(data) or "application/octet-stream", headers={
+        mime = avatar_type(data)
+        if not mime:
+            return Response(status_code=404)
+        return Response(data, media_type=mime, headers={
             "Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'"})
+            "Content-Security-Policy": "default-src 'none'; sandbox", "Cross-Origin-Resource-Policy": "same-origin",
+            "Content-Disposition": 'inline; filename="avatar"'})
 
     async def avatar_save(self, request: Request) -> Response:
         from .accounts import AVATAR_MAX, avatar_type
@@ -1885,7 +1895,10 @@ class Viewer:
         user = self.r._user(request)
         if not user:
             return self.r._login_page(next_="/notes/settings")
-        form = await request.form()
+        if request_too_big(request.headers, AVATAR_MAX + 64 * 1024):
+            return RedirectResponse("/notes/settings?" + urlencode(
+                {"err": "사진이 너무 큽니다(300KB 이하).", "at": "profile"}) + "#profile", status_code=303)
+        form = await request.form(max_files=1, max_fields=4, max_part_size=4096)
         if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
             q = {"err": "요청이 만료됐습니다. 다시 시도해 주세요."}
         elif form.get("action") == "remove":

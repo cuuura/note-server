@@ -42,16 +42,24 @@ def unpack(files: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes]], lis
             except zipfile.BadZipFile:
                 skipped.append(name)
                 continue
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
+            infos = zf.infolist()
+            if len(infos) > MAX_ITEMS * 2:  # 항목 수부터 본다(작은 항목을 수없이 넣은 압축)
+                raise ValueError(f"압축 안 파일이 너무 많습니다. 한 번에 {MAX_ITEMS}개까지 올릴 수 있습니다.")
+            for info in infos:
+                if info.is_dir() or (info.external_attr >> 16) & 0o170000 == 0o120000:
+                    continue  # 폴더와 심볼릭 링크는 건너뛴다
+                if info.file_size > 10 * 1024 * 1024 and info.file_size > 200 * max(info.compress_size, 1):
+                    raise ValueError(f"{name}: 압축률이 비정상적으로 높은 파일이 있습니다(압축 폭탄 의심).")
                 rel = _safe_rel(info.filename)
                 total += info.file_size
                 if total > MAX_ZIP_TOTAL:
                     raise ValueError("압축을 푼 크기가 300MB를 넘습니다. 나눠서 올려 주세요.")
                 if rel is None:
                     continue
-                out.append((rel, zf.read(info)))
+                data_ = zf.read(info)
+                if len(data_) != info.file_size:  # 적힌 크기와 실제가 다르면 거부
+                    raise ValueError(f"{name}: 압축 파일이 손상됐습니다.")
+                out.append((rel, data_))
         else:
             rel = _safe_rel(name)
             if rel:

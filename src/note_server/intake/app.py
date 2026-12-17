@@ -49,6 +49,7 @@ from ..gateway.viewer import I_CAL, I_CHECK, I_FOLDER, I_GRAPH, I_PLUS, I_SEARCH
 from ..masking.llm import CheckFailed, LocalChecker, interactive
 from ..masking.mask import code_segments, link
 from ..masking.private import PrivateStore
+from ..core.upload_guard import request_too_big
 from .migrate import ImportQueue, unpack
 from .secrets import SecretFlow, _dump
 
@@ -274,6 +275,8 @@ class IntakeApp:
                 return JSONResponse({"ok": False, "html": "로그인이 풀렸어요. 다시 로그인해 주세요."}, status_code=401)
             return RedirectResponse("/collect", status_code=303)
         sid = _sid(self.accounts, request)
+        if request_too_big(request.headers, MAX_FILES * MAX_FILE + 2 * 1024 * 1024):  # 읽기 전에 크기부터
+            return reply(False, f"한 번에 넣을 수 있는 크기를 넘었습니다(파일 {MAX_FILES}개, 각 5MB).", status=413)
         form = await request.form(max_files=MAX_FILES, max_part_size=MAX_FILE)
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
             return reply(False, "요청이 만료됐습니다. 다시 넣어 주세요.", status=400)
@@ -399,7 +402,7 @@ class IntakeApp:
         raw.mkdir(parents=True, exist_ok=True)
         if memo:
             (raw / "memo.txt").write_text(memo, encoding="utf-8")
-        used = set()
+        used = {"memo.txt"}  # 같은 이름의 첨부가 메모를 덮어쓰지 않게
         for i, (name, data) in enumerate(files):
             n = name if name not in used else f"{i}-{name}"
             used.add(n)
@@ -543,6 +546,8 @@ class IntakeApp:
         if not user:
             return RedirectResponse("/collect", status_code=303)
         sid = _sid(self.accounts, request)
+        if request_too_big(request.headers, MAX_IMPORT + 2 * 1024 * 1024):
+            return await run_in_threadpool(self._import_page, sid, '<p class="flash err">합계 200MB를 넘습니다. 나눠서 올려 주세요.</p>')
         form = await request.form(max_files=MAX_IMPORT_FILES, max_part_size=MAX_IMPORT)
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
             return await run_in_threadpool(self._import_page, sid, '<p class="flash err">요청이 만료됐습니다. 다시 올려 주세요.</p>')

@@ -499,7 +499,13 @@ def test_account_menu_and_avatar(vault_dir, tmp_path):
     assert "업무 구분" in st and "거주 국가" in st and "볼트 점검" in st
     assert me.get("/schedule/settings", follow_redirects=False).headers["location"].startswith("/notes/settings")
     csrf = re.search(r'name="csrf" value="([^"]+)"', st).group(1)
-    png = b"\x89PNG\r\n\x1a\n" + b"0" * 100
+    import struct
+    import zlib
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(b"\x00" + b"\x00" * 6 + b"\x00" + b"\x00" * 6)) + chunk(b"IEND", b""))
     r = me.post("/notes/settings/avatar", data={"csrf": csrf, "action": "upload"},
                 files={"photo": ("a.png", png, "image/png")})
     assert "프로필 사진을 바꿨어요" in r.text and '<img src="/notes/avatar?v=' in r.text
@@ -508,5 +514,47 @@ def test_account_menu_and_avatar(vault_dir, tmp_path):
     r = me.post("/notes/settings/avatar", data={"csrf": csrf, "action": "upload"},
                 files={"photo": ("a.html", b"<html>", "image/png")})
     assert "300KB 이하만" in r.text and me.get("/notes/avatar").content == png
+    # 그림 표지는 맞지만 HTML·스크립트를 섞은 파일(다형 파일), 너무 큰 가로세로는 거부
+    evil = png[:-12] + chunk(b"tEXt", b"c\x00<script>alert(1)</script>") + png[-12:]
+    r = me.post("/notes/settings/avatar", data={"csrf": csrf, "action": "upload"},
+                files={"photo": ("a.png", evil, "image/png")})
+    assert "300KB 이하만" in r.text
+    huge = png[:16] + struct.pack(">II", 100000, 100000) + png[24:]
+    r = me.post("/notes/settings/avatar", data={"csrf": csrf, "action": "upload"},
+                files={"photo": ("a.png", huge, "image/png")})
+    assert "300KB 이하만" in r.text and me.get("/notes/avatar").content == png
+    assert me.get("/notes/avatar").headers["x-content-type-options"] == "nosniff"
     me.post("/notes/settings/avatar", data={"csrf": csrf, "action": "remove"})
     assert me.get("/notes/avatar").status_code == 404
+    # 볼트 안 '그림' 중 이름만 그림인 파일은 내보내지 않는다
+    (vault_dir / "10-notes").mkdir(exist_ok=True)
+    (vault_dir / "10-notes" / "x.png").write_bytes(b"<html><script>alert(1)</script>")
+    (vault_dir / "10-notes" / "ok.png").write_bytes(png)
+    assert me.get("/notes/file", params={"name": "x.png"}).status_code == 415
+    ok = me.get("/notes/file", params={"name": "ok.png"})
+    assert ok.status_code == 200 and ok.headers["content-type"] == "image/png"
+
+
+def test_upload_guard_zip_and_size():
+    """이관 zip: 압축 폭탄·너무 많은 항목·위로 올라가는 경로는 막는다. 요청 크기는 읽기 전에 자른다."""
+    import io
+    import zipfile
+
+    from note_server.core.upload_guard import request_too_big
+    from note_server.intake.migrate import MAX_ITEMS, unpack
+
+    def mk(entries):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, d in entries:
+                z.writestr(n, d)
+        return b.getvalue()
+
+    out, _ = unpack([("a.zip", mk([("../../etc/x.md", "a"), ("ok/n.md", "b"), (".git/c", "c")]))])
+    assert [r for r, _ in out] == ["ok/n.md"]
+    with pytest.raises(ValueError, match="압축 폭탄"):
+        unpack([("b.zip", mk([("big.md", b"\0" * (20 * 1024 * 1024))]))])
+    with pytest.raises(ValueError, match="너무 많습니다"):
+        unpack([("c.zip", mk([(f"{i}.md", "") for i in range(MAX_ITEMS * 2 + 1)]))])
+    assert request_too_big({}, 10) and request_too_big({"content-length": "11"}, 10)
+    assert not request_too_big({"content-length": "10"}, 10)

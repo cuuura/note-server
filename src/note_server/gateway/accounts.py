@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..core.upload_guard import sniff_image
 from ..core.vault import GRADES
 
 SCHEMA = """
@@ -102,14 +103,8 @@ AVATAR_MAX = 300_000  # 브라우저가 256px로 줄여 올리므로 보통 30KB
 
 
 def avatar_type(data: bytes) -> str | None:
-    """사진 바이트의 형식(앞부분 표지로 판단). 모르는 형식이면 None."""
-    if data[:8] == b"\x89PNG\r\n\x1a\n":
-        return "image/png"
-    if data[:3] == b"\xff\xd8\xff":
-        return "image/jpeg"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
+    """프로필 사진 형식. PNG·JPEG·WebP만, 구조·크기(4096px 이하)를 확인하고 HTML·스크립트가 섞이면 거부."""
+    return sniff_image(data, allow=("image/jpeg", "image/png", "image/webp"), max_side=4096)
 
 
 @dataclass(frozen=True)
