@@ -95,26 +95,104 @@ if ('serviceWorker' in navigator) {
     if (new URL(r.scope).pathname !== '/') r.unregister(); }));
   navigator.serviceWorker.register('/notes/sw.js', {scope: '/'});
 }
-// 프로필 사진: 고르면 가운데를 정사각형으로 잘라 256px JPEG로 줄인 뒤 바로 올린다(사진 속 위치 정보 등도 빠진다)
-document.querySelectorAll('form.avform input[type=file]').forEach(inp => inp.addEventListener('change', () => {
-  const f = inp.files && inp.files[0];
-  if (!f || typeof DataTransfer === 'undefined') return;
-  const url = URL.createObjectURL(f), img = new Image();
-  img.onload = () => {
-    const n = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement('canvas');
-    c.width = c.height = 256;
-    c.getContext('2d').drawImage(img, (img.naturalWidth - n) / 2, (img.naturalHeight - n) / 2, n, n, 0, 0, 256, 256);
-    URL.revokeObjectURL(url);
-    c.toBlob(b => {
-      if (!b) return;
-      const dt = new DataTransfer(); dt.items.add(new File([b], 'avatar.jpg', {type: 'image/jpeg'}));
+// 프로필 사진: 고르면 맞추기 창을 연다. 처음엔 가운데에 꽉 차게 놓고, 끌어서 옮기거나
+// 막대·휠·두 손가락으로 확대·축소한다. 적용하면 동그라미 크기(256px)로 잘라, 화질을 단계적으로 낮춰 가며
+// 가장 작은 파일(목표 40KB)로 만들어 올린다. 다시 그려서 올리므로 사진 속 위치 정보 등은 빠진다.
+(function () {
+  const OUT = 256, VIEW = 300, GOAL = 40 * 1024, MAXB = 290 * 1024;
+  function blobOf(c, type, q) { return new Promise(r => c.toBlob(b => r(b), type, q)); }
+  async function smallest(c) {
+    let best = null;
+    for (const type of ['image/webp', 'image/jpeg']) {
+      for (const q of [0.92, 0.85, 0.78, 0.7, 0.6, 0.5, 0.4]) {
+        const b = await blobOf(c, type, q);
+        if (!b || b.type !== type) break;  // 이 형식을 못 만드는 브라우저
+        if (!best || b.size < best.size) best = b;
+        if (b.size <= GOAL) { if (b.size <= best.size || q >= 0.7) best = b; break; }
+      }
+    }
+    return best && best.size <= MAXB ? best : null;
+  }
+  function open(inp, img) {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'cropdlg';
+    dlg.innerHTML = '<h3>사진 맞추기</h3><div class="cropbox"><canvas></canvas></div>' +
+      '<div class="zrow"><span aria-hidden="true">−</span><input type="range" min="1" max="5" step="0.01" value="1" aria-label="확대">' +
+      '<span aria-hidden="true">+</span></div><p class="tiny">끌어서 옮기고, 막대나 휠·두 손가락으로 확대·축소해요.</p>' +
+      '<p class="tiny cmsg" hidden></p><div class="row"><button type="button" class="gh c-reset">가운데로</button><span class="sp"></span>' +
+      '<button type="button" class="gh c-cancel">취소</button><button type="button" class="pri c-ok">적용</button></div>';
+    document.body.appendChild(dlg);
+    const cv = dlg.querySelector('canvas'), ctx = cv.getContext('2d'), range = dlg.querySelector('input[type=range]');
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    cv.width = cv.height = VIEW * dpr; cv.style.width = cv.style.height = VIEW + 'px';
+    const W = img.naturalWidth, H = img.naturalHeight, base = Math.max(VIEW / W, VIEW / H);
+    let z = 1, cx = VIEW / 2, cy = VIEW / 2;
+    const R = VIEW / 2 - 8;  // 잘리는 동그라미(정사각형 안쪽)
+    function clamp() {
+      const s = base * z, hw = W * s / 2, hh = H * s / 2;
+      cx = Math.min(Math.max(cx, VIEW - hw), hw); cy = Math.min(Math.max(cy, VIEW - hh), hh);
+    }
+    function draw() {
+      clamp();
+      const s = base * z;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, VIEW, VIEW);
+      ctx.drawImage(img, cx - W * s / 2, cy - H * s / 2, W * s, H * s);
+      ctx.fillStyle = 'rgba(0,0,0,.5)';
+      ctx.beginPath(); ctx.rect(0, 0, VIEW, VIEW); ctx.arc(VIEW / 2, VIEW / 2, R, 0, Math.PI * 2, true); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(VIEW / 2, VIEW / 2, R, 0, Math.PI * 2); ctx.stroke();
+    }
+    function zoomTo(nz, px = VIEW / 2, py = VIEW / 2) {
+      nz = Math.min(5, Math.max(1, nz));
+      cx = px - (px - cx) * nz / z; cy = py - (py - cy) * nz / z; z = nz; range.value = z; draw();
+    }
+    const pts = new Map(); let pinch = 0;
+    function local(e) { const r = cv.getBoundingClientRect(), k = VIEW / (r.width || VIEW); return [(e.clientX - r.left) * k, (e.clientY - r.top) * k]; }
+    cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, local(e)); });
+    cv.addEventListener('pointermove', e => {
+      if (!pts.has(e.pointerId)) return;
+      const p = local(e), old = pts.get(e.pointerId);
+      pts.set(e.pointerId, p);
+      if (pts.size === 1) { cx += p[0] - old[0]; cy += p[1] - old[1]; draw(); return; }
+      const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinch) zoomTo(z * d / pinch, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+      pinch = d;
+    });
+    const up = e => { pts.delete(e.pointerId); if (pts.size < 2) pinch = 0; };
+    cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    cv.addEventListener('wheel', e => { e.preventDefault(); const p = local(e); zoomTo(z * Math.exp(-e.deltaY / 400), p[0], p[1]); }, {passive: false});
+    range.addEventListener('input', () => zoomTo(parseFloat(range.value)));
+    dlg.querySelector('.c-reset').addEventListener('click', () => { z = 1; cx = cy = VIEW / 2; range.value = 1; draw(); });
+    const close = () => { dlg.close(); dlg.remove(); inp.value = ''; };
+    dlg.querySelector('.c-cancel').addEventListener('click', close);
+    dlg.addEventListener('cancel', e => { e.preventDefault(); close(); });
+    dlg.querySelector('.c-ok').addEventListener('click', async () => {
+      const s = base * z, k = (VIEW / 2 - R) / s;  // 동그라미에 닿는 정사각형만 잘라 낸다
+      const sx = (0 - (cx - W * s / 2)) / s + k, sy = (0 - (cy - H * s / 2)) / s + k, sw = VIEW / s - 2 * k;
+      const out = document.createElement('canvas'); out.width = out.height = OUT;
+      const o = out.getContext('2d'); o.imageSmoothingQuality = 'high';
+      o.fillStyle = '#fff'; o.fillRect(0, 0, OUT, OUT);
+      o.drawImage(img, sx, sy, sw, sw, 0, 0, OUT, OUT);
+      const b = await smallest(out), msg = dlg.querySelector('.cmsg');
+      if (!b) { msg.hidden = false; msg.textContent = '사진을 줄이지 못했어요. 다른 사진으로 해 보세요.'; return; }
+      const ext = b.type === 'image/webp' ? 'webp' : 'jpg';
+      const dt = new DataTransfer(); dt.items.add(new File([b], 'avatar.' + ext, {type: b.type}));
       inp.files = dt.files;
+      dlg.close(); dlg.remove();
       const btn = inp.form.querySelector('button[value=upload]'); if (btn) inp.form.requestSubmit(btn);
-    }, 'image/jpeg', 0.88);
-  };
-  img.onerror = () => URL.revokeObjectURL(url);
-  img.src = url;
-}));
+    });
+    dlg.showModal(); draw();
+  }
+  document.querySelectorAll('form.avform input[type=file]').forEach(inp => inp.addEventListener('change', () => {
+    const f = inp.files && inp.files[0];
+    if (!f || typeof DataTransfer === 'undefined' || !window.HTMLDialogElement) return;
+    const url = URL.createObjectURL(f), img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); open(inp, img); };
+    img.onerror = () => { URL.revokeObjectURL(url); inp.value = ''; alert('그림 파일이 아니에요.'); };
+    img.src = url;
+  }));
+})();
 // 프로필 메뉴: 바깥을 누르거나 Esc면 닫는다
 document.addEventListener('click', e => {
   document.querySelectorAll('details.umenu[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; });
@@ -896,6 +974,13 @@ align-items:center;justify-content:center;text-align:center;padding:20px;border-
 .prof .upl input{position:absolute;width:1px;height:1px;opacity:0}
 .nickf{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0 0}.nickf label{font-size:14px;font-weight:500;margin-right:4px}
 .nickf input{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit;background:var(--bg);color:inherit;width:220px}
+dialog.cropdlg{border:0;border-radius:16px;padding:18px 20px;background:var(--card);color:var(--fg);width:min(360px,94vw);
+box-shadow:0 20px 60px rgba(0,0,0,.3)}dialog.cropdlg::backdrop{background:rgba(0,0,0,.45)}.cropdlg h3{margin:0 0 12px;font-size:17px}
+.cropdlg .cropbox{width:300px;max-width:100%;margin:0 auto;background:#222;border-radius:12px;overflow:hidden}
+.cropdlg canvas{touch-action:none;cursor:grab;display:block;width:100%!important;height:auto!important;aspect-ratio:1}.cropdlg canvas:active{cursor:grabbing}
+.cropdlg .zrow{display:flex;gap:10px;align-items:center;margin:14px 0 4px;color:var(--mut)}.cropdlg .zrow input{flex:1;accent-color:var(--acc)}
+.cropdlg .row{display:flex;gap:8px;align-items:center;margin-top:12px}.cropdlg .sp{flex:1}.cropdlg .cmsg{color:#c2410c}
+.cropdlg button{font:inherit;cursor:pointer}
 .umenu{position:relative;margin-left:8px}.umenu>summary{list-style:none;cursor:pointer;margin:0}
 .umenu>summary::-webkit-details-marker{display:none}.umenu[open]>summary{outline:2px solid var(--acc);outline-offset:2px}
 .upop{position:absolute;right:0;top:calc(100% + 8px);z-index:60;min-width:280px;word-break:keep-all;background:var(--card);border:1px solid var(--line);
@@ -1859,7 +1944,7 @@ class Viewer:
                 f'<form method="post" action="/notes/settings/avatar" enctype="multipart/form-data" class="avform">{csrf}'
                 '<label class="gh upl">사진 고르기<input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/*"></label>'
                 f'<button class="pri" name="action" value="upload">올리기</button>{rm}</form></div>'
-                '<p class="tiny">정사각형으로 잘라 256px로 줄여 올려요. 위 메뉴의 동그라미에 보여요.</p>'
+                '<p class="tiny">사진을 고르면 위치와 크기를 맞추는 창이 열려요. 동그라미 크기로 잘라 파일을 최대한 작게 줄여 올려요.</p>'
                 f'<form method="post" action="/notes/settings/profile" class="nickf">{csrf}'
                 f'<label for="nick">닉네임</label><input id="nick" name="nickname" value="{e(user.nickname)}" maxlength="20" '
                 f'placeholder="{e(user.username)}"><button class="pri">저장</button></form>'
