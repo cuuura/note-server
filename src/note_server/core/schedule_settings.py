@@ -147,10 +147,11 @@ class ScheduleSettings:
         return out
 
     # --- 업무 번호 ---
-    def take_number(self) -> int:
-        """새 일정 번호. 지운 번호는 다시 쓰지 않는다. 볼트 쓰기 잠금 안에서 부른다."""
+    def take_number(self, floor: int = 1) -> int:
+        """새 노트 번호(일정의 업무 번호와 같은 카운터). 지운 번호는 다시 쓰지 않는다. floor보다 작게 주지 않는다.
+        볼트 쓰기 잠금 안에서 부른다."""
         d = self.load()
-        n = int(d.get("next_no") or 1)
+        n = max(int(d.get("next_no") or 1), floor)
         d["next_no"] = n + 1
         self.save(d)
         return n

@@ -21,6 +21,7 @@ from .checks import check_note, check_title
 from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
+from .numbers import number_ref, numbered, read_number, with_number
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .schedule_settings import ScheduleSettings, holidays_between
 from .schedule import (
@@ -128,9 +129,10 @@ class Vault:
         self._mutex = threading.Lock()
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
-        self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 업무 번호
+        self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 노트 번호
         self.index.sync()
         self._last_sync = time.monotonic()
+        self.fill_numbers()
 
     # --- 공통 ---
     def _check_category(self, value: Any) -> list[NoteError]:
@@ -188,9 +190,79 @@ class Vault:
                 return rel
         name = ref.removeprefix("[[").removesuffix("]]")
         found = self.index.titles().get(name.lower())
-        if not found:
-            raise NoteError("not_found", f"노트를 찾지 못했습니다: {ref}", fix="search로 찾아 경로를 쓰세요.")
-        return found
+        if found:
+            return found
+        no = number_ref(name)
+        if no is not None:
+            paths = self.index.by_number(no)
+            if len(paths) == 1:
+                return paths[0]
+            if len(paths) > 1:
+                raise NoteError("ambiguous", f"번호 #{no}인 노트가 여럿입니다.", fix="경로로 고르세요.",
+                                details={"paths": paths})
+            raise NoteError("not_found", f"번호 #{no}인 노트가 없습니다.", fix="search로 찾아 경로나 번호를 쓰세요.")
+        raise NoteError("not_found", f"노트를 찾지 못했습니다: {ref}", fix="search로 찾아 경로를 쓰세요.")
+
+    # --- 노트 번호 ---
+    def _take_number(self) -> int:
+        """새 노트 번호. 쓰기 잠금 안에서 부른다."""
+        return self.sched.take_number(floor=self.index.max_number() + 1)
+
+    def _numbered_text(self, rel: str, full: Path, text: str) -> str:
+        """번호를 붙이는 폴더의 노트인데 번호가 없으면 붙인다. 다시 쓰는 파일이면 원래 번호를 지킨다."""
+        if not numbered(rel) or read_number(text) is not None:
+            return text
+        old = None
+        if full.exists():
+            try:
+                old = read_number(full.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                old = None
+        return with_number(text, old or self._take_number())
+
+    def fill_numbers(self) -> list[str]:
+        """번호가 없는 노트에 번호를 붙이고, 같은 번호가 둘 이상이면(파일 복사 등) 나중 것에 새 번호를 준다.
+        만든 날짜 순으로 매겨 오래된 노트가 작은 번호를 받는다. 고친 경로를 돌려준다."""
+        rows = [r for r in self.index.numbers() if numbered(r[0])]
+        if all(r[1] is not None for r in rows) and len({r[1] for r in rows}) == len(rows):
+            return []  # 잠그기 전에 빠르게 확인
+        changed: list[str] = []
+        with self._write_lock():
+            self.index.sync()
+            # 같은 번호면 먼저 만든(같은 날이면 먼저 고친) 파일이 번호를 지킨다. 복사본은 수정 시각이 새것이다
+            rows = sorted((r for r in self.index.numbers() if numbered(r[0])), key=lambda r: (r[2], r[3], r[0]))
+            seen: set[int] = set()
+            todo = []
+            for rel, n, _, _ in rows:
+                if n is None or n in seen:
+                    todo.append(rel)
+                else:
+                    seen.add(n)
+            for rel in todo:
+                _, full = self._resolve(rel)
+                try:
+                    text = full.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                new = with_number(text, self._take_number())
+                fd, tmp = tempfile.mkstemp(dir=full.parent, prefix=".tmp-", suffix=".md")
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(new)
+                    os.replace(tmp, full)
+                except BaseException:
+                    Path(tmp).unlink(missing_ok=True)
+                    raise
+                self.index.update(rel)
+                changed.append(rel)
+            if changed and self.git:
+                env = {**os.environ, "GIT_COMMITTER_NAME": "note-server", "GIT_COMMITTER_EMAIL": "note-server@vault.local"}
+                subprocess.run(["git", "-C", str(self.root), "add", "--pathspec-from-file=-", "--"],
+                               input="\n".join(changed).encode("utf-8"), check=True, env=env, capture_output=True)
+                subprocess.run(["git", "-C", str(self.root), "commit", "-q", "--author",
+                                "note-server <note-server@agent.vault.local>", "-m", f"노트 번호 채우기: {len(changed)}개"],
+                               check=True, env=env, capture_output=True)
+        return changed
 
     def _folder_titles(self, folder: str) -> set[str]:
         return {r["title"].lower() for r in self.index.list(folder=folder)}
@@ -226,6 +298,7 @@ class Vault:
             raise Problems(errs)
 
     def _write(self, rel: str, full: Path, text: str, agent: Agent, message: str) -> str:
+        text = self._numbered_text(rel, full, text)
         full.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=full.parent, prefix=".tmp-", suffix=".md")
         try:
@@ -300,7 +373,8 @@ class Vault:
         note = _parse(data, rel)
         backlinks = self._backlinks(PurePosixPath(rel).stem)
         out = {
-            "ok": True, "path": rel, "title": full.stem, "version": version_hash(data),
+            "ok": True, "path": rel, "title": full.stem, "number": note.properties.get("number"),
+            "version": version_hash(data),
             "properties": note.properties, "body": note.body,
             "sections": [s.name for s in note.sections], "backlinks": backlinks,
         }
@@ -443,8 +517,8 @@ class Vault:
 
         ordered: dict[str, Any] = {"type": type}
         ordered.update(props)
+        ordered["number"] = 0  # 검사를 통과하면 아래에서 진짜 번호를 넣는다
         if type == "task":
-            ordered["number"] = 0  # 검사를 통과하면 아래에서 진짜 번호를 넣는다
             if ordered.get("state") == "done":
                 ordered["completed"] = now.isoformat(timespec="minutes")
         ordered.update({
@@ -472,13 +546,13 @@ class Vault:
         self._writable(rel)
         if full.exists():
             raise NoteError("duplicate", f"파일이 이미 있습니다: {rel}")
-        if type == "task":
-            note.properties["number"] = filled["number"] = self.sched.take_number()
+        note.properties["number"] = filled["number"] = self._take_number()
         version = self._write(rel, full, note.render(), agent, f"{message}: {rel}")
         done = self._mark_inbox_done(props.get("source"), title)
         if done:
             filled["inbox_done"] = done
-        return {"ok": True, "path": rel, "title": title, "version": version, "filled_by_server": filled, "status": "draft"}
+        return {"ok": True, "path": rel, "title": title, "number": filled["number"], "version": version,
+                "filled_by_server": filled, "status": "draft"}
 
     def _mark_inbox_done(self, source: Any, made: str) -> list[str]:
         """source가 수집함 노트를 가리키면 그 수집함 노트를 처리됨(done)으로 바꾼다. 잠금 안에서 부른다."""

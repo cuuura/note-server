@@ -29,8 +29,10 @@ CREATE TABLE IF NOT EXISTS meta (
     type TEXT, status TEXT, customer TEXT, project TEXT,
     hubs TEXT, tags TEXT, created TEXT, updated TEXT,
     sealed INTEGER NOT NULL DEFAULT 0,
-    summary TEXT
+    summary TEXT,
+    number INTEGER
 );
+CREATE INDEX IF NOT EXISTS meta_number ON meta(number);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
     path UNINDEXED, title, aliases, props, body, tokenize='trigram'
 );
@@ -44,6 +46,16 @@ def _summary(note: Note) -> str:
     text = note.lead.strip() or next((s.content.strip() for s in note.sections if s.content.strip()), "")
     line = text.splitlines()[0] if text else ""
     return line[:120]
+
+
+def _int(v: Any) -> int | None:
+    if isinstance(v, bool):
+        return None
+    try:
+        n = int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
 
 
 def _as_list(v: Any) -> list[str]:
@@ -63,10 +75,11 @@ class Hit:
     summary: str
     score: float
     matched: list[str]
+    number: int | None = None
 
     def to_dict(self) -> dict:
         return {
-            "path": self.path, "title": self.title, "type": self.type, "status": self.status,
+            "path": self.path, "title": self.title, "number": self.number, "type": self.type, "status": self.status,
             "summary": self.summary, "score": round(self.score, 2), "matched_in": self.matched,
         }
 
@@ -76,6 +89,10 @@ class Index:
         self.vault = vault
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(db_path, check_same_thread=False)
+        cols = [r[1] for r in self._db.execute("PRAGMA table_info(meta)")]
+        if cols and "number" not in cols:
+            # 색인은 캐시라 모양이 바뀌면 지우고 다시 만든다
+            self._db.executescript("DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS fts;")
         self._db.executescript(_SCHEMA)
         self._lock = threading.Lock()
 
@@ -142,13 +159,13 @@ class Index:
         project = ",".join(link_targets(pr.get("project"))) or None
         hubs = ",".join(link_targets(pr.get("hubs"))) or None
         self._db.execute(
-            "INSERT INTO meta VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
+            "INSERT INTO meta VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)",
             (
                 rel, st.st_mtime_ns, st.st_size, title,
                 pr.get("type"), pr.get("status"), customer, project, hubs,
                 ",".join(_as_list(pr.get("tags"))) or None,
                 str(pr.get("created") or "") or None, str(pr.get("updated") or "") or None,
-                _summary(note),
+                _summary(note), _int(pr.get("number")),
             ),
         )
         props_text = json.dumps(
@@ -177,6 +194,22 @@ class Index:
                 "SELECT path FROM meta WHERE lower(title)=lower(?)", (title,)
             ).fetchone()
         return row[0] if row else None
+
+    def by_number(self, n: int) -> list[str]:
+        """번호가 n인 노트 경로(비밀 노트 제외). 보통 하나, 복사된 파일이 있으면 여럿."""
+        with self._lock:
+            return [r[0] for r in self._db.execute(
+                "SELECT path FROM meta WHERE number=? AND sealed=0 ORDER BY path", (n,))]
+
+    def max_number(self) -> int:
+        with self._lock:
+            return int(self._db.execute("SELECT COALESCE(max(number), 0) FROM meta").fetchone()[0])
+
+    def numbers(self) -> list[tuple[str, int | None, str, int]]:
+        """(경로, 번호, 만든 날짜, 수정 시각). 번호 채우기용."""
+        with self._lock:
+            return [(p, n, c or "", m) for p, n, c, m in
+                    self._db.execute("SELECT path, number, created, mtime_ns FROM meta")]
 
     def backlinks(self, title: str) -> list[str]:
         pats = [f"%[[{title}]]%", f"%[[{title}|%", f"%[[{title}#%"]
@@ -222,7 +255,7 @@ class Index:
 
     def recent(self, limit: int = 30, folder: str | None = None) -> list[dict]:
         """최근 수정순 목록(비밀 노트 제외). 노트 보기 화면용."""
-        q = "SELECT path, title, type, status, summary, updated FROM meta WHERE sealed=0"
+        q = "SELECT path, title, type, status, summary, updated, number FROM meta WHERE sealed=0"
         args: list[Any] = []
         if folder:
             q += " AND path LIKE ?"
@@ -231,12 +264,12 @@ class Index:
         args.append(limit)
         with self._lock:
             return [
-                {"path": p, "title": t, "type": ty, "status": s, "summary": sm or "", "updated": u or ""}
-                for p, t, ty, s, sm, u in self._db.execute(q, args)
+                {"path": p, "title": t, "type": ty, "status": s, "summary": sm or "", "updated": u or "", "number": no}
+                for p, t, ty, s, sm, u, no in self._db.execute(q, args)
             ]
 
     def list(self, *, type: str | None = None, folder: str | None = None) -> list[dict]:
-        q = "SELECT path, title, type, status FROM meta WHERE sealed=0"
+        q = "SELECT path, title, type, status, number FROM meta WHERE sealed=0"
         args: list[Any] = []
         if type:
             q += " AND type=?"
@@ -246,8 +279,8 @@ class Index:
             args.append(folder.rstrip("/") + "/%")
         with self._lock:
             return [
-                {"path": p, "title": t, "type": ty, "status": s}
-                for p, t, ty, s in self._db.execute(q + " ORDER BY path", args)
+                {"path": p, "title": t, "type": ty, "status": s, "number": no}
+                for p, t, ty, s, no in self._db.execute(q + " ORDER BY path", args)
             ]
 
     def search(
@@ -262,9 +295,17 @@ class Index:
         updated_after: str | None = None,
         limit: int = 10,
     ) -> list[Hit]:
-        terms = [t for t in query.split() if t]
+        from .numbers import number_ref
+
         where = ["m.sealed=0"]
         args: list[Any] = []
+        no = number_ref(query)
+        bare = no is not None and query.strip().isdigit()
+        # "#12"·"12번"은 노트 번호로만 찾는다. 숫자만 쓰면("2026") 번호와 글자 둘 다 찾고 번호를 앞에 둔다
+        terms = [] if no is not None and not bare else [t for t in query.split() if t]
+        if no is not None and not bare:
+            where.append("m.number=?")
+            args.append(no)
         for col, val in (("m.type", type), ("m.status", status)):
             if val:
                 where.append(f"{col}=?")
@@ -279,18 +320,21 @@ class Index:
         for t in terms:
             like = "%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             where.append(
-                "(f.title LIKE ? ESCAPE '\\' OR f.aliases LIKE ? ESCAPE '\\' "
+                ("(m.number=? OR " if bare else "(")
+                + "f.title LIKE ? ESCAPE '\\' OR f.aliases LIKE ? ESCAPE '\\' "
                 "OR f.props LIKE ? ESCAPE '\\' OR f.body LIKE ? ESCAPE '\\')"
             )
+            if bare:
+                args.append(no)
             args.extend([like] * 4)
         sql = (
-            "SELECT m.path, m.title, m.type, m.status, m.summary, f.aliases, f.props, f.body "
+            "SELECT m.path, m.title, m.type, m.status, m.summary, f.aliases, f.props, f.body, m.number "
             "FROM meta m JOIN fts f ON f.path = m.path WHERE " + " AND ".join(where)
         )
         with self._lock:
             rows = self._db.execute(sql, args).fetchall()
         hits = []
-        for path, title, ty, st, summary, aliases, props, body in rows:
+        for path, title, ty, st, summary, aliases, props, body, number in rows:
             score, matched = 0.0, set()
             for t in terms:
                 tl = t.lower()
@@ -306,6 +350,9 @@ class Index:
                     matched.add("body")
             if not terms:
                 score = 1.0
-            hits.append(Hit(path, title, ty, st, summary or "", score, sorted(matched)))
+            if no is not None and number == no:
+                matched.add("number")
+                score += 100.0
+            hits.append(Hit(path, title, ty, st, summary or "", score, sorted(matched), number))
         hits.sort(key=lambda h: (-h.score, h.path))
         return hits[: max(1, min(limit, 50))]

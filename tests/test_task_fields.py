@@ -25,11 +25,12 @@ def test_task_new_fields_number_and_completed(vault, full):
         "links": ["https://example.com/a", "[요청 메일](https://mail.example.com/x)"],
         "related": ["[[A사 차세대 시스템 구축]]"], "project": "[[A사 차세대 시스템 구축]]",
     }, sections={"내용": "x"})
-    assert r["filled_by_server"]["number"] == 1
+    first = r["filled_by_server"]["number"]  # 예시 볼트의 노트가 먼저 번호를 받는다
+    assert first > 1
     r2 = vault.create(full, type="task", title="둘째 일", properties={"due": "2026-12-19"}, sections={"내용": "x"})
-    assert r2["filled_by_server"]["number"] == 2
+    assert r2["filled_by_server"]["number"] == first + 1
     n = vault.read("A사 견적서 보내기")["properties"]
-    assert n["priority"] == "high" and n["customer"] == "[[A사]]" and n["number"] == 1
+    assert n["priority"] == "high" and n["customer"] == "[[A사]]" and n["number"] == first
     # 없는 구분, 잘못된 링크·중요도
     with pytest.raises(Problems) as e:
         vault.create(full, type="task", title="셋째 일", properties={
@@ -38,7 +39,7 @@ def test_task_new_fields_number_and_completed(vault, full):
     codes = {p.code for p in e.value.items}
     assert {"unknown_category", "bad_property"} <= codes
     assert vault.create(full, type="task", title="넷째 일", properties={"due": "2026-12-19"},
-                        sections={"내용": "x"})["filled_by_server"]["number"] == 3  # 실패한 것은 번호를 안 씀
+                        sections={"내용": "x"})["filled_by_server"]["number"] == first + 2  # 실패한 것은 번호를 안 씀
     # 완료 시각
     vault.update_task(full, task="둘째 일", state="done")
     assert vault.read("둘째 일")["properties"].get("completed")
@@ -49,7 +50,7 @@ def test_task_new_fields_number_and_completed(vault, full):
     out = vault.schedule(start="2026-12-14", end="2026-12-31", category="업무")
     assert [i["title"] for i in out["items"]] == ["A사 견적서 보내기"]
     it = out["items"][0]
-    assert it["priority"] == "high" and it["number"] == 1 and it["estimated"] is True
+    assert it["priority"] == "high" and it["number"] == first and it["estimated"] is True
     assert {"date": "2026-12-25", "name": "기독탄신일"} in out["holidays"]
     # 편집 충돌
     with pytest.raises(NoteError) as c:
@@ -79,7 +80,9 @@ def test_edit_and_settings_pages(vault, full, tmp_path):
         "title": "B사 점검", "state": "todo", "priority": "urgent", "category": "업무", "due_d": "2026-12-21",
         "due_t": "15:00", "project": "A사 차세대 시스템 구축", "related_add": "데이터베이스",
         "links": "https://example.com", "estimated": "true", "details": "정기 점검"})
-    assert "B사 점검: 추가(#1)" in r.text
+    m = re.search(r"B사 점검: 추가\(#(\d+)\)", r.text)
+    assert m
+    no = f"#{m.group(1)}"
     n = vault.read("B사 점검")
     pr = n["properties"]
     assert pr["due"] == "2026-12-21T15:00" and pr["priority"] == "urgent" and pr["related"] == ["[[데이터베이스]]"]
@@ -100,7 +103,7 @@ def test_edit_and_settings_pages(vault, full, tmp_path):
     month = c.get("/schedule", params={"view": "month", "d": "2026-12-01"}).text
     assert "기독탄신일" in month and "B사 점검" in month
     day = c.get("/schedule", params={"view": "day", "d": "2026-12-22", "cat": "개인"}).text
-    assert "#1" in day and "개인" in day
+    assert no in day and "개인" in day
     assert "B사 점검" not in c.get("/schedule", params={"view": "day", "d": "2026-12-22", "cat": "업무"}).text
     # 설정: 나라 바꾸기, 구분 이름 바꾸기
     s = c.get("/schedule/settings").text
@@ -123,4 +126,4 @@ def test_note_view_task_has_edit_and_korean_values(vault, full, tmp_path):
     c.post("/review/login", data={"username": "me", "password": PW, "next": "/notes"})
     page = c.get("/notes/view", params={"path": r["path"]}).text
     assert "일정 편집" in page and "/schedule/edit?path=" in page
-    assert "진행 중" in page and "중요" in page and "#1" in page
+    assert "진행 중" in page and "중요" in page and f"#{r['number']}" in page

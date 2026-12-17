@@ -485,6 +485,7 @@ display:flex;flex-direction:column;gap:22px}
 .side .toc a{display:block;padding:4px 8px;border-radius:6px;color:var(--fg)}.side .toc .l3{padding-left:20px}
 .crumb{font-size:13px;color:var(--mut);display:flex;gap:6px;flex-wrap:wrap}
 h1.title{font-size:30px;line-height:1.3;margin:10px 0 10px;letter-spacing:-.4px}
+h1.title .nno{color:var(--mut);font-weight:500;font-size:.7em;margin-right:4px;user-select:all}
 .meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:var(--mut)}
 .pill{background:var(--soft);padding:2px 10px;border-radius:99px;color:var(--fg);white-space:nowrap;flex-shrink:0}
 .pill.wrap{white-space:normal;flex-shrink:1}
@@ -874,7 +875,7 @@ PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "
            "owner": "담당", "due": "기한", "date": "날짜", "end": "끝", "state": "상태", "author": "작성",
            "priority": "중요도", "category": "구분", "links": "링크", "internal_due": "내부 마감",
            "condition": "마감 조건", "done_check": "완료 확인 문구", "due_basis": "마감 근거", "estimated": "추정 기한",
-           "number": "업무 번호", "completed": "완료 시각", "remind": "알림"}
+           "number": "번호", "completed": "완료 시각", "remind": "알림"}
 # 일정 속성 값의 한국어 표시
 TASK_VALUE_KO = {
     "state": {"todo": "할 일", "doing": "진행 중", "done": "끝남", "hold": "보류"},
@@ -1189,7 +1190,8 @@ class Viewer:
     def _card(self, d: dict) -> str:
         kind = KIND_KO.get(d.get("type") or "", "")
         folder = FOLDER_KO.get(d["path"].split("/", 1)[0], "")
-        tiny = " · ".join(x for x in (kind or folder, _day(d.get("updated") or "")) if x)
+        tiny = " · ".join(x for x in (f"#{d['number']}" if d.get("number") else "", kind or folder,
+                                      _day(d.get("updated") or "")) if x)
         return (f'<a class="card" href="/notes/view?path={quote(d["path"])}"><div class="row">'
                 f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"))}</div>'
                 + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if _plain(d.get("summary") or "") else "")
@@ -1387,7 +1389,7 @@ class Viewer:
         def _val(k, v):
             if is_task and k in TASK_VALUE_KO:
                 v = TASK_VALUE_KO[k].get(v, v)
-            if is_task and k == "number":
+            if k == "number":
                 v = f"#{v}"
             return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
 
@@ -1413,8 +1415,10 @@ class Viewer:
                       f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
         meta = (_pill_status(status) + (f'<span class="pill">{html.escape(KIND_KO.get(typ, typ))}</span>' if typ else "")
                 + (f"<span>{when} 수정</span>" if when else "") + review)
+        no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
+                   if data.get("number") else "")
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
-                f'<h1 class="title">{html.escape(data["title"])}</h1><div class="meta">{meta}</div>'
+                f'<h1 class="title">{no_html}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>'
                 + (f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
                    if props else "")
                 + f'<article class="body">{rendered}</article></div>')
