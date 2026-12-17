@@ -53,6 +53,8 @@ from ..core.upload_guard import request_too_big
 from .migrate import ImportQueue, unpack
 from .secrets import SecretFlow, _dump
 
+LOGIC_SPLIT_MARK = ".logic-split-v1"
+_LOGIC_SOURCE = re.compile(r"^(\S+) 수집 (\S+)$")
 COOKIE = "note_collect"  # 예전 수집 전용 로그인(남아 있으면 계속 받아 준다)
 SHARED = "note_review"  # 노트 보기·승인·일정과 같은 로그인
 MAX_FILE = 5 * 1024 * 1024
@@ -635,6 +637,46 @@ class IntakeApp:
         item["status"], item["note"], item["inbox"] = "done", "", rel
         return item
 
+    def split_old_logic(self) -> dict:
+        """한 번만: 예전에 글 전체가 핵심 로직으로 넘어간 수집물을 지금 규칙으로 다시 나눈다.
+        코드는 그 핵심 로직 노트에 남기고, 나머지 글은 수집함 노트로 넣는다. 코드가 없고 '핵심 로직'이라고
+        적지도 않았으면 통째로 수집함 노트로 옮긴다. 코드뿐이면 그대로 둔다."""
+        mark = self.raw / LOGIC_SPLIT_MARK
+        if mark.exists():
+            return {}
+        done = {"split": 0, "moved": 0}
+        for name, props, body in self.private.logic_notes():
+            m = _LOGIC_SOURCE.match(str(props.get("source", "")))
+            text = body.strip()
+            if not m or not text:
+                continue
+            user = m.group(1)
+            segs = self.logic_parts(text, [])
+            if segs:
+                if not self._rest(text, [], segs):
+                    continue
+                self.private.set_logic(name, {**props, "split": datetime.now(self.tz).strftime("%Y-%m-%d %H:%M")},
+                                       "\n\n".join(segs))
+                try:
+                    with self._submit_lock:
+                        self.process(user, text, "", [], (name, segs))
+                except Exception:
+                    self.private.set_logic(name, props, text)
+                    raise
+                done["split"] += 1
+            elif not _LOGIC_WORD.search(text[:300]):
+                self.private.remove(name)  # 먼저 지워야 이 글이 자기 링크로 가려지지 않는다(원본 폴더에 logic.txt가 남아 있음)
+                try:
+                    with self._submit_lock:
+                        self.process(user, text, "", [])
+                except Exception:
+                    self.private.set_logic(name, props, text)
+                    raise
+                done["moved"] += 1
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(datetime.now(self.tz).isoformat(timespec="seconds") + "\n", encoding="utf-8")
+        return done
+
     def start_worker(self):
         return self.queue.worker(self.handle_import)
 
@@ -654,6 +696,12 @@ class IntakeApp:
                         print(f"수집함 노트 다시 맞춤: {fixed}건", flush=True)
             except Exception as e:  # noqa: BLE001
                 print(f"비밀값 정리 오류: {type(e).__name__}: {e}", flush=True)
+            try:
+                r = self.split_old_logic()
+                if any(r.values()):
+                    print(f"예전 핵심 로직 다시 나눔: {r}", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"핵심 로직 다시 나누기 오류: {type(e).__name__}: {e}", flush=True)
             while every > 0:
                 try:
                     r = self.flow.recheck()

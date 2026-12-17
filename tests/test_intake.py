@@ -133,6 +133,30 @@ def test_logic_split_keeps_text_and_cuts_code(vault, full, vault_dir, tmp_path):
     assert "round(amt * qty, 0)" in logic and "calc.verify(total)" in logic and "반올림 순서" not in logic
 
 
+def test_split_old_logic_notes(vault, full, vault_dir, tmp_path):
+    """예전에 통째로 핵심 로직이 된 수집물: 코드만 남기고 글은 수집함으로, 코드 없는 건 통째로 수집함으로(한 번만)."""
+    app, _ = _app(vault, tmp_path)
+    mixed = "A사 정산 오류 해결 과정\n반올림 순서가 원인\n\nselect round(amt * qty, 0)\n  from 정산_내역\n where id = :id;"
+    app.private.add_logic("A사 정산 로직", mixed, "me 수집 20261216-1", "2026-12-16 10:00")
+    app.private.add_logic("핵심 로직 2026-12-16 1100", "WAS 재기동 순서 메모, 특이사항 없음", "me 수집 20261216-2",
+                          "2026-12-16 11:00")
+    app.private.add_logic("B사 인증", "select a from b where c = :c;", "me 수집 20261216-3", "2026-12-16 12:00")
+    app.private.add_logic("직접 적은 로직", "핵심 로직: 직접 적은 로직\n단계 1 다음 단계 2", "me 수집 20261216-4",
+                          "2026-12-16 13:00")
+    assert app.split_old_logic() == {"split": 1, "moved": 1}
+    notes = [p.read_text(encoding="utf-8") for p in (vault_dir / "00-inbox").glob("*.md")]
+    assert len(notes) == 2
+    a = next(t for t in notes if "반올림" in t)
+    assert "round(amt" not in a and "[[A사 정산 로직" in a
+    assert any("WAS 재기동 순서" in t for t in notes)
+    priv = tmp_path / "private"
+    left = next(priv.rglob("A사 정산 로직.md")).read_text(encoding="utf-8")
+    assert "round(amt * qty, 0)" in left and "반올림" not in left
+    assert not list(priv.rglob("핵심 로직 2026-12-16 1100.md"))
+    assert list(priv.rglob("B사 인증.md")) and list(priv.rglob("직접 적은 로직.md"))
+    assert app.split_old_logic() == {}
+
+
 def test_code_segments():
     from note_server.masking.mask import code_segments
 

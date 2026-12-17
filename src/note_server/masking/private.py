@@ -219,6 +219,27 @@ class PrivateStore:
             self.export_hashes()
             return title
 
+    def logic_notes(self) -> list[tuple[str, dict, str]]:
+        """(이름, 속성, 본문) 핵심 로직 노트."""
+        out = []
+        for p in self._files():
+            props, body = _split(p.read_text(encoding="utf-8"))
+            if props.get("type") == "logic":
+                out.append((p.stem, props, body))
+        return out
+
+    def set_logic(self, title: str, props: dict, text: str) -> None:
+        with self.lock:
+            _atomic(self._path(title), _join(props, text.strip()))
+            self.export_hashes()
+
+    def remove(self, title: str) -> None:
+        with self.lock:
+            p = self._path(title)
+            if p.exists():
+                p.unlink()
+            self.export_hashes()
+
     # --- 재검사 기록 ---
     def _reviewed_path(self) -> Path:
         return self.root / ".reviewed"
