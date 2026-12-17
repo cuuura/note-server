@@ -552,7 +552,8 @@ class SchedulePage:
             no = vals.get("number")
             head = (f'<div class="shead"><div class="st"><h1>{head_title}</h1>'
                     + (f'<span class="sum">#{no}</span>' if no else "")
-                    + f'</div><a class="gh" href="{self._link({"path": path})}">노트 보기</a></div>')
+                    + f'</div><a class="gh" href="{self._link({"path": path})}">노트 보기</a>'
+                    f'<a class="gh" href="/notes/delete?path={quote(path)}">삭제</a></div>')
         else:
             head = '<div class="shead"><div class="st"><h1>새 일정</h1></div></div>'
         main = (f'<div class="inner sched-edit">{head}'

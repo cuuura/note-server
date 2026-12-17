@@ -235,6 +235,29 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         ))
 
     @tool
+    def delete_note(note: str, reason: str, base_hash: str | None = None) -> dict:
+        """노트나 일정을 지운다(휴지통으로 옮김, 30일 안에 restore_note로 되돌릴 수 있음).
+        note는 경로·제목·별칭·번호("#12"). 사용자가 지우라고 했을 때만 쓰고, 지울 노트가 맞는지 read_note로
+        확인한 뒤 그 version을 base_hash로 보낸다. reason에 왜 지우는지 한 줄(휴지통 화면에 보인다).
+        일정은 누구 것이든 지울 수 있지만, 검증된(verified) 노트는 지울 수 없으니 사용자에게 웹에서 지우라고 안내한다.
+        돌려주는 trash_id를 사용자에게 알려 주면 되돌리기 쉽다."""
+        a, vault, _ = ctx("draft")
+        return vault.delete(a, note=note, base_hash=base_hash, reason=reason)
+
+    @tool
+    def list_trash() -> dict:
+        """휴지통 목록: 지운 노트·일정의 trash_id, 원래 경로, 번호, 지운 사람·시각·이유. 최근 것 먼저."""
+        _, vault, _ = ctx("read")
+        items = vault.trash()
+        return {"ok": True, "items": [{**m, "trash_id": m.pop("id")} for m in items]}
+
+    @tool
+    def restore_note(trash_id: str) -> dict:
+        """휴지통의 노트·일정을 원래 경로·번호로 되돌린다. trash_id는 delete_note 결과나 list_trash에서."""
+        a, vault, _ = ctx("draft")
+        return vault.restore(a, trash_id)
+
+    @tool
     def create_task(
         title: str,
         date: str | None = None,

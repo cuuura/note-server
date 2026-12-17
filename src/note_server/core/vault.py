@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import fcntl
 import os
+import json
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -48,6 +50,8 @@ from .schema import (
 )
 
 GRADES = ("read", "draft", "full")
+TRASH_DIR = ".note-server/trash"
+TRASH_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -360,6 +364,125 @@ class Vault:
                                     f"{author} <{author}@agent.vault.local>", "-m", message, "--", rel],
                                    check=True, env=env, capture_output=True)
             return True
+
+    # --- 지우기(휴지통) ---
+    # 지운 노트는 볼트의 .note-server/trash/<id>/ 로 옮긴다(git·WebDAV·색인 밖). TRASH_DAYS가 지나면 비운다.
+    # 되돌리면 원래 경로·번호 그대로 돌아온다. git 기록에도 지운 커밋·되돌린 커밋이 남는다.
+    def _git_untrack(self, rel: str, author: str, message: str) -> None:
+        if not self.git:
+            return
+        env = {**os.environ, "GIT_COMMITTER_NAME": "note-server", "GIT_COMMITTER_EMAIL": "note-server@vault.local"}
+        tracked = subprocess.run(["git", "-C", str(self.root), "ls-files", "--error-unmatch", "--", rel],
+                                 env=env, capture_output=True, check=False).returncode == 0
+        if tracked:
+            subprocess.run(["git", "-C", str(self.root), "rm", "-q", "--cached", "--", rel],
+                           check=True, env=env, capture_output=True)
+            subprocess.run(["git", "-C", str(self.root), "commit", "-q", "--author",
+                            f"{author} <{author}@agent.vault.local>", "-m", message, "--", rel],
+                           check=True, env=env, capture_output=True)
+
+    def _check_deletable(self, rel: str, note: Note, agent: Agent) -> None:
+        agent.require("draft")
+        self._writable(rel)
+        if rel.startswith("90-meta/"):
+            raise NoteError("forbidden", "90-meta는 서버가 관리하는 폴더라 지울 수 없습니다.")
+        if agent.grade == "full":
+            return
+        if note.properties.get("type") == "task":
+            return  # 일정은 진행 상황이라 update_task처럼 draft 등급이면 지울 수 있다
+        if note.properties.get("status") == "verified":
+            raise NoteError(
+                "verified_note", "검증된(verified) 노트는 AI가 지울 수 없습니다.",
+                fix="사용자에게 웹 노트 화면의 '삭제' 버튼으로 지우라고 안내하세요. 내용이 틀린 노트면 "
+                    "propose_edit로 status='outdated'를 제안할 수 있습니다.",
+            )
+
+    def delete(self, agent: Agent, *, note: str, base_hash: str | None = None, reason: str = "") -> dict[str, Any]:
+        """노트(일정 포함)를 휴지통으로 옮긴다. base_hash를 주면 그사이 바뀌었을 때 거부한다."""
+        with self._write_lock():
+            rel = self.locate(note)
+            _, full = self._resolve(rel)
+            if not full.exists():
+                raise NoteError("not_found", f"노트를 찾지 못했습니다: {note}")
+            data = full.read_bytes()
+            parsed = _parse(data, rel)
+            self._check_deletable(rel, parsed, agent)
+            if base_hash and version_hash(data) != base_hash:
+                raise NoteError("conflict", "그사이 노트가 바뀌었습니다. 다시 읽고 확인한 뒤 지우세요.")
+            now = self._now()
+            tid = now.strftime("%Y%m%d%H%M%S") + "-" + os.urandom(3).hex()
+            box = self.root / TRASH_DIR / tid
+            (box / rel).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(full, box / rel)
+            meta = {"id": tid, "path": rel, "title": full.stem, "number": parsed.properties.get("number"),
+                    "type": parsed.properties.get("type"), "by": agent.name, "at": now.isoformat(timespec="seconds"),
+                    "reason": reason.strip()[:300]}
+            (box / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+            self.index.update(rel)
+            for p in self.proposals.for_note(rel):
+                self.proposals.remove(p.id)
+            self._git_untrack(rel, agent.name, f"삭제: {rel}" + (f" ({meta['reason']})" if meta["reason"] else ""))
+        self.purge_trash()
+        return {"ok": True, "deleted": rel, "trash_id": tid, "number": meta["number"],
+                "message": f"휴지통으로 옮겼습니다. {TRASH_DAYS}일 안에 restore_note('{tid}')로 되돌릴 수 있습니다."}
+
+    def trash(self) -> list[dict[str, Any]]:
+        """휴지통 목록(최근 지운 것 먼저)."""
+        root = self.root / TRASH_DIR
+        if not root.is_dir():
+            return []
+        out = []
+        for box in root.iterdir():
+            try:
+                meta = json.loads((box / "meta.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (box / meta.get("path", "")).is_file():
+                out.append(meta)
+        return sorted(out, key=lambda m: m.get("at", ""), reverse=True)
+
+    def _trash_box(self, tid: str) -> Path:
+        if not re.fullmatch(r"\d{14}-[0-9a-f]{6}", tid or ""):
+            raise NoteError("not_found", "휴지통에 그런 항목이 없습니다.", fix="list_trash로 id를 확인하세요.")
+        box = self.root / TRASH_DIR / tid
+        if not (box / "meta.json").is_file():
+            raise NoteError("not_found", "휴지통에 그런 항목이 없습니다.", fix="list_trash로 id를 확인하세요.")
+        return box
+
+    def restore(self, agent: Agent, trash_id: str) -> dict[str, Any]:
+        """휴지통의 노트를 원래 자리로 되돌린다. 같은 경로에 새 노트가 생겼으면 거부한다."""
+        agent.require("draft")
+        with self._write_lock():
+            box = self._trash_box(trash_id)
+            meta = json.loads((box / "meta.json").read_text(encoding="utf-8"))
+            rel, full = self._resolve(meta["path"])
+            src = box / rel
+            if not src.is_file():
+                raise NoteError("not_found", "휴지통 항목의 파일이 없습니다.")
+            if full.exists():
+                raise NoteError("exists", f"같은 자리에 이미 노트가 있습니다: {rel}",
+                                fix="그 노트의 이름을 바꾸거나 지운 뒤 다시 되돌리세요.")
+            full.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(src, full)
+            shutil.rmtree(box, ignore_errors=True)
+            self.index.update(rel)
+            if self.git:
+                self._commit(rel, agent, f"복원: {rel}")
+            data = full.read_bytes()
+        return {"ok": True, "path": rel, "number": meta.get("number"), "version": version_hash(data)}
+
+    def purge_trash(self, days: int | None = None) -> int:
+        """TRASH_DAYS(기본 30일)가 지난 휴지통 항목을 아주 지운다. 지운 개수."""
+        root = self.root / TRASH_DIR
+        if not root.is_dir():
+            return 0
+        limit = (self._now() - timedelta(days=TRASH_DAYS if days is None else days)).strftime("%Y%m%d%H%M%S")
+        n = 0
+        for box in root.iterdir():
+            if box.is_dir() and box.name[:14] < limit:
+                shutil.rmtree(box, ignore_errors=True)
+                n += 1
+        return n
 
     # --- 읽기 ---
     def read(self, ref: str) -> dict[str, Any]:

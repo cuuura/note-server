@@ -31,6 +31,7 @@ from starlette.responses import (
 )
 
 from ..core.errors import NoteError
+from ..core.vault import TRASH_DAYS, Agent
 from ..core.schema import (
     CONCEPTS,
     CUSTOMERS,
@@ -701,6 +702,12 @@ background:var(--panel)}.emb-base span{font-size:12px;color:var(--mut)}
 background:var(--acc);color:var(--acc-fg)!important;font-weight:500}.newbtn:hover{background:var(--acc)!important;filter:brightness(1.08)}
 .newbtn.on{box-shadow:0 0 0 3px var(--soft)}
 .mhead a.newm{width:34px;height:34px;flex:none;border-radius:99px;background:var(--acc);color:var(--acc-fg);margin:0 2px}
+/* 지우기·휴지통 */
+.meta .delx{margin-left:auto;padding:4px 10px;font-size:13px;color:#9f1f13}
+.form .row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:16px}
+.delgo{background:#b3261e!important;color:#fff!important}
+.trow{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0 0 8px}.trow form{margin:0;flex:none}
+@media (prefers-color-scheme:dark){.meta .delx{color:#f4a596}}
 /* 수집 */
 .form label{display:block;margin:16px 0 6px;font-size:13px;font-weight:500}.form label small{color:var(--mut);font-weight:400}
 .form input:not([type=checkbox]):not([type=radio]),.form textarea,.form select{width:100%;padding:10px 12px;border:1px solid var(--line);
@@ -1414,7 +1421,8 @@ class Viewer:
             review = (f'<a class="pri" href="/schedule/edit?path={quote(path)}">일정 편집</a>'
                       f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
         meta = (_pill_status(status) + (f'<span class="pill">{html.escape(KIND_KO.get(typ, typ))}</span>' if typ else "")
-                + (f"<span>{when} 수정</span>" if when else "") + review)
+                + (f"<span>{when} 수정</span>" if when else "") + review
+                + f'<a class="gh delx" href="/notes/delete?path={quote(path)}">삭제</a>')
         no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
                    if data.get("number") else "")
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
@@ -1445,6 +1453,94 @@ class Viewer:
                  f'<a href="/notes/graph?path={quote(path)}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
         return self._shell(request, user, data["title"], main, left=self._tree(vault, current=path), right=right,
                            mhead=mhead)
+
+    # --- 지우기·휴지통 ---
+    async def delete(self, request: Request) -> Response:
+        """지우기 확인 화면(GET)과 실제 지우기(POST). 지운 노트는 휴지통으로 간다."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes")
+        vault = self.r.vault_for(user)
+        sid = request.cookies.get(COOKIE, "")
+        error = ""
+        if request.method == "POST":
+            form = await request.form()
+            path = str(form.get("path", ""))
+            if not self.r._check_csrf(sid, form):
+                error = "요청이 만료됐습니다. 다시 시도해 주세요."
+            else:
+                try:
+                    r = vault.delete(Agent(user.username, "full"), note=path,
+                                     base_hash=str(form.get("version", "")) or None,
+                                     reason=str(form.get("reason", "")) or "웹 화면에서")
+                    title = r["deleted"].rsplit("/", 1)[-1].removesuffix(".md")
+                    return RedirectResponse(f"/notes/trash?ok={quote(title + ': 휴지통으로 옮김')}", status_code=303)
+                except NoteError as e:
+                    error = e.message + (f" {e.fix}" if e.fix else "")
+        else:
+            path = request.query_params.get("path", "")
+        try:
+            data = vault.read(path)
+        except NoteError as e:
+            body = f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p><a href="/notes">← 노트</a></div>'
+            return self._shell(request, user, "삭제", body, status=404)
+        if data.get("sealed"):
+            body = '<div class="inner"><p class="flash err">비밀 노트는 웹에서 지울 수 없어요.</p></div>'
+            return self._shell(request, user, "삭제", body, status=403)
+        props = data["properties"]
+        is_task = props.get("type") == "task"
+        what = "일정" if is_task else "노트"
+        no = f"#{data['number']} " if data.get("number") else ""
+        bl = data.get("backlinks") or []
+        warn = (f'<p class="lead">이 {what}를 가리키는 노트가 {len(bl)}개 있어요. 지우면 그 링크는 빈 링크가 돼요.</p>'
+                if bl else "")
+        back = (f"/schedule/edit?path={quote(data['path'])}" if is_task else f"/notes/view?path={quote(data['path'])}")
+        main = (f'<div class="inner"><h1 class="title">{what} 지우기</h1>'
+                + (f'<p class="flash err">{html.escape(error)}</p>' if error else "")
+                + f'<div class="card"><p><b>{html.escape(no + data["title"])}</b></p>'
+                f'<p class="tiny">{html.escape(data["path"])}</p></div>{warn}'
+                f'<p class="lead">휴지통으로 옮겨요. {TRASH_DAYS}일 안에는 휴지통에서 원래 자리·번호 그대로 되돌릴 수 있어요.</p>'
+                f'<form method="post" action="/notes/delete" class="form">'
+                f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                f'<input type="hidden" name="path" value="{html.escape(data["path"])}">'
+                f'<input type="hidden" name="version" value="{html.escape(data["version"])}">'
+                f'<label>이유 (선택)<input type="text" name="reason" maxlength="300" placeholder="예: 중복, 잘못 만듦"></label>'
+                f'<div class="row2"><button class="pri delgo">휴지통으로 옮기기</button>'
+                f'<a class="gh" href="{back}">취소</a></div></form></div>')
+        return self._shell(request, user, f"{what} 지우기", main)
+
+    async def trash(self, request: Request) -> Response:
+        """휴지통: 지운 노트·일정 목록과 되돌리기."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes")
+        vault = self.r.vault_for(user)
+        sid = request.cookies.get(COOKIE, "")
+        q = request.query_params
+        notice = f'<p class="flash">✓ {html.escape(q["ok"][:200])}</p>' if q.get("ok") else ""
+        if request.method == "POST":
+            form = await request.form()
+            if not self.r._check_csrf(sid, form):
+                notice = '<p class="flash err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
+            else:
+                try:
+                    r = vault.restore(Agent(user.username, "full"), str(form.get("id", "")))
+                    return RedirectResponse(f"/notes/view?path={quote(r['path'])}", status_code=303)
+                except NoteError as e:
+                    notice = f'<p class="flash err">{html.escape(e.message + (" " + e.fix if e.fix else ""))}</p>'
+        vault.purge_trash()
+        items = vault.trash()
+        rows = "".join(
+            f'<div class="card trow"><div><b>{html.escape((f"#{m["number"]} " if m.get("number") else "") + m.get("title", ""))}</b>'
+            f'<div class="tiny">{html.escape(m.get("path", ""))}</div>'
+            f'<div class="tiny">{html.escape(_when(m.get("at", "")))} · {html.escape(m.get("by", ""))}'
+            + (f' · {html.escape(m["reason"])}' if m.get("reason") else "") + '</div></div>'
+            f'<form method="post" action="/notes/trash"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+            f'<input type="hidden" name="id" value="{html.escape(m["id"])}"><button class="gh">되돌리기</button></form></div>'
+            for m in items) or '<p class="empty">휴지통이 비었어요.</p>'
+        main = (f'<div class="inner"><div class="phead"><h1 class="title">휴지통</h1></div>{notice}'
+                f'<p class="lead">지운 노트·일정은 {TRASH_DAYS}일 동안 여기 남아요. 그 뒤엔 자동으로 비워져요.</p>{rows}</div>')
+        return self._shell(request, user, "휴지통", main, tab="settings")
 
     async def secret(self, request: Request) -> Response:
         """비밀 노트 보기. 사람 계정(로그인)만, 자기 공간의 비밀 노트만. 기기·프록시에 사본을 남기지 않는다."""
@@ -1575,7 +1671,9 @@ class Viewer:
 <section class="setbox"><h2>단축키</h2>
 <label class="tgl"><input type="checkbox" id="opt-khint" checked><span class="sw" aria-hidden="true"></span>
 <span><b>단축키 힌트 보기</b><small>Ctrl·Alt·Ctrl+Alt를 누르고 있으면 화면의 버튼 옆에 단축키를 띄워요. 꺼도 단축키는 그대로 써요.</small></span></label>
-<table class="ktable"><thead><tr><th>기능</th><th>단축키</th></tr></thead><tbody>{rows}</tbody></table></section></div>"""
+<table class="ktable"><thead><tr><th>기능</th><th>단축키</th></tr></thead><tbody>{rows}</tbody></table></section>
+<section class="setbox"><h2>휴지통</h2><p class="tiny">지운 노트·일정은 {TRASH_DAYS}일 동안 남아 되돌릴 수 있어요.</p>
+<a class="gh" href="/notes/trash">휴지통 열기</a></section></div>"""
         return self._shell(request, user, "설정", main, tab="settings")
 
     async def graph(self, request: Request) -> Response:
@@ -1700,6 +1798,8 @@ class Viewer:
                          *((f"/notes/{n}", self.png) for n in PNGS)):
             server.custom_route(path, methods=["GET"], include_in_schema=False)(fn)
         server.custom_route("/notes/hl", methods=["POST"], include_in_schema=False)(self.hl)
+        server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
+        server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
 
 
 # 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)

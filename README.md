@@ -15,6 +15,9 @@
 | `append_section` | draft | 섹션 끝에 덧붙이기 |
 | `set_properties` | draft | 속성 변경, outdated 표시 |
 | `propose_edit` | draft | 검증된(verified) 노트 수정 제안. 노트는 그대로 두고, 사람이 `/review`에서 바뀐 부분을 보고 반영·반려한다. 제안은 볼트의 `.note-server/proposals/`(git·WebDAV 밖) |
+| `delete_note` | draft | 노트·일정을 휴지통으로 옮김(30일 보관). 일정과 검증 전 노트만, 검증된 노트는 웹에서 사람이 지운다 |
+| `list_trash` | read | 휴지통 목록(trash_id, 원래 경로·번호, 지운 사람·이유) |
+| `restore_note` | draft | 휴지통의 노트를 원래 경로·번호로 되돌림 |
 
 ### 일정
 
@@ -27,6 +30,7 @@
 - 일정 노트(`type: task`) 속성: `date`(시작), `end`(끝), `due`(기한), `state`, `owner`(담당), `project`, `customer`, `source`. `date`와 `due` 중 하나는 꼭 있다. 날짜는 `YYYY-MM-DD`, 시각이 있으면 `YYYY-MM-DDTHH:MM`.
 - 같은 이름의 일정이 또 생기면(정기 점검 등) 서버가 이름 뒤에 ` (날짜)`를 붙인다.
 - 일정은 진행 상황이라 승인 대기 목록에 넣지 않고, `update_task`는 작성자·verified 여부와 상관없이 draft 등급이면 바꿀 수 있다.
+- **지우기·휴지통**: 노트 보기·일정 편집 화면의 '삭제' → 확인 화면 → 볼트의 `.note-server/trash/<id>/`(git·WebDAV·색인 밖)로 옮긴다. git에는 삭제 커밋이 남는다. `/notes/trash`(설정 → 휴지통)에서 되돌리면 원래 경로·번호 그대로 돌아오고, 30일 지난 항목은 자동으로 비운다. 기기(Remotely Save 받기 전용)의 사본은 지워지지 않을 수 있다.
 - 회의록 `## 할 일`의 `- [ ] 내용 (담당: 이름, 기한: YYYY-MM-DD)` 줄은 회의록을 만들거나 그 섹션에 덧붙일 때 서버가 일정 노트로 만들고, 줄 끝에 `→ [[일정 이름]]`을 단다. 기한은 `12/15`, `12월 15일`, `12/15까지`, 담당은 `@이름`도 알아본다. 일정을 done으로 바꾸면 회의록의 체크박스도 맞춘다.
 - 린터가 `90-meta/일정.base`를 만든다: 오늘, 이번 주, 기한 지남, 칸반(state별), 달력, 전체. 달력 보기는 [Calendar Bases](https://github.com/edrickleong/obsidian-calendar-bases) 플러그인이 있는 기기에서만 보인다.
 - **알림**(`note-reminder`, `note-server remind --every 60`): 웹 푸시로 알림을 보내고 알림함(`/alerts`)에 남긴다. 휴대폰은 웹 화면을 홈 화면에 추가(설치)한 뒤 '알림 → 이 기기에서 알림 받기'로 등록한다(아이폰은 iOS 16.4 이상, 홈 화면 웹앱에서만). PC 브라우저도 같다. 매일 `NOTE_REMIND_DAILY`(08:30)에 오늘 일정·오늘 기한·기한 지남 요약(기한 지남은 done·hold가 될 때까지 매일), 시각이 있는 일정은 시작 `NOTE_REMIND_START_BEFORE`(30m) 전, 기한은 기한 당일 `NOTE_REMIND_DUE_AT`(18:00)보다 `NOTE_REMIND_DUE_BEFORE`(1d) 전. 일정의 `remind` 속성(`30m`, `2h`, `1d`, 쉼표로 여럿, `none`)이 기본 간격을 바꾼다. 보낸 기록은 `/data/reminders.json`(볼트 밖)에 남겨 다시 보내지 않고, 꺼져 있던 사이의 알림은 기준 시각 전까지만 늦게 보낸다. 기기 구독·알림함·미룬 알림·조용한 시간 설정은 `NOTE_PUSH_DB`(SQLite) 한 파일에 있고 창구와 같이 쓴다. 서버 키(VAPID)는 처음 쓸 때 그 파일에 만든다. 내용은 RFC 8291로 암호화해 푸시 서버(구글·애플)는 암호문만 본다. 알림함에서 완료·1시간 뒤·내일 아침(09:00)·확인, 안드로이드는 알림의 버튼(완료·1시간 뒤)으로도 한다(버튼은 알림마다 넣은 7일짜리 서명으로 동작). 조용한 시간(기본 꺼짐)에는 알림함에만 쌓고 끝나면 묶어 한 번 보낸다. 에이전트는 `update_task(snooze='1h'|'tomorrow')`로 알림만 미룬다. 시험: `note-server remind test [공간]`.

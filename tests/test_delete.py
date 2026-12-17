@@ -1,0 +1,88 @@
+import re
+import subprocess
+
+import pytest
+
+from note_server.core.errors import NoteError
+from note_server.core.vault import TRASH_DIR
+
+from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
+from .test_review import PW, _client, _csrf
+
+
+def _task(vault, agent, title="A사 정기 점검"):
+    return vault.create(agent, type="task", title=title, properties={"date": "2026-12-10"},
+                        sections={"내용": "월간 점검"})
+
+
+def _git_files(root):
+    return subprocess.run(["git", "-C", str(root), "-c", "core.quotePath=false", "ls-files"],
+                          capture_output=True, text=True, check=False).stdout
+
+
+def test_delete_and_restore_keeps_number(vault, full, vault_dir):
+    r = vault.create(full, type="howto", title="DB 이관 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    no = vault.read(r["path"])["number"]
+    d = vault.delete(full, note=f"#{no}", base_hash=vault.read(r["path"])["version"], reason="중복")
+    assert d["deleted"] == r["path"] and not (vault_dir / r["path"]).exists()
+    assert r["path"] not in _git_files(vault_dir)
+    with pytest.raises(NoteError):
+        vault.read(r["path"])
+    assert vault.search("이관")["count"] == 0
+    items = vault.trash()
+    assert items[0]["path"] == r["path"] and items[0]["reason"] == "중복" and items[0]["number"] == no
+    back = vault.restore(full, d["trash_id"])
+    assert back["path"] == r["path"] and vault.read(f"#{no}")["path"] == r["path"]
+    assert r["path"] in _git_files(vault_dir) and vault.trash() == []
+
+
+def test_delete_conflict_and_restore_blocked_by_new_note(vault, full, vault_dir):
+    r = _task(vault, full)
+    with pytest.raises(NoteError) as e:
+        vault.delete(full, note=r["path"], base_hash="stale")
+    assert e.value.code == "conflict"
+    d = vault.delete(full, note=r["path"])
+    _task(vault, full)  # 같은 이름으로 새로 만듦
+    with pytest.raises(NoteError) as e:
+        vault.restore(full, d["trash_id"])
+    assert e.value.code == "exists"
+
+
+def test_drafter_can_delete_tasks_and_drafts_not_verified(vault, full, drafter):
+    t = _task(vault, full)
+    assert vault.delete(drafter, note=t["path"])["ok"]
+    other = vault.create(full, type="howto", title="다른 초안", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    assert vault.delete(drafter, note=other["path"])["ok"]
+    v = vault.create(full, type="howto", title="검증 노트", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    vault.review("me", path=v["path"], base_hash=v["version"], action="approve")
+    with pytest.raises(NoteError) as e:
+        vault.delete(drafter, note=v["path"])
+    assert e.value.code == "verified_note"
+    with pytest.raises(NoteError):
+        vault.delete(full, note="80-private/A사 운영 WAS 1 접속")
+
+
+def test_purge_old_trash(vault, full, vault_dir):
+    d = vault.delete(full, note=_task(vault, full)["path"])
+    assert vault.purge_trash() == 0
+    old = vault_dir / TRASH_DIR / ("20000101000000-" + d["trash_id"].split("-")[1])
+    (vault_dir / TRASH_DIR / d["trash_id"]).rename(old)
+    assert vault.purge_trash() == 1 and vault.trash() == []
+
+
+def test_web_delete_and_restore(vault, full, vault_dir, tmp_path):
+    r = _task(vault, full)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    assert "/notes/delete?path=" in c.get("/notes/view", params={"path": r["path"]}).text
+    assert "/notes/delete?path=" in c.get("/schedule/edit", params={"path": r["path"]}).text
+    page = c.get("/notes/delete", params={"path": r["path"]}).text
+    assert "휴지통으로 옮기기" in page
+    version = re.search(r'name="version" value="([^"]+)"', page).group(1)
+    res = c.post("/notes/delete", data={"csrf": _csrf(page), "path": r["path"], "version": version, "reason": "잘못 등록"})
+    assert "휴지통으로 옮김" in res.text and "잘못 등록" in res.text
+    assert not (vault_dir / r["path"]).exists()
+    tid = re.search(r'name="id" value="([^"]+)"', res.text).group(1)
+    back = c.post("/notes/trash", data={"csrf": _csrf(res.text), "id": tid})
+    assert back.status_code == 200 and (vault_dir / r["path"]).exists()
+    assert "휴지통이 비었어요" in c.get("/notes/trash").text
