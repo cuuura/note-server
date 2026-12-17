@@ -894,6 +894,8 @@ align-items:center;justify-content:center;text-align:center;padding:20px;border-
 .prof .pinfo{flex:1;min-width:180px}.prof .pinfo b{font-size:16px}.prof .pinfo small{display:block;color:var(--mut);font-size:13px;line-height:1.6}
 .prof form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0}.prof .upl{cursor:pointer}
 .prof .upl input{position:absolute;width:1px;height:1px;opacity:0}
+.nickf{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0 0}.nickf label{font-size:14px;font-weight:500;margin-right:4px}
+.nickf input{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit;background:var(--bg);color:inherit;width:220px}
 .umenu{position:relative;margin-left:8px}.umenu>summary{list-style:none;cursor:pointer;margin:0}
 .umenu>summary::-webkit-details-marker{display:none}.umenu[open]>summary{outline:2px solid var(--acc);outline-offset:2px}
 .upop{position:absolute;right:0;top:calc(100% + 8px);z-index:60;min-width:280px;word-break:keep-all;background:var(--card);border:1px solid var(--line);
@@ -1358,7 +1360,7 @@ class Viewer:
         """프로필 사진이 있으면 사진, 없으면 아이디 첫 글자 동그라미(안쪽 내용만)."""
         if user.avatar:
             return f'<img src="/notes/avatar?v={user.avatar}" alt="">'
-        return html.escape(user.username[:1].upper())
+        return html.escape(user.display[:1].upper())
 
     def _user_menu(self, user, sid: str) -> str:
         """프로필 동그라미를 누르면 여는 작은 창: 계정 정보, 설정, (관리), 로그아웃. 로그아웃은 이 안에서만 누른다."""
@@ -1370,10 +1372,10 @@ class Viewer:
         if getattr(user, "admin", False):
             roles.insert(0, "관리자")
         admin = (f'<a href="/admin">{I_USERS}사이트 관리</a>' if getattr(user, "admin", False) else "")
-        return (f'<details class="umenu"><summary class="avatar" aria-label="내 계정 메뉴" title="{e(user.username)}" '
+        return (f'<details class="umenu"><summary class="avatar" aria-label="내 계정 메뉴" title="{e(user.display)}" '
                 f'data-key="Alt+Comma">{self._avatar(user)}</summary>'
                 f'<div class="upop" role="menu"><div class="uinfo"><span class="avatar big">{self._avatar(user)}</span>'
-                f'<div><b>{e(user.username)}</b><small>공간 {e(self._space_label(user))} · 권한 {e(grade)}</small>'
+                f'<div><b>{e(user.display)}</b>{f"<small>@{e(user.username)}</small>" if user.nickname else ""}<small>공간 {e(self._space_label(user))} · 권한 {e(grade)}</small>'
                 f'<small>{" · ".join(roles)}</small></div></div>'
                 f'<a href="/notes/settings">{I_GEAR}설정</a><a href="/notes/lint">{I_CHECK}볼트 점검</a>{admin}'
                 f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
@@ -1851,13 +1853,17 @@ class Viewer:
         rm = ('<button class="gh" name="action" value="remove">사진 지우기</button>' if user.avatar else "")
         prof = (f'<section class="setbox" id="profile"><h2>내 계정</h2>{notice if qp.get("at") == "profile" else ""}'
                 f'<div class="prof"><span class="avatar">{self._avatar(user)}</span>'
-                f'<div class="pinfo"><b>{e(user.username)}</b><small>공간 {e(self._space_label(user))} · 권한 '
+                f'<div class="pinfo"><b>{e(user.display)}</b><small>아이디 {e(user.username)} · 공간 {e(self._space_label(user))} · 권한 '
                 f'{e(grade.get(user.grade, user.grade))} · AI 연결 {e(grade.get(user.mcp_grade, user.mcp_grade))}'
                 f'{" · 관리자" if user.admin else ""}</small></div>'
                 f'<form method="post" action="/notes/settings/avatar" enctype="multipart/form-data" class="avform">{csrf}'
                 '<label class="gh upl">사진 고르기<input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/*"></label>'
                 f'<button class="pri" name="action" value="upload">올리기</button>{rm}</form></div>'
-                '<p class="tiny">정사각형으로 잘라 256px로 줄여 올려요. 위 메뉴의 동그라미에 보여요.</p></section>')
+                '<p class="tiny">정사각형으로 잘라 256px로 줄여 올려요. 위 메뉴의 동그라미에 보여요.</p>'
+                f'<form method="post" action="/notes/settings/profile" class="nickf">{csrf}'
+                f'<label for="nick">닉네임</label><input id="nick" name="nickname" value="{e(user.nickname)}" maxlength="20" '
+                f'placeholder="{e(user.username)}"><button class="pri">저장</button></form>'
+                '<p class="tiny">화면에 보이는 이름이에요. 비워 두면 아이디가 보여요. 로그인은 계속 아이디로 해요.</p></section>')
         if qp.get("at") == "profile":
             notice = ""
         main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}
@@ -1888,6 +1894,22 @@ class Viewer:
             "Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; sandbox", "Cross-Origin-Resource-Policy": "same-origin",
             "Content-Disposition": 'inline; filename="avatar"'})
+
+    async def profile_save(self, request: Request) -> Response:
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes/settings")
+        form = await request.form(max_files=0, max_fields=4, max_part_size=4096)
+        if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
+            q = {"err": "요청이 만료됐습니다. 다시 시도해 주세요."}
+        else:
+            try:
+                nick = self.r.accounts.set_nickname(user.username, str(form.get("nickname", "")))
+                q = {"ok": f"닉네임: {nick}" if nick else "닉네임을 지웠어요(아이디로 보여요)."}
+            except ValueError as ex:
+                q = {"err": str(ex)}
+        q["at"] = "profile"
+        return RedirectResponse(f"/notes/settings?{urlencode(q)}#profile", status_code=303)
 
     async def avatar_save(self, request: Request) -> Response:
         from .accounts import AVATAR_MAX, avatar_type
@@ -2047,6 +2069,7 @@ class Viewer:
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
         server.custom_route("/notes/settings/avatar", methods=["POST"], include_in_schema=False)(self.avatar_save)
+        server.custom_route("/notes/settings/profile", methods=["POST"], include_in_schema=False)(self.profile_save)
 
 
 # 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 점 끌기(놓은 자리 고정, 이웃이 따라옴)·정렬(원형·동심원·종류별·격자), 빈 곳 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)

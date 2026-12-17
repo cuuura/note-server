@@ -140,7 +140,9 @@ class AdminPage:
             sub = (f"에이전트 이름 {html.escape(u.agent)} · 만든 날 {_day(u.created, self.spaces.settings.tz)}"
                    + (f" · 연결된 앱 {apps}" if apps else ""))
             return (f'<a class="card{" off" if u.disabled else ""}" href="/admin/user?u={quote(u.username)}">'
-                    f'<div class="urow"><b>{html.escape(u.username)}</b>{self._pills(u, self.acc.has_dav(u.username))}</div>'
+                    f'<div class="urow"><b>{html.escape(u.username)}</b>'
+                    + (f'<span class="tiny">{html.escape(u.nickname)}</span>' if u.nickname else "")
+                    + f'{self._pills(u, self.acc.has_dav(u.username))}</div>'
                     f'<div class="tiny">{sub}</div></a>')
 
         people = [u for u in users if u.reviewer]

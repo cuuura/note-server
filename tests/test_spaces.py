@@ -526,6 +526,15 @@ def test_account_menu_and_avatar(vault_dir, tmp_path):
     assert me.get("/notes/avatar").headers["x-content-type-options"] == "nosniff"
     me.post("/notes/settings/avatar", data={"csrf": csrf, "action": "remove"})
     assert me.get("/notes/avatar").status_code == 404
+    # 닉네임: 화면 이름만 바뀌고 로그인 아이디는 그대로
+    r = me.post("/notes/settings/profile", data={"csrf": csrf, "nickname": "  재성\x07 <b>  "})
+    assert "닉네임: 재성 &lt;b&gt;" in r.text and acc.get_user("me").nickname == "재성 <b>"
+    page = me.get("/notes").text
+    assert "<b>재성 &lt;b&gt;</b><small>@me</small>" in page and ">재</summary>" in page
+    r = me.post("/notes/settings/profile", data={"csrf": csrf, "nickname": "가" * 21})
+    assert "20자까지" in r.text
+    me.post("/notes/settings/profile", data={"csrf": csrf, "nickname": ""})
+    assert acc.get_user("me").display == "me"
     # 볼트 안 '그림' 중 이름만 그림인 파일은 내보내지 않는다
     (vault_dir / "10-notes").mkdir(exist_ok=True)
     (vault_dir / "10-notes" / "x.png").write_bytes(b"<html><script>alert(1)</script>")

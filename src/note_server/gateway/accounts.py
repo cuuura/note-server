@@ -119,6 +119,11 @@ class User:
     created: float = 0.0
     mcp_grade: str = "draft"  # 사람 계정을 AI 앱(MCP)으로 연결할 때의 등급
     avatar: int = 0  # 프로필 사진 버전(바꿀 때마다 오름). 0이면 사진 없음(첫 글자 동그라미)
+    nickname: str = ""  # 화면에 보이는 이름(비면 아이디). 로그인·작성자 기록에는 쓰지 않는다
+
+    @property
+    def display(self) -> str:
+        return self.nickname or self.username
 
     @property
     def ai_name(self) -> str:
@@ -149,6 +154,8 @@ class Accounts:
         if "avatar" not in cols:  # 프로필 사진(작게 줄인 이미지 바이트)과 버전
             self.db.execute("alter table users add column avatar blob")
             self.db.execute("alter table users add column avatar_ver integer not null default 0")
+        if "nickname" not in cols:
+            self.db.execute("alter table users add column nickname text not null default ''")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -274,12 +281,12 @@ class Accounts:
         self.revoke_user_tokens(username)
         self._x("delete from users where username=?", (username,))
 
-    _COLS = "username, grade, agent, disabled, reviewer, space, admin, created, mcp_grade, avatar_ver"
+    _COLS = "username, grade, agent, disabled, reviewer, space, admin, created, mcp_grade, avatar_ver, nickname"
 
     @staticmethod
     def _row(r: tuple) -> User:
         return User(r[0], r[1], r[2], bool(r[3]), bool(r[4]), r[5] or "", bool(r[6]), r[7] or 0.0, r[8] or "draft",
-                    r[9] or 0)
+                    r[9] or 0, r[10] or "")
 
     def get_user(self, username: str) -> User | None:
         r = self._x(f"select {self._COLS} from users where username=?", (username,))
@@ -296,6 +303,15 @@ class Accounts:
             raise ValueError("사진은 PNG·JPEG·WebP, 300KB 이하만 됩니다.")
         self._x("update users set avatar=?, avatar_ver=? where username=?",
                 (data, (int(time.time() * 1000) % 2_000_000_000) if data else 0, username))
+
+    def set_nickname(self, username: str, nickname: str) -> str:
+        """화면 이름을 바꾼다. 앞뒤 공백·제어 문자는 빼고 20자까지. 빈 값이면 아이디로 돌아간다."""
+        self._require(username)
+        nick = " ".join("".join(c for c in nickname if c.isprintable()).split())
+        if len(nick) > 20:
+            raise ValueError("닉네임은 20자까지입니다.")
+        self._x("update users set nickname=? where username=?", (nick, username))
+        return nick
 
     def get_avatar(self, username: str) -> bytes | None:
         r = self._x("select avatar from users where username=?", (username,))
