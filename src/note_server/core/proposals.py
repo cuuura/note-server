@@ -32,6 +32,7 @@ class Proposal:
     decided_by: str = ""
     decided: str = ""
     comment: str = ""
+    base_text: str = ""  # 제안할 때의 노트 원문. 그 뒤 노트가 바뀌면 이것을 기준으로 바뀐 점만 다시 얹는다
 
     @classmethod
     def new(cls, **kw) -> Proposal:
@@ -61,7 +62,8 @@ class ProposalStore:
     def get(self, pid: str) -> Proposal | None:
         try:
             data = json.loads(self._file(pid).read_text(encoding="utf-8"))
-            return Proposal(**data)
+            known = Proposal.__dataclass_fields__
+            return Proposal(**{k: v for k, v in data.items() if k in known})
         except (ValueError, OSError, TypeError):
             return None
 

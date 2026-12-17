@@ -170,3 +170,63 @@ def test_proposal_reject_and_stale(vault, full, vault_dir, tmp_path):
         raise AssertionError
     except NoteError as e:
         assert e.code == "conflict"
+
+
+def test_proposal_rebases_onto_changed_note(vault, full, vault_dir, tmp_path):
+    """제안 뒤 노트가 바뀌어도(번호 채우기, 다른 섹션 편집) 겹치지 않으면 최신 노트 위에 반영한다."""
+    from note_server.core.errors import NoteError
+    from note_server.core.numbers import without_number
+
+    path, _ = _verified(vault, full)
+    f = vault_dir / path
+    # 번호 붙기 전 상태에서 제안했다고 친다
+    bare = without_number(f.read_text(encoding="utf-8"))
+    f.write_text(bare, encoding="utf-8")
+    from note_server.core.note import version_hash
+    ver0 = version_hash(bare.encode("utf-8"))
+    vault.propose_edit(full, note=path, base_hash=ver0, reason="속성 추가",
+                       properties={"project": "[[어떤 프로젝트]]"}, sections={"참고": "새 참고"})
+    p = vault.pending_proposals()[0]
+    # 그 뒤 번호가 붙고, 사람이 다른 섹션을 고쳤다
+    from note_server.core.numbers import with_number
+
+    f.write_text(with_number(bare, 77), encoding="utf-8")
+    base_text, p.base_text = p.base_text, ""  # 원문을 안 가진 예전 제안: 번호만 뺀 글로 기준을 찾는다
+    assert vault.proposal_target(p)[1] is not None
+    p.base_text = base_text
+    changed = with_number(bare, 77).replace("## 절차\n\n", "## 절차\n\n0. 사전 점검\n", 1)
+    assert changed != with_number(bare, 77)
+    f.write_text(changed, encoding="utf-8")
+
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    pp = c.get("/review/proposal", params={"id": p.id}).text
+    assert "겹치지 않아서" in pp and "어떤 프로젝트" in pp
+    assert "dl del" not in pp  # 번호 줄을 지우는 것처럼 보이지 않는다
+    c.post("/review/proposal", data={"csrf": _csrf(pp), "id": p.id, "action": "apply"})
+    out = f.read_text(encoding="utf-8")
+    assert "number: 77" in out and "0. 사전 점검" in out and "새 참고" in out and "어떤 프로젝트" in out
+    assert vault.pending_proposals() == []
+
+    # 같은 곳을 다르게 고쳤으면 반영하지 않는다
+    ver2 = vault.read(path)["version"]
+    vault.propose_edit(full, note=path, base_hash=ver2, reason="참고 바꿈", sections={"참고": "제안 쪽"})
+    p2 = vault.pending_proposals()[0]
+    f.write_text(f.read_text(encoding="utf-8").replace("새 참고", "사람 쪽"), encoding="utf-8")
+    pp = c.get("/review/proposal", params={"id": p2.id}).text
+    assert "같은 곳이 바뀌어" in pp
+    try:
+        vault.decide_proposal("me", pid=p2.id, action="apply")
+        raise AssertionError
+    except NoteError as e:
+        assert e.code == "conflict"
+
+
+def test_merge_lines():
+    from note_server.core.merge import merge_lines
+
+    base = ["a", "b", "c", "d", "e"]
+    assert merge_lines(base, ["a", "X", "c", "d", "e"], ["a", "b", "c", "d", "Y"]) == ["a", "X", "c", "d", "Y"]
+    assert merge_lines(base, ["a", "X", "c", "d", "e"], ["a", "Z", "c", "d", "e"]) is None
+    assert merge_lines(base, ["a", "X", "c", "d", "e"], ["a", "X", "c", "d", "e"]) == ["a", "X", "c", "d", "e"]
+    assert merge_lines(base, ["a", "b", "c", "d", "e", "f"], ["0", "a", "b", "c", "d", "e"]) == ["0", "a", "b", "c", "d", "e", "f"]

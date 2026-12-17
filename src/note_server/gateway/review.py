@@ -261,24 +261,27 @@ class ReviewApp:
             return self.ui(request, user, "없는 제안", '<div class="inner"><p class="empty">처리할 수정 제안이 없습니다. '
                            '이미 처리됐을 수 있어요.</p><a href="/review">돌아가기</a></div>', tab="review", status=404)
         try:
-            _, full = vault._resolve(p.path)
-            current = full.read_text(encoding="utf-8")
+            current, target = vault.proposal_target(p)
         except (OSError, NoteError):
-            current = ""
+            current, target = "", None
         from ..core.note import version_hash
 
         changed = bool(current) and version_hash(current.encode("utf-8")) != p.base_version
         err = f'<p class="flash err">{html.escape(error)}</p>' if error else ""
-        warn = ('<p class="flash err">제안한 뒤에 노트가 바뀌어 그대로 반영할 수 없어요. 반려하면 에이전트가 다시 제안해요.</p>'
-                if changed and p.state == "pending" else "")
+        warn = ""
+        if changed and p.state == "pending":
+            warn = ('<p class="flash ok">제안한 뒤에 노트가 바뀌었지만 겹치지 않아서, 제안이 고친 부분만 최신 노트에 얹어 보여 드려요.</p>'
+                    if target is not None else
+                    '<p class="flash err">제안한 뒤에 노트의 같은 곳이 바뀌어 반영할 수 없어요. 반려하면 에이전트가 다시 제안해요.</p>')
+        after = target if target is not None else p.text
         main = (f'<div class="inner"><a class="crumb" href="/review">← 승인 대기</a>{err}{warn}'
                 f'<h1 class="title">{html.escape(p.title)}</h1>'
                 f'<div class="meta"><span class="pill verified">수정 제안</span><span>{html.escape(p.author)}</span>'
                 f'<span>{html.escape(_ago(p.created))}</span><span>{html.escape(p.path)}</span></div>'
                 f'<div class="reason"><b>고치는 이유</b><p>{html.escape(p.reason)}</p></div>'
-                f'<h2 class="sub">바뀌는 부분</h2>{_diff_html(current, p.text)}'
+                f'<h2 class="sub">바뀌는 부분</h2>{_diff_html(current, after)}'
                 f'<details class="props"><summary>반영 뒤 전체 보기</summary><article class="body">'
-                f'{md_render(_parse_body(p.text))}</article></details></div>')
+                f'{md_render(_parse_body(after))}</article></details></div>')
         if p.state == "pending":
             hidden = (f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
                       f'<input type="hidden" name="id" value="{html.escape(p.id)}">')

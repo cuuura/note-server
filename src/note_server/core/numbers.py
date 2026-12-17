@@ -59,3 +59,13 @@ def with_number(text: str, n: int) -> str:
         else:
             new_fm = f"number: {n}"
     return text[: m.start(1)] + new_fm + text[m.end(1):]
+
+
+def without_number(text: str) -> str:
+    """with_number의 반대: 프론트매터의 number 줄만 뺀다(나머지 서식은 그대로)."""
+    m = _FM.match(text)
+    if not m:
+        return text
+    fm, nl = m.group(1), m.group(2)
+    kept = [ln for ln in fm.split(nl) if not _NUM_LINE.fullmatch(ln.rstrip("\r"))]
+    return text[: m.start(1)] + nl.join(kept) + text[m.end(1):]

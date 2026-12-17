@@ -21,7 +21,8 @@ from .checks import check_note, check_title
 from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
-from .numbers import number_ref, numbered, read_number, with_number
+from .merge import rebase
+from .numbers import number_ref, numbered, read_number, with_number, without_number
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .schedule_settings import ScheduleSettings, holidays_between
 from .schedule import (
@@ -1102,13 +1103,57 @@ class Vault:
                 raise NoteError("no_change", "제안한 내용이 지금 노트와 같습니다.")
             p = self.proposals.add(Proposal.new(
                 path=rel, author=agent.name, reason=reason, base_version=current, text=after,
-                created=self._now().isoformat(timespec="seconds"),
+                created=self._now().isoformat(timespec="seconds"), base_text=data.decode("utf-8"),
             ))
         return {"ok": True, "proposal": p.id, "path": rel, "state": "pending",
                 "message": "수정 제안을 남겼습니다. 사람이 승인 화면에서 반영하거나 반려합니다. 노트는 아직 그대로입니다."}
 
     def pending_proposals(self) -> list[Proposal]:
         return [p for p in self.proposals.all() if p.state == "pending"]
+
+    def proposal_target(self, p: Proposal) -> tuple[str, str | None]:
+        """(지금 노트 원문, 반영할 글). 제안 뒤 노트가 바뀌었으면 제안이 바꾼 부분만 지금 노트 위에 다시 얹는다.
+        같은 곳이 바뀌어 얹을 수 없거나 노트가 더는 검증됨이 아니면 반영할 글은 None."""
+        rel, full = self._resolve(p.path)
+        if not full.exists():
+            return "", None
+        data = full.read_bytes()
+        current = data.decode("utf-8", errors="replace")
+        if version_hash(data) == p.base_version:
+            return current, p.text
+        try:
+            if _parse(data, rel).properties.get("status") != "verified":
+                return current, None
+        except NoteError:
+            return current, None
+        base = self._proposal_base(p, rel, current)
+        if base is None:
+            return current, None
+        merged = rebase(base, current, p.text)
+        if merged is None or merged == current:
+            return current, None
+        return current, merged
+
+    def _proposal_base(self, p: Proposal, rel: str, current: str) -> str | None:
+        """제안할 때의 노트 원문. 예전 제안은 원문을 안 갖고 있어 번호만 빼 보거나 git 기록에서 찾는다."""
+        if p.base_text and version_hash(p.base_text.encode("utf-8")) == p.base_version:
+            return p.base_text
+        bare = without_number(current)
+        if version_hash(bare.encode("utf-8")) == p.base_version:
+            return bare
+        if not self.git:
+            return None
+        try:
+            revs = subprocess.run(["git", "-C", str(self.root), "log", "-n", "100", "--format=%H", "--", rel],
+                                  capture_output=True, text=True, check=True).stdout.split()
+            for rev in revs:
+                old = subprocess.run(["git", "-C", str(self.root), "show", f"{rev}:{rel}"],
+                                     capture_output=True, check=True).stdout
+                if version_hash(old) == p.base_version:
+                    return old.decode("utf-8")
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError):
+            return None
+        return None
 
     def decide_proposal(self, reviewer: str, *, pid: str, action: str, comment: str = "") -> dict[str, Any]:
         """사람이 수정 제안을 반영(apply)하거나 반려(reject)한다. 에이전트 도구에는 열지 않는다."""
@@ -1127,20 +1172,22 @@ class Vault:
             rel, full = self._resolve(p.path)
             if not full.exists():
                 raise NoteError("not_found", f"노트가 없습니다: {rel}")
-            if version_hash(full.read_bytes()) != p.base_version:
+            _, text = self.proposal_target(p)
+            if text is None:
                 raise NoteError(
-                    "conflict", "제안한 뒤에 노트가 바뀌어 그대로 반영할 수 없습니다. 반려하고 에이전트에게 다시 제안받으세요.",
+                    "conflict", "제안한 뒤에 노트가 바뀌었고 제안과 같은 곳이 바뀌어 반영할 수 없습니다. "
+                                "반려하고 에이전트에게 다시 제안받으세요.",
                 )
-            n = _parse(p.text.encode("utf-8"), rel)
+            n = _parse(text.encode("utf-8"), rel)
             n.properties["updated"] = now
             self._validate(n)
             reason = p.reason.splitlines()[0][:80]
             version = self._write(rel, full, n.render(), who, f"수정 제안 반영: {rel} ({p.author}: {reason})")
             self.proposals.remove(p.id)
-            for other in self.proposals.for_note(rel):  # 같은 노트의 다른 대기 제안은 이제 낡았다
-                if other.state == "pending":
+            for other in self.proposals.for_note(rel):  # 같은 노트의 다른 대기 제안: 겹치지 않으면 그대로 둔다
+                if other.state == "pending" and self.proposal_target(other)[1] is None:
                     other.state, other.decided_by, other.decided = "stale", reviewer, now
-                    other.comment = "다른 제안이 먼저 반영돼 노트가 바뀌었습니다. 다시 읽고 제안하세요."
+                    other.comment = "다른 제안이 먼저 반영돼 같은 곳이 바뀌었습니다. 다시 읽고 제안하세요."
                     self.proposals.save(other)
         return {"ok": True, "path": rel, "state": "applied", "version": version,
                 "status": n.properties.get("status")}
