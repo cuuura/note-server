@@ -268,6 +268,13 @@ class Index:
                 for p, t, ty, s, sm, u, no in self._db.execute(q, args)
             ]
 
+    def titles_with_customer(self, folder: str) -> list[tuple[str, list[str]]]:
+        """폴더 안 노트의 (제목, 고객사 목록). 일정 폼의 프로젝트 고르기 칸용."""
+        q = "SELECT title, customer FROM meta WHERE sealed=0 AND path LIKE ? ORDER BY title"
+        with self._lock:
+            return [(t, [c for c in (cu or "").split(",") if c])
+                    for t, cu in self._db.execute(q, (folder.rstrip("/") + "/%",))]
+
     def list(self, *, type: str | None = None, folder: str | None = None) -> list[dict]:
         q = "SELECT path, title, type, status, number FROM meta WHERE sealed=0"
         args: list[Any] = []

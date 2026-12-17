@@ -129,6 +129,80 @@ document.addEventListener('keydown', e => {
   if (saved) { const r = document.getElementById(saved); if (r) r.checked = true; }
   rs.forEach(r => r.addEventListener('change', () => { try { localStorage.setItem('tree-view', r.id); } catch (e) {} }));
 })();
+// 고르기 칸(일정 편집의 프로젝트): 글자를 넣으면 목록을 거르고, 설정에 따라 고객사별로 묶어 보인다.
+// 데이터: <script type="application/json" id="..."> {items:[{t:제목, c:[고객사]}], group:true|false}
+(function () {
+  document.querySelectorAll('input.combo-in[data-combo]').forEach(inp => {
+    const src = document.getElementById(inp.dataset.combo); if (!src) return;
+    let data; try { data = JSON.parse(src.textContent); } catch (e) { return; }
+    const items = data.items || [], group = !!data.group, form = inp.form;
+    const cust = form && form.querySelector('input[name=customer]');
+    const box = document.createElement('ul'); box.className = 'combo-list'; box.setAttribute('role', 'listbox');
+    box.id = inp.dataset.combo + '-list'; inp.setAttribute('aria-controls', box.id); box.hidden = true;
+    inp.parentNode.appendChild(box);
+    let opts = [], cur = -1;
+    const norm = v => (v || '').toLowerCase().replace(/\s+/g, '');
+    function match(it, terms) {
+      const hay = norm(it.t) + '\n' + norm(it.c.join(' '));
+      return terms.every(t => hay.includes(t));
+    }
+    function li(cls, text) { const el = document.createElement('li'); el.className = cls; el.textContent = text; return el; }
+    function render() {
+      const terms = (inp.value || '').toLowerCase().split(/\s+/).filter(Boolean).map(norm);
+      // 이미 고른 값과 똑같으면 전체를 보여 준다(다른 걸 고르려고 열었을 때)
+      const exact = items.some(it => it.t === inp.value);
+      const hit = (exact ? items : items.filter(it => match(it, terms)));
+      box.innerHTML = ''; opts = []; cur = -1;
+      let groups;
+      if (group) {
+        const m = new Map();
+        hit.forEach(it => (it.c.length ? it.c : ['']).forEach(c => { if (!m.has(c)) m.set(c, []); m.get(c).push(it); }));
+        const mine = cust ? cust.value.trim() : '';
+        groups = [...m.entries()].sort((a, b) =>
+          (b[0] === mine) - (a[0] === mine) || (!a[0]) - (!b[0]) || a[0].localeCompare(b[0], 'ko'));
+      } else groups = [[null, hit]];
+      let n = 0;
+      for (const [c, list] of groups) {
+        if (n >= 300) break;
+        if (c !== null) box.appendChild(li('combo-g', c || '고객사 없음'));
+        for (const it of list) {
+          if (n++ >= 300) break;
+          const el = li('combo-o', ''), nm = document.createElement('span'); nm.textContent = it.t; el.appendChild(nm);
+          el.setAttribute('role', 'option'); el.id = box.id + '-' + opts.length;
+          if (c === null && it.c.length) { const s = document.createElement('small'); s.textContent = it.c.join(', '); el.appendChild(s); }
+          el.addEventListener('mousedown', ev => { ev.preventDefault(); pick(it); });
+          box.appendChild(el); opts.push([el, it]);
+        }
+      }
+      if (!opts.length) box.appendChild(li('combo-none', items.length ? '맞는 프로젝트가 없어요. 적은 이름 그대로 저장돼요.' : '프로젝트 노트가 아직 없어요.'));
+      open(true);
+    }
+    function open(on) { box.hidden = !on; inp.setAttribute('aria-expanded', on ? 'true' : 'false'); if (!on) inp.removeAttribute('aria-activedescendant'); }
+    function move(d) {
+      if (!opts.length) return;
+      if (cur >= 0) opts[cur][0].classList.remove('on');
+      cur = (cur + d + opts.length) % opts.length;
+      const el = opts[cur][0]; el.classList.add('on'); el.scrollIntoView({block: 'nearest'});
+      inp.setAttribute('aria-activedescendant', el.id);
+    }
+    function pick(it) {
+      inp.value = it.t; open(false);
+      if (cust && !cust.value.trim() && it.c.length === 1) cust.value = it.c[0];
+    }
+    inp.addEventListener('focus', render);
+    inp.addEventListener('click', () => { if (box.hidden) render(); });
+    inp.addEventListener('input', render);
+    inp.addEventListener('blur', () => open(false));
+    inp.addEventListener('keydown', ev => {
+      if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault(); if (box.hidden) render(); move(ev.key === 'ArrowDown' ? 1 : -1);
+      } else if (ev.key === 'Enter' && !box.hidden && cur >= 0) {
+        ev.preventDefault(); pick(opts[cur][1]);
+      } else if (ev.key === 'Escape' && !box.hidden) { ev.preventDefault(); ev.stopPropagation(); open(false); }
+    });
+  });
+})();
 // 단축키: data-key="Ctrl+Space" 같은 표시가 붙은 요소를 누르거나 고른다.
 // Ctrl·Alt·Ctrl+Alt를 누르고 있으면 지금 화면에 보이는 요소 옆에 그 조합의 단축키를 띄운다.
 (function () {
@@ -920,6 +994,14 @@ a.gh:hover,a.pri:hover{text-decoration:none;filter:brightness(.97)}
 .tform .frow>label{padding-top:8px;font-size:14px;font-weight:500}.tform .frow>div{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .tform .frow input:not([type=checkbox]):not([type=date]):not([type=time]){flex:1;min-width:200px}
 .tform .frow small{flex-basis:100%;margin:0}.tform .chk,.crow .chk{display:inline-flex;gap:6px;align-items:center;font-size:14px}
+.combo{position:relative;flex:1;min-width:200px;display:flex}.combo input{width:100%}
+.combo-list{position:absolute;z-index:30;top:calc(100% + 4px);left:0;right:0;max-height:320px;overflow:auto;margin:0;padding:4px 0;
+list-style:none;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px #0002}
+.combo-list li{padding:7px 12px;font-size:14px}.combo-o{cursor:pointer;display:flex;gap:8px;align-items:baseline}.combo-o span{flex:1;min-width:0}
+.tform .combo-o small{flex:0 0 auto;margin:0 0 0 auto;color:var(--mut);font-size:12px;white-space:nowrap}
+.combo-o:hover,.combo-o.on{background:var(--soft)}.combo-g{font-size:12px!important;font-weight:600;color:var(--mut);
+padding:8px 12px 3px!important;position:sticky;top:-4px;background:var(--card)}.combo-g~.combo-o{padding-left:20px}
+.combo-none{color:var(--mut)}
 .tform .fbar{margin-top:20px}.tform .sec{margin:22px 0 10px}
 .sched-set .card{margin:0 0 16px;padding:16px 18px;box-shadow:none}.sched-set h3{margin:0 0 10px}.sched-set .row{justify-content:flex-start;gap:8px}
 .sched-set select{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--card);color:inherit;font:inherit}

@@ -127,3 +127,24 @@ def test_note_view_task_has_edit_and_korean_values(vault, full, tmp_path):
     page = c.get("/notes/view", params={"path": r["path"]}).text
     assert "일정 편집" in page and "/schedule/edit?path=" in page
     assert "진행 중" in page and "중요" in page and f"#{r['number']}" in page
+
+
+def test_project_picker_filter_data_and_group_setting(vault, full, tmp_path):
+    import json
+
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/schedule"})
+    page = c.get("/schedule/edit").text
+    data = json.loads(re.search(r'<script type="application/json" id="proj-data">(.*?)</script>', page).group(1))
+    assert data["group"] is False  # 기본은 꺼짐
+    assert {"t": "A사 차세대 시스템 구축", "c": ["A사"]} in data["items"]
+    assert 'data-combo="proj-data"' in page and 'list="dl-proj"' not in page
+    s = c.get("/notes/settings").text
+    assert "고객사별로 묶어 보기" in s and 'name="by_customer" value="1">' in s
+    csrf = re.search(r'name="csrf" value="([^"]+)"', s).group(1)
+    c.post("/schedule/settings", data={"csrf": csrf, "action": "project_view", "by_customer": "1"})
+    assert vault.sched.project_by_customer is True
+    page = c.get("/schedule/edit").text
+    assert '"group": true' in page
+    c.post("/schedule/settings", data={"csrf": csrf, "action": "project_view"})
+    assert vault.sched.project_by_customer is False

@@ -1,4 +1,5 @@
-"""공간(회원)별 일정 설정: 거주 국가(공휴일), 업무 구분 목록(이름·색), 업무 번호 카운터.
+"""공간(회원)별 일정 설정: 거주 국가(공휴일), 업무 구분 목록(이름·색), 업무 번호 카운터,
+프로젝트 칸을 고객사별로 묶어 보일지.
 
 볼트 안 `.note-server/schedule.json`에 둔다(노트가 아니라 색인·동기화 대상이 아니다).
 공휴일은 `holidays` 라이브러리(대체공휴일·선거일 포함)로 계산한다.
@@ -115,6 +116,17 @@ class ScheduleSettings:
         d["country"] = code
         self.save(d)
         return code
+
+    # --- 일정 폼: 프로젝트 칸을 고객사별로 묶어 보기(기본 꺼짐) ---
+    @property
+    def project_by_customer(self) -> bool:
+        return bool(self.load().get("project_by_customer"))
+
+    def set_project_by_customer(self, on: bool) -> bool:
+        d = self.load()
+        d["project_by_customer"] = bool(on)
+        self.save(d)
+        return bool(on)
 
     # --- 업무 구분 ---
     def categories(self) -> list[dict[str, str]]:

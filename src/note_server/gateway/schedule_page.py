@@ -19,6 +19,7 @@ from ..core.schema import CUSTOMERS, DUE_BASIS_KO, PRIORITY_KO, PROJECTS, TASK_P
 from ..core.schedule_settings import country_name, supported_countries
 from ..core.vault import Agent
 from .review import COOKIE, ReviewApp, _csrf
+from .viewer import _json_attr
 
 STATE_KO = {"todo": "할 일", "doing": "진행 중", "hold": "보류", "done": "끝남"}
 ACTIONS = {"done": "완료", "doing": "진행 중", "todo": "할 일로", "hold": "보류",
@@ -99,7 +100,7 @@ I_GEAR = _ICO.format('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0
 
 
 def settings_forms(vault, sid: str) -> str:
-    """회원 설정 화면에 넣는 일정 설정(거주 국가·업무 구분). 값은 공간(볼트)에 저장돼 모든 기기에 같다."""
+    """회원 설정 화면에 넣는 일정 설정(거주 국가·프로젝트 고르기·업무 구분). 값은 공간(볼트)에 저장돼 모든 기기에 같다."""
     e = html.escape
     csrf = f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
     act = 'method="post" action="/schedule/settings" class="card"'
@@ -125,7 +126,14 @@ def settings_forms(vault, sid: str) -> str:
             '<div class="row"><button class="pri" name="action" value="categories">저장</button></div>'
             '<p class="tiny">이름을 바꾸면 그 구분을 쓰던 일정도 함께 바뀌어요. 다른 구분과 같은 이름으로 바꾸면 합쳐져요. '
             '끝나지 않은 일정이 쓰는 구분은 뺄 수 없어요. 30개까지.</p></form>')
-    return country + cats
+    on = vault.sched.project_by_customer
+    projview = (f'<form {act}><h3>프로젝트 고르기</h3>{csrf}'
+                f'<label class="tgl"><input type="checkbox" name="by_customer" value="1"{" checked" if on else ""}>'
+                '<span class="sw" aria-hidden="true"></span><span><b>고객사별로 묶어 보기</b>'
+                '<small>일정 편집의 프로젝트 칸 목록을 프로젝트 노트의 고객사로 묶어 보여 줘요. 고객사 칸에 적은 고객사가 '
+                '맨 위에 와요. 끄면 이름순 한 목록이에요. 어느 쪽이든 글자를 넣으면 목록이 걸러져요.</small></span></label>'
+                '<div class="row"><button class="pri" name="action" value="project_view">저장</button></div></form>')
+    return country + projview + cats
 
 
 class SchedulePage:
@@ -490,9 +498,15 @@ class SchedulePage:
         title = (row("제목", f'<input name="title" value="{v("title")}" required maxlength="200" '
                             'placeholder="고객사 + 대상 + 할 일 (예: A사 정기 점검)">') if new else "")
         dl = ('<datalist id="dl-cust">' + "".join(f'<option value="{e(t)}">' for t in self._titles(vault, CUSTOMERS))
-              + '</datalist><datalist id="dl-proj">' + "".join(f'<option value="{e(t)}">' for t in self._titles(vault, PROJECTS))
               + '</datalist><datalist id="dl-all">' + "".join(f'<option value="{e(t)}">' for t in self._titles(vault))
               + "</datalist>")
+        # 프로젝트 칸: 글자를 넣으면 거르는 목록(app.js). 설정에서 켜면 고객사별로 묶어 보인다
+        try:
+            projs = [{"t": t, "c": c} for t, c in vault.index.titles_with_customer(PROJECTS)][:3000]
+        except Exception:  # noqa: BLE001
+            projs = []
+        dl += ('<script type="application/json" id="proj-data">'
+               + _json_attr({"items": projs, "group": vault.sched.project_by_customer}) + "</script>")
         err = f'<p class="flash err">{e(error)}</p>' if error else ""
         return (f'<form method="post" action="/schedule/edit" class="tform">{err}'
                 f'<input type="hidden" name="csrf" value="{_csrf(sid)}"><input type="hidden" name="path" value="{e(path)}">'
@@ -516,7 +530,9 @@ class SchedulePage:
                       '<a href="/notes/settings#sched">구분 목록 고치기</a>')
                 + row("담당", f'<input name="owner" value="{v("owner")}" placeholder="본인은 나">')
                 + row("고객사", f'<input name="customer" value="{e(cust)}" list="dl-cust" placeholder="기존 고객사 노트">')
-                + row("프로젝트", f'<input name="project" value="{e(proj)}" list="dl-proj" placeholder="기존 프로젝트 노트">')
+                + row("프로젝트", f'<div class="combo"><input name="project" value="{e(proj)}" class="combo-in" '
+                                 'data-combo="proj-data" autocomplete="off" role="combobox" aria-autocomplete="list" '
+                                 'aria-expanded="false" placeholder="기존 프로젝트 노트 (입력해서 찾기)"></div>')
                 + row("관련 노트", f'<input name="related_add" list="dl-all" placeholder="노트 이름 찾아 넣기">'
                                  f'<textarea name="related" rows="3" placeholder="한 줄에 하나">{e(rel)}</textarea>',
                       "위 칸에서 고른 노트는 저장할 때 아래 목록에 더해져요.")
@@ -654,6 +670,9 @@ class SchedulePage:
         if action == "country":
             code = vault.sched.set_country(str(form.get("country", "")))
             return f"공휴일: {country_name(code) or '표시 안 함'}"
+        if action == "project_view":
+            on = vault.sched.set_project_by_customer(bool(form.get("by_customer")))
+            return "프로젝트 목록: " + ("고객사별로 묶어 보기" if on else "이름순 한 목록")
         if action != "categories":
             raise ValueError("알 수 없는 동작입니다.")
         olds, names, colors = form.getlist("old"), form.getlist("name"), form.getlist("color")
