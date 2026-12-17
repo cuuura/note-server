@@ -145,7 +145,7 @@ def test_web_inbox_delete_and_again(vault, full, vault_dir, tmp_path):
     c = _client(vault, tmp_path)
     c.post("/review/login", data={"username": "me", "password": PW})
     view = c.get("/notes/view", params={"path": rel}).text
-    assert "/notes/again?" in view
+    assert "/notes/again?" in view and "/collect/recheck?" in view
     page = c.get("/notes/again", params={"path": rel}).text
     version = re.search(r'name="version" value="([^"]+)"', page).group(1)
     c.post("/notes/again", data={"csrf": _csrf(page), "path": rel, "version": version, "comment": "다시 봐 줘"})

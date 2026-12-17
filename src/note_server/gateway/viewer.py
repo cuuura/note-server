@@ -1761,7 +1761,8 @@ class Viewer:
                 + (f"<span>{when} 수정</span>" if when else "") + review
                 + (f'<a class="gh edx" href="/notes/edit?{nq}" data-key="Ctrl+E">편집</a>'
                    if self._editable(path) else "")
-                + (f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if path.startswith(INBOX + "/") else "")
+                + (f'<a class="gh" href="/collect/recheck?{nq}" title="원본을 로컬 AI로 다시 검사">AI 재검토</a>'
+                   f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if path.startswith(INBOX + "/") else "")
                 + f'<a class="gh delx" href="/notes/delete?{nq}">삭제</a>')
         no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
                    if data.get("number") else "")

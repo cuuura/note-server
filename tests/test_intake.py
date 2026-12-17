@@ -232,3 +232,63 @@ def test_collect_popup_form_auto_kind_and_json(vault, full, vault_dir, tmp_path)
     assert r.status_code == 400 and not r.json()["ok"]
     r = c.post("/collect", headers=js, data={"csrf": "x", "memo": "a"})
     assert r.status_code == 400
+
+
+class _Recheck(_Judge):
+    """켜진 로컬 AI 흉내: 규칙이 못 찾는 사내 계정명을 찾는다."""
+
+    def ping(self):
+        return True
+
+    def find(self, text, allow):
+        return {"Kestrel": "key"} if "Kestrel" in text else {}
+
+
+def test_recheck_inbox_with_local_ai(vault, full, vault_dir, tmp_path):
+    """AI가 꺼진 채 들어간 수집물을 원본부터 다시 검사: 같은 경로·번호, 놓친 값을 가리고, 처리 상태는 그대로."""
+    app, _ = _app(vault, tmp_path)
+    memo = "배치 점검 메모\n배치 작업 코드명은 Kestrel 이고 매일 02시에 돈다."
+    res = app.process("me", memo, "", [])
+    rel = res["path"]
+    before = vault.read(rel)
+    assert "Kestrel" in before["body"] and before["properties"]["ai_check"] == "off"
+    c = TestClient(app.app(), base_url="http://localhost")
+    c.post("/collect/login", data={"username": "me", "password": PW})
+    page = c.get("/collect/recheck", params={"path": rel}).text
+    token = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    off = c.post("/collect/recheck", data={"csrf": token, "path": rel})
+    assert "로컬 AI가 설정되어 있지 않습니다" in off.text
+    app.checker = _Recheck()
+    r = c.post("/collect/recheck", data={"csrf": token, "path": rel}, follow_redirects=False)
+    assert r.status_code == 303
+    after = vault.read(rel)
+    assert after["path"] == rel and after["number"] == before["number"]
+    assert "Kestrel" not in after["body"] and "<KEY-" in after["body"]
+    p = after["properties"]
+    assert p["ai_check"] == "ok" and p["status"] == "new" and p["created"] == before["properties"]["created"]
+    assert p.get("ai_rechecked")
+    assert len(list((vault_dir / "00-inbox").glob("*.md"))) == 1
+
+
+def test_recheck_moves_whole_logic_to_private(vault, full, vault_dir, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    res = app.process("me", "핵심 로직: B사 정산 규칙\n금액에 수량을 곱하고 마지막에 반올림한다", "", [])
+    app.checker = _Recheck()
+    out = app.recheck_inbox("me", res["path"])
+    assert out["kind"] == "logic" and out["title"] == "B사 정산 규칙"
+    assert not (vault_dir / res["path"]).exists() and vault.trash()[0]["path"] == res["path"]
+    assert "반올림" in next((tmp_path / "private").rglob("B사 정산 규칙.md")).read_text(encoding="utf-8")
+
+
+def test_recheck_failed_runs_when_ai_is_back(vault, full, vault_dir, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    res = app.process("me", "배치 작업 코드명은 Kestrel 이다", "", [])
+    t = (vault_dir / res["path"]).read_text(encoding="utf-8").replace("ai_check: 'off'", "ai_check: failed")
+    t = t.replace("ai_check: off", "ai_check: failed")
+    (vault_dir / res["path"]).write_text(t, encoding="utf-8")
+    assert app.recheck_failed() == 0  # AI 없음
+    app.checker = _Recheck()
+    assert app.recheck_failed() == 1
+    after = vault.read(res["path"])
+    assert after["properties"]["ai_check"] == "ok" and "Kestrel" not in after["body"]
+    assert app.recheck_failed() == 0

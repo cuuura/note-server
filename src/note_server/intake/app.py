@@ -38,7 +38,7 @@ from starlette.routing import Route
 
 from ..config import Settings
 from ..core.errors import NoteError
-from ..core.note import close_fences
+from ..core.note import close_fences, link_targets
 from ..core.schema import INBOX
 from ..core.spaces import SpacePaths, Spaces
 from ..core.vault import Vault
@@ -396,19 +396,23 @@ class IntakeApp:
 
     # --- 처리 ---
     def process(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]],
-                logic: tuple[str, list[str]] | None = None) -> dict:
-        """logic: (핵심 로직 노트 이름, 떼어 낼 코드). 그 코드는 노트 링크 자리표시자로 바뀐다."""
+                logic: tuple[str, list[str]] | None = None, *, again: dict | None = None) -> dict:
+        """logic: (핵심 로직 노트 이름, 떼어 낼 코드). 그 코드는 노트 링크 자리표시자로 바뀐다.
+        again: AI 재검토. {"rid", "rel", "props"} 원본은 다시 저장하지 않고 같은 수집함 노트(경로·번호)를 새로 쓴다."""
         now = datetime.now(self.tz)
-        rid = now.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
-        raw = self.raw / now.strftime("%Y/%m") / rid
-        raw.mkdir(parents=True, exist_ok=True)
-        if memo:
-            (raw / "memo.txt").write_text(memo, encoding="utf-8")
-        used = {"memo.txt"}  # 같은 이름의 첨부가 메모를 덮어쓰지 않게
-        for i, (name, data) in enumerate(files):
-            n = name if name not in used else f"{i}-{name}"
-            used.add(n)
-            (raw / n).write_bytes(data)
+        if again:
+            rid = again["rid"]
+        else:
+            rid = now.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+            raw = self.raw / now.strftime("%Y/%m") / rid
+            raw.mkdir(parents=True, exist_ok=True)
+            if memo:
+                (raw / "memo.txt").write_text(memo, encoding="utf-8")
+            used = {"memo.txt"}  # 같은 이름의 첨부가 메모를 덮어쓰지 않게
+            for i, (name, data) in enumerate(files):
+                n = name if name not in used else f"{i}-{name}"
+                used.add(n)
+                (raw / n).write_bytes(data)
 
         masker = self.flow.masker()
         allow = self.settings.mask_allow
@@ -449,6 +453,8 @@ class IntakeApp:
         short = re.sub(r"[\[\]|#^\\/:*?\"<>]", " ", short)
         short = re.sub(r"\s+", " ", short).strip()[:40].rstrip() or "수집"
         title = f"{now.strftime('%Y-%m-%d %H%M')} {short}"
+        if again:
+            title = PurePosixPath(again["rel"]).stem
         body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
         new_notes, failed = self.flow.resolve(masker.new_values(), body, f"[[{title}]]",
                                               use_ai=ai_state == "ok")
@@ -462,9 +468,16 @@ class IntakeApp:
         props["masked"] = masker.total
         props["ai_check"] = ai_state
         rel = f"{INBOX}/{title}.md"
+        if again:  # 처음 넣은 때·출처·처리 상태·만든 노트는 그대로 둔다
+            old = again["props"]
+            for k in ("source", "author", "created", "status", "notes", "number"):
+                if old.get(k) not in (None, ""):
+                    props[k] = old[k]
+            props["ai_rechecked"] = now.isoformat(timespec="seconds")
+            rel = again["rel"]
         self.flow.save_mapping(rid, masker.mapping)
         text = self.flow.render(f"---\n{_dump(props)}\n---\n\n{body}\n", masker.mapping, inbox=True)
-        self.vault.system_write(rel, text, username, f"수집: {rel}", expect=None)
+        self.vault.system_write(rel, text, username, f"{'AI 재검토' if again else '수집'}: {rel}", expect=None)
         return {"path": rel, "title": title, "raw": rid, "masked": masker.total, "ai": ai_state}
 
     def process_interactive(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]],
@@ -472,6 +485,128 @@ class IntakeApp:
         """화면에서 기다리는 수집 제출. 같은 공간의 제출은 한 건씩, 로컬 AI 줄에서는 앞에 선다."""
         with self._submit_lock, interactive():
             return self.process(username, memo, project, files, logic)
+
+    def recheck_inbox(self, username: str, ref: str) -> dict:
+        """수집함 노트 하나를 원본부터 로컬 AI로 다시 검사한다(종류 판단, 핵심 로직 떼기, 새 비밀값 찾기·분류).
+        PC(로컬 AI)가 꺼져 있으면 아무것도 바꾸지 않는다. 통째로 핵심 로직이면 비밀 노트로 옮기고 수집함 노트는 휴지통으로."""
+        from ..core.vault import Agent
+        from .secrets import _split
+
+        rel = self.vault.locate(ref)
+        if not rel.startswith(INBOX + "/"):
+            raise NoteError("bad_request", "수집함 노트만 AI 재검토를 할 수 있습니다.")
+        full = self.vault.root / rel
+        _, props, _ = _split(full.read_text(encoding="utf-8"))
+        rid = str(props.get("raw") or "")
+        if rid.startswith("import/"):
+            raise NoteError("bad_request", "이관한 노트는 이관 화면(보류 다시 시도)에서 다시 처리합니다.")
+        if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]+", rid):
+            raise NoteError("bad_request", "원본 기록이 없는 노트라 다시 검사할 수 없습니다.")
+        d = self.raw / rid[:4] / rid[4:6] / rid
+        if not d.is_dir():
+            raise NoteError("not_found", "서버에 이 노트의 원본이 없습니다.")
+        if not self.checker:
+            raise NoteError("ai_off", "로컬 AI가 설정되어 있지 않습니다(NOTE_LLM_URL·NOTE_LLM_MODEL).")
+        if not self.checker.ping():
+            raise NoteError("ai_off", "로컬 AI(PC의 Ollama)가 응답하지 않습니다. PC를 켠 뒤 다시 눌러 주세요.")
+        memo, files = "", []
+        for p in sorted(d.iterdir()):
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            if p.name == "memo.txt":
+                memo = p.read_text(encoding="utf-8")
+            else:
+                files.append((p.name, p.read_bytes()))
+        project = "".join(link_targets(props.get("project"))[:1])
+        with self._submit_lock, interactive():
+            kind, guess = self.judge_kind(memo, files)
+            cut: list[str] = []
+            if kind == "logic":
+                cut = self.logic_parts(memo, files)
+                if cut and self._rest(memo, files, cut):
+                    kind = "split"
+                elif not cut and not _LOGIC_WORD.search(memo[:300]):
+                    kind = "note"
+            if kind == "logic":
+                lg = self.add_logic(username, guess, memo, files)
+                if "error" in lg:
+                    lg = self.add_logic(username, "", memo, files)
+                self.vault.delete(Agent(username, "full"), note=rel, reason=f"AI 재검토: 핵심 로직 {lg.get('title', '')}로 옮김")
+                return {"kind": "logic", "title": lg.get("title", ""), "path": rel}
+            logic = None
+            if kind == "split":
+                lg = self.add_logic(username, guess, "\n\n".join(cut), [])
+                if "error" in lg:
+                    lg = self.add_logic(username, "", "\n\n".join(cut), [])
+                logic = (lg["title"], cut)
+            res = self.process(username, memo, project, files, logic,
+                               again={"rid": rid, "rel": rel, "props": props})
+        return {**res, "kind": kind, "logic": logic[0] if logic else ""}
+
+    def recheck_failed(self, limit: int = 20) -> int:
+        """로컬 AI가 응답하지 않아 ai_check: failed로 들어간 정리 전 수집물을, PC가 켜져 있으면 다시 검사한다."""
+        from .secrets import _split
+
+        if not self.checker or not self.checker.ping():
+            return 0
+        n = 0
+        d = self.vault.root / INBOX
+        for p in sorted(d.glob("*.md")) if d.exists() else []:
+            if n >= limit:
+                break
+            _, props, _ = _split(p.read_text(encoding="utf-8"))
+            if props.get("ai_check") != "failed" or props.get("status") != "new":
+                continue
+            try:
+                r = self.recheck_inbox(str(props.get("author") or "note-server"), f"{INBOX}/{p.name}")
+            except NoteError:
+                continue
+            n += 1
+            if r.get("ai") == "failed":  # 그사이 PC가 꺼졌다
+                break
+        return n
+
+    async def recheck(self, request: Request) -> Response:
+        """수집함 노트 AI 재검토: GET은 확인 화면, POST는 실행(로컬 AI를 기다리므로 1~2분 걸릴 수 있다)."""
+        user = self._user(request)
+        if not user:
+            return self._login()
+        sid = _sid(self.accounts, request)
+        if request.method == "POST":
+            form = await request.form()
+            ref = str(form.get("path", ""))
+            if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+                error = "요청이 만료됐습니다. 다시 시도해 주세요."
+            else:
+                try:
+                    res = await run_in_threadpool(self.recheck_inbox, user.username, ref)
+                    if res["kind"] == "logic":
+                        return self._page(f'<div class="okbox">✓ AI가 통째로 핵심 로직이라고 판단해 비밀 노트 '
+                                          f'<b>{html.escape(res["title"])}</b>로 옮겼어요. 수집함 노트는 휴지통에 있어요.</div>'
+                                          '<p><a href="/notes/trash">휴지통 보기</a></p>', sid=sid)
+                    return RedirectResponse(f"/notes/n/{self.vault.ref_of(res['path'])}", status_code=303)
+                except NoteError as e:
+                    error = e.message
+        else:
+            ref = str(request.query_params.get("path") or "")
+            error = ""
+        try:
+            n = str(request.query_params.get("n") or "")
+            rel = self.vault.path_of_ref(n) if n and request.method != "POST" else self.vault.locate(ref)
+        except NoteError as e:
+            return self._page(f'<p class="flash err">{html.escape(e.message)}</p>', 404, sid=sid)
+        title = PurePosixPath(rel).stem
+        return self._page(
+            '<div class="phead"><h1 class="title">AI 재검토</h1></div>'
+            + (f'<p class="flash err">{html.escape(error)}</p>' if error else "")
+            + f'<div class="card"><p><b>{html.escape(title)}</b></p></div>'
+            '<p class="lead">서버에 있는 원본을 로컬 AI로 처음부터 다시 검사해요. 핵심 로직인지 판단하고, 규칙으로 못 찾은 '
+            '민감한 값을 더 찾아 가리고, 새 값은 맞는 비밀 노트에 적어요. 같은 노트(번호 그대로)를 새로 써요. '
+            'PC(로컬 AI)가 켜져 있어야 하고 1~2분 걸릴 수 있어요.</p>'
+            f'<form method="post" action="/collect/recheck" class="form"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+            f'<input type="hidden" name="path" value="{html.escape(rel)}">'
+            f'<div class="row2"><button class="pri">AI 재검토 시작</button>'
+            f'<a class="gh" href="/notes/n/{self.vault.ref_of(rel)}">취소</a></div></form>', sid=sid)
 
     def add_logic(self, username: str, title: str, memo: str, files: list[tuple[str, bytes]]) -> dict:
         """핵심 로직: 원본 폴더와 80-private에만 둔다."""
@@ -709,6 +844,12 @@ class IntakeApp:
                         print(f"비밀값 재검사: {r}", flush=True)
                 except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
                     print(f"비밀값 재검사 오류: {type(e).__name__}: {e}", flush=True)
+                try:
+                    n = self.recheck_failed()
+                    if n:
+                        print(f"AI 검사 실패했던 수집물 다시 검사: {n}건", flush=True)
+                except Exception as e:  # noqa: BLE001
+                    print(f"수집물 AI 재검토 오류: {type(e).__name__}: {e}", flush=True)
                 time.sleep(every)
 
         t = threading.Thread(target=loop, name=f"note-secrets-{self.space}", daemon=True)
@@ -727,6 +868,7 @@ class IntakeApp:
             Route("/collect/import", self.import_index, methods=["GET"]),
             Route("/collect/import", self.import_submit, methods=["POST"]),
             Route("/collect/import/retry", self.import_retry, methods=["POST"]),
+            Route("/collect/recheck", self.recheck, methods=["GET", "POST"]),
         ])
 
 
@@ -799,6 +941,7 @@ class IntakeRouter:
             Route("/collect/import", r("import_index"), methods=["GET"]),
             Route("/collect/import", r("import_submit"), methods=["POST"]),
             Route("/collect/import/retry", r("import_retry"), methods=["POST"]),
+            Route("/collect/recheck", r("recheck"), methods=["GET", "POST"]),
         ])
 
 
@@ -812,8 +955,8 @@ COLLECT_JS = r"""'use strict';
     if (f.dataset.sent) { ev.preventDefault(); return; }
     f.dataset.sent = '1';
     f.querySelectorAll('button').forEach(b => { b.disabled = true; });
-    const imp = f.action.indexOf('/import') >= 0;
-    busy.querySelector('.bt').textContent = imp ? '올리는 중이에요' : '넣는 중이에요';
+    const imp = f.action.indexOf('/import') >= 0, re = f.action.indexOf('/recheck') >= 0;
+    busy.querySelector('.bt').textContent = imp ? '올리는 중이에요' : re ? 'AI가 다시 확인하는 중이에요' : '넣는 중이에요';
     if (imp) busy.querySelector('.bm').textContent = '파일을 올리고 있어요. 이관은 올린 뒤 한 건씩 차례로 처리돼요.';
     busy.hidden = false;
     const t0 = Date.now(), st = busy.querySelector('.bs');
