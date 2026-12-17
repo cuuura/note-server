@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import hmac
 import html
 import json
 import re
@@ -30,7 +31,7 @@ from starlette.responses import (
     Response,
 )
 
-from ..core.errors import NoteError
+from ..core.errors import NoteError, Problems
 from ..core.vault import TRASH_DAYS, Agent
 from ..core.schema import (
     CONCEPTS,
@@ -42,6 +43,7 @@ from ..core.schema import (
     NOTES,
     PRIVATE,
     PROJECTS,
+    READ_ONLY_FOLDERS,
     SCHEDULE,
     SEALED_FOLDERS,
 )
@@ -85,6 +87,7 @@ SHORTCUTS = [
     ("일정: 오늘", "Ctrl", "Alt", "0"), ("일정 추가", "Alt", "T"),
     ("노트 목록: 폴더·종류·고객사·프로젝트", "Ctrl", "Alt", "F·T·C·P"),
     ("승인 화면: 의견 칸", "Alt", "C"), ("승인 화면: 의견 남기기", "Ctrl", "Enter"), ("승인 화면: 승인", "Ctrl", "Alt", "A"),
+    ("노트 편집", "Ctrl", "E"), ("편집 화면: 저장", "Ctrl", "S"),
     ("새로 넣기 창: 넣기", "Ctrl", "Enter"), ("새로 넣기 창: 파일 넣기", "Ctrl", "Alt", "U"),
 ]
 
@@ -497,7 +500,7 @@ if (document.querySelector('form.cform')) {  // 칸 밖에 떨어뜨려도 파�
 })();
 // 코드 블록: 복사 버튼, 언어 고르기(고른 언어로 서버가 색을 다시 입힘, 이 기기에 기억)
 (function () {
-  const blocks = document.querySelectorAll('.cb');
+  const blocks = [...document.querySelectorAll('.cb')].filter(b => b.querySelector('.cbc'));  // 할 일 체크박스 등 다른 .cb 제외
   if (!blocks.length) return;
   const LANGS = __LANGS__;
   function legacy(text) {  // http 접속이나 권한 거절 때
@@ -594,6 +597,9 @@ self.addEventListener('notificationclick', e => {
 """
 
 STATIC = Path(__file__).parent / "static"
+# 본문 편집기(Toast UI Editor 번들, 저장소에 넣어 둠: 바깥 CDN 없이 동작)
+EDITOR_FILES = {"toastui-editor.js": "text/javascript", "toastui-editor.css": "text/css",
+                "note-edit.js": "text/javascript"}
 PNGS = ("icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "badge-96.png")
 
 
@@ -901,6 +907,16 @@ background:var(--acc);color:var(--acc-fg)!important;font-weight:500}.newbtn:hove
 .mhead a.newm{width:34px;height:34px;flex:none;border-radius:99px;background:var(--acc);color:var(--acc-fg);margin:0 2px}
 /* 지우기·휴지통 */
 .meta .delx{margin-left:auto;padding:4px 10px;font-size:13px;color:#9f1f13}
+.meta .edx{margin-left:auto;padding:4px 10px;font-size:13px}.meta .edx+.delx{margin-left:0}
+/* 본문 편집 */
+.nedit-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px}.nedit-head .sp{flex:1}
+.nedit-head .tiny{color:var(--mut);font-size:12px}
+#nedit-form.busy .pri{opacity:.6;pointer-events:none}#nedit-form .dot{display:none;color:var(--draft-fg)}#nedit-form.dirty .dot{display:inline}
+#nedit{background:var(--card);border-radius:10px;position:relative;z-index:0}#nedit .toastui-editor-defaultUI{border-color:var(--line);border-radius:10px}
+#nedit .toastui-editor-contents{font-size:15px;font-family:inherit}
+#nedit .ne-chip{display:inline-block;padding:0 6px;border-radius:6px;background:var(--soft);color:var(--acc);font-size:.92em;white-space:nowrap}
+.inner.wide{max-width:960px}
+@media (max-width:760px){.nedit-head h1.title{font-size:20px}.nedit-hint{display:none}}
 .form .row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:16px}
 .delgo{background:#b3261e!important;color:#fff!important}
 .trow{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0 0 8px}.trow form{margin:0;flex:none}
@@ -1516,8 +1532,8 @@ class Viewer:
                 f'<title>{html.escape(title)}</title>{APP_HEAD}<style>{CSS}</style></head><body>{body}</body></html>')
         headers = {
             "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
-            "script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' blob:",
+            "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self'; "
+            "script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' blob: data:",
         }
         if keep_copy and status == 200:
             headers["X-Note-Page"] = "1"  # 기기 사본으로 남겨도 되는 화면
@@ -1679,6 +1695,8 @@ class Viewer:
                       f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
         meta = (_pill_status(status) + (f'<span class="pill">{html.escape(KIND_KO.get(typ, typ))}</span>' if typ else "")
                 + (f"<span>{when} 수정</span>" if when else "") + review
+                + (f'<a class="gh edx" href="/notes/edit?path={quote(path)}" data-key="Ctrl+E">편집</a>'
+                   if self._editable(path) else "")
                 + f'<a class="gh delx" href="/notes/delete?path={quote(path)}">삭제</a>')
         no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
                    if data.get("number") else "")
@@ -1710,6 +1728,85 @@ class Viewer:
                  f'<a href="/notes/graph?path={quote(path)}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
         return self._shell(request, user, data["title"], main, left=self._tree(vault, current=path), right=right,
                            mhead=mhead)
+
+    # --- 본문 편집(WYSIWYG) ---
+    @staticmethod
+    def _editable(path: str) -> bool:
+        top = path.split("/", 1)[0]
+        return top not in SEALED_FOLDERS and top not in READ_ONLY_FOLDERS
+
+    async def edit(self, request: Request) -> Response:
+        """노트 본문을 웹 편집기로 고치는 화면. 저장은 /notes/edit POST(JSON)로 한다."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes")
+        vault = self.r.vault_for(user)
+        try:
+            data = vault.read(request.query_params.get("path", ""))
+        except NoteError as e:
+            return self._respond("오류", f'<p class="flash err">{html.escape(e.message)}</p><a href="/notes">← 노트</a>',
+                                 user, request, 404)
+        path = data["path"]
+        if data.get("sealed") or not self._editable(path):
+            return self._respond("편집", '<p class="flash err">이 노트는 웹에서 고칠 수 없어요.</p>'
+                                 f'<a href="/notes/view?path={quote(path)}">← 노트로</a>', user, request, 403)
+        sid = request.cookies.get(COOKIE, "")
+        back = f"/notes/view?path={quote(path)}"
+        no = f'<span class="nno">#{data["number"]}</span> ' if data.get("number") else ""
+        verified = data["properties"].get("status") == "verified"
+        main = (f'<div class="inner wide"><form id="nedit-form" data-path="{html.escape(path)}" '
+                f'data-version="{html.escape(data["version"])}" data-csrf="{_csrf(sid)}">'
+                f'<div class="nedit-head"><h1 class="title" style="margin:0">{no}{html.escape(data["title"])}'
+                f' <span class="dot" title="저장하지 않은 변경">●</span></h1><span class="sp"></span>'
+                f'<a class="gh" href="{back}">취소</a><button class="pri" type="submit" data-key="Ctrl+S">저장</button></div>'
+                '<p class="tiny nedit-hint" style="margin:0 0 10px;color:var(--mut)">본문만 고쳐요(속성은 그대로). '
+                '[[링크]]·가린 자리는 한 덩어리로 보이고 그대로 저장돼요. Ctrl+S로 저장. 아래 Markdown 탭에서 원문으로도 고칠 수 있어요.'
+                + (' 검증된 노트라 고친 기록이 남아요.' if verified else "") + '</p>'
+                '<p id="nedit-msg" class="flash" hidden></p>'
+                f'<textarea id="nedit-src" hidden>{html.escape(data["body"])}</textarea>'
+                '<div id="nedit"></div></form></div>'
+                '<link rel="stylesheet" href="/notes/static/toastui-editor.css">'
+                '<script src="/notes/static/toastui-editor.js" defer></script>'
+                '<script src="/notes/static/note-edit.js" defer></script>')
+        mhead = (f'<header class="mhead"><a href="{back}" aria-label="노트로 돌아가기">{I_BACK}</a>'
+                 f'<div class="mt"><small>편집</small><b>{html.escape(data["title"])}</b></div></header>')
+        return self._shell(request, user, f'편집: {data["title"]}', main, mhead=mhead, keep_copy=False)
+
+    async def edit_save(self, request: Request) -> Response:
+        user = self.r._user(request)
+        if not user:
+            return JSONResponse({"error": "로그인이 풀렸어요. 다른 탭에서 다시 로그인한 뒤 저장을 눌러 주세요."}, status_code=401)
+        sid = request.cookies.get(COOKIE, "")
+        if not hmac.compare_digest(request.headers.get("X-CSRF", ""), _csrf(sid)):
+            return JSONResponse({"error": "요청이 만료됐어요. 고친 내용을 복사해 두고 새로 고친 뒤 다시 저장해 주세요."},
+                                status_code=403)
+        try:
+            d = json.loads(await request.body())
+            path, version, base, body = (str(d["path"]), str(d["version"]), str(d["base"]), str(d["body"]))
+        except (ValueError, KeyError, TypeError):
+            return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
+        if not self._editable(path):
+            return JSONResponse({"error": "이 노트는 웹에서 고칠 수 없어요."}, status_code=403)
+        vault = self.r.vault_for(user)
+        try:
+            r = vault.edit_body(Agent(user.username, "full"), path=path, base_hash=version, base=base, body=body)
+        except Problems as p:
+            msgs = " / ".join(e.message for e in p.items[:5])
+            return JSONResponse({"error": f"저장하지 않았어요: {msgs}"}, status_code=422)
+        except NoteError as e:
+            if e.code == "conflict":
+                return JSONResponse({"error": "편집을 연 뒤에 이 노트가 바뀌었어요(AI나 다른 기기). 고친 내용을 복사해 두고 "
+                                              "새로 고침해서 다시 고쳐 주세요."}, status_code=409)
+            return JSONResponse({"error": e.message + (f" {e.fix}" if e.fix else "")},
+                                status_code=400 if e.code != "not_found" else 404)
+        return JSONResponse({"ok": True, "url": f"/notes/view?path={quote(r['path'])}", "version": r["version"]})
+
+    async def static_file(self, request: Request) -> Response:
+        name = request.path_params["name"]
+        if name not in EDITOR_FILES:
+            return Response(status_code=404)
+        return Response((STATIC / name).read_bytes(), media_type=EDITOR_FILES[name],
+                        headers={"Cache-Control": "max-age=86400"})
 
     # --- 지우기·휴지통 ---
     async def delete(self, request: Request) -> Response:
@@ -2151,6 +2248,9 @@ class Viewer:
                          *((f"/notes/{n}", self.png) for n in PNGS)):
             server.custom_route(path, methods=["GET"], include_in_schema=False)(fn)
         server.custom_route("/notes/hl", methods=["POST"], include_in_schema=False)(self.hl)
+        server.custom_route("/notes/edit", methods=["GET"], include_in_schema=False)(self.edit)
+        server.custom_route("/notes/edit", methods=["POST"], include_in_schema=False)(self.edit_save)
+        server.custom_route("/notes/static/{name}", methods=["GET"], include_in_schema=False)(self.static_file)
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
         server.custom_route("/notes/settings/avatar", methods=["POST"], include_in_schema=False)(self.avatar_save)

@@ -23,7 +23,7 @@ from .checks import check_note, check_title
 from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
-from .merge import rebase
+from .merge import apply_edit, rebase
 from .numbers import number_ref, numbered, read_number, with_number, without_number
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .schedule_settings import ScheduleSettings, holidays_between
@@ -765,6 +765,50 @@ class Vault:
                 else:
                     note.properties[k] = v
             return self._save_edit(rel, full, note, agent, "set_properties")
+
+    def edit_body(self, agent: Agent, *, path: str, base_hash: str, base: str, body: str) -> dict[str, Any]:
+        """사람이 웹 편집기로 본문을 고친다. 속성은 그대로 두고 updated만 새로 적는다.
+
+        base는 편집기가 노트를 불러온 직후 낸 본문, body는 저장할 본문이다. 둘의 차이만 원래 본문에 얹으므로
+        편집기가 제 방식으로 바꿔 쓴 표기(글머리 기호, 표 구분선, 역슬래시)는 손대지 않은 줄에서 그대로 남는다.
+        사람 화면 전용(full 등급): 검증된 노트도 고칠 수 있다. 원래 있던 형식 문제는 막지 않고 새로 생긴 것만 막는다."""
+        agent.require("full")
+        if len(body) > 2_000_000 or len(base) > 2_000_000:
+            raise NoteError("too_large", "노트가 너무 큽니다.")
+        with self._write_lock():
+            rel = self.locate(path)
+            self._writable(rel)
+            if rel.startswith("90-meta/"):
+                raise NoteError("forbidden", "90-meta는 서버가 관리하는 폴더라 고칠 수 없습니다.")
+            _, full = self._resolve(rel)
+            if not full.exists():
+                raise NoteError("not_found", f"노트가 없습니다: {rel}")
+            data = full.read_bytes()
+            current = version_hash(data)
+            if current != base_hash:
+                raise NoteError("conflict", "편집을 연 뒤에 노트가 바뀌었습니다.", details={"current_version": current})
+            old = _parse(data, rel)
+            nl = lambda t: t.replace("\r\n", "\n").replace("\r", "\n").rstrip().split("\n")  # noqa: E731
+            merged = "\n".join(apply_edit(nl(base), nl(old.body), nl(body))).strip("\n")
+            if merged == old.body.strip("\n"):
+                raise NoteError("no_change", "바뀐 내용이 없습니다.")
+            note = Note.parse("\n" + merged)
+            note.properties = dict(old.properties)
+            note.properties["updated"] = self._now().isoformat(timespec="seconds")
+
+            def problems(n: Note) -> list[NoteError]:
+                try:
+                    self._validate(n)
+                except Problems as p:
+                    return list(p.items)
+                return []
+
+            before = {(e.code, e.message) for e in problems(old)}
+            new = [e for e in problems(note) if (e.code, e.message) not in before]
+            if new:
+                raise Problems(new)
+            version = self._write(rel, full, note.render(), agent, f"웹 편집: {rel}")
+        return {"ok": True, "path": rel, "version": version}
 
     # --- 일정 ---
     def _extract_tasks(self, rel: str, full: Path, agent: Agent) -> dict[str, Any]:

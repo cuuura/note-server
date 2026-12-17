@@ -90,3 +90,40 @@ def rebase(base_text: str, current_text: str, proposed_text: str) -> str | None:
     merged = Note.parse("\n".join(body))
     merged.properties = props
     return merged.render()
+
+
+def apply_edit(base: list[str], ours: list[str], theirs: list[str]) -> list[str]:
+    """웹 편집기가 낸 변경(base → theirs)을 원래 노트(ours)에 얹는다. 겹치면 편집기(사람이 고친) 쪽을 따른다.
+
+    편집기는 노트를 불러오면서 표·글머리 기호·역슬래시 같은 표기를 제 방식으로 바꿔 쓴다(ours → base).
+    사람이 손댄 곳만 theirs에서 가져오고, 손대지 않은 줄은 원래 노트(ours) 그대로 둔다.
+    """
+    if theirs == base:
+        return list(ours)
+    hunks = sorted([(s, e, ln, "a") for s, e, ln in _hunks(base, ours)]
+                   + [(s, e, ln, "b") for s, e, ln in _hunks(base, theirs)], key=lambda h: (h[0], h[1]))
+    clusters: list[list[tuple[int, int, list[str], str]]] = []
+    end = -1
+    for h in hunks:
+        s, e = h[0], h[1]
+        if clusters and (s < end or (s == e == end and any(x[0] == x[1] == end for x in clusters[-1]))):
+            clusters[-1].append(h)
+            end = max(end, e)
+        else:
+            clusters.append([h])
+            end = e
+    out: list[str] = []
+    pos = 0
+    for c in clusters:
+        start, stop = min(h[0] for h in c), max(h[1] for h in c)
+        use = [h for h in c if h[3] == "b"] or c  # 겹치면 사람이 고친 쪽
+        out.extend(base[pos:start])
+        cur = start
+        for s, e, ln, _ in use:
+            out.extend(base[cur:s])
+            out.extend(ln)
+            cur = e
+        out.extend(base[cur:stop])
+        pos = stop
+    out.extend(base[pos:])
+    return out
