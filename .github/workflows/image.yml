@@ -5,6 +5,11 @@ on:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "버전 이미지 태그(예: v0.2.0). pyproject 버전과 같아야 한다. 비우면 latest·sha만"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -29,6 +34,21 @@ jobs:
       - name: Test
         run: uv run --frozen pytest -q
 
+      # 버전 이미지: git 태그 v* 푸시, 또는 main 커밋 제목이 'release: vX.Y.Z'일 때, 또는 수동 실행의 version 입력.
+      # 버전은 pyproject.toml의 version과 같아야 한다(다르면 실패).
+      - id: ver
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          PY="v$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)"
+          V=""
+          if [ -n "$INPUT" ]; then V="$INPUT"; fi
+          SUBJ="$(printf '%s' "$MSG" | head -1)"
+          if printf '%s' "$SUBJ" | grep -Eq '^release: v[0-9]+\.[0-9]+\.[0-9]+$'; then V="${SUBJ#release: }"; fi
+          if [ -n "$V" ] && [ "$V" != "$PY" ]; then echo "버전 $V 이 pyproject($PY)와 다릅니다"; exit 1; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -44,6 +64,7 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=short
             type=ref,event=tag
+            type=raw,value=${{ steps.ver.outputs.version }},enable=${{ steps.ver.outputs.version != '' }}
 
       - uses: docker/build-push-action@v6
         with:
