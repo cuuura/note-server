@@ -538,8 +538,12 @@ svg text.c{font-weight:700}.gbox.mini svg text{font-size:15px}
 .gpage .gbox{flex:1;border:0;border-radius:0;background:var(--panel)}
 .zoom{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:6px}
 .zoom button{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:20px}
-.legend{position:absolute;left:12px;top:12px;display:flex;flex-direction:column;gap:3px;font-size:11px;background:var(--card);
-border:1px solid var(--line);border-radius:8px;padding:8px 10px;opacity:.95}
+.legend{position:absolute;left:12px;top:12px;font-size:11px;background:var(--card);
+border:1px solid var(--line);border-radius:8px;padding:6px 10px;opacity:.95;z-index:2}
+.legend summary{cursor:pointer;color:var(--mut);font-size:12px;list-style:none;user-select:none}
+.legend summary::-webkit-details-marker{display:none}.legend summary::before{content:'▸ ';font-size:10px}
+.legend[open] summary::before{content:'▾ '}.legend[open] summary{margin-bottom:4px}
+.lgi{display:flex;flex-direction:column;gap:3px}
 .legend i{display:inline-block;width:8px;height:8px;border-radius:99px;margin-right:6px}
 .hint{position:absolute;left:0;right:0;top:14px;text-align:center;font-size:12px;color:var(--mut);pointer-events:none}
 .sheet{background:var(--card);border-top:1px solid var(--line);border-radius:16px 16px 0 0;padding:10px 16px 16px;
@@ -661,7 +665,12 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .lsec>.none{margin:0 16px 12px}
 .lintline{font-size:13px;margin:-8px 0 16px}.lintline a{color:var(--mut)}.lintline.warn a{color:#c0392b;font-weight:500}
 @media (prefers-color-scheme:dark){.lsec.warn{border-color:#5a2a22}.lsec.warn summary .n{background:#3a1d19;color:#f4a596}}
-.gfilt{position:relative;margin-left:auto}.gfilt summary{list-style:none;cursor:pointer;font-size:13px;padding:7px 12px;
+.gfilt{position:relative;margin-left:auto}.gsort+.gfilt{margin-left:0}
+.fchips button{padding:6px 12px;border-radius:99px;background:var(--soft);color:var(--fg);font-size:13px;border:0;cursor:pointer;font:inherit}
+.fchips button.on{background:var(--acc);color:var(--acc-fg)}
+.gbox svg.dragging,.gbox svg.dragging .nd{cursor:grabbing}svg .nd.drag{stroke:var(--acc);stroke-width:3}
+svg .nd.pin{stroke:var(--fg);stroke-dasharray:2 2}
+.sheet .unpin{margin-left:12px}.gfilt summary{list-style:none;cursor:pointer;font-size:13px;padding:7px 12px;
 border:1px solid var(--line);border-radius:8px;background:var(--card)}.gfilt summary::-webkit-details-marker{display:none}
 .gfilt summary .n{color:var(--mut);margin-left:6px;font-size:12px}
 .gfilt[open] summary{border-color:var(--acc)}
@@ -812,7 +821,7 @@ main{padding:20px 18px}.side{border-left:0;border-top:1px solid var(--line);padd
 border-top:1px solid var(--line);padding:4px 0 calc(8px + env(safe-area-inset-bottom));z-index:6}
 .tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;font-size:11px;color:var(--mut)}
 .tabs a.on{color:var(--acc);font-weight:500}.tabs a:hover{text-decoration:none}
-.gpage{height:calc(100vh - 57px - 68px)}.legend{display:none}.gbar .dk{display:none}
+.gpage{height:calc(100vh - 57px - 68px)}.gbar .dk{display:none}
 .shead h1{font-size:21px}.shead .seg{width:100%;display:grid;grid-template-columns:repeat(4,1fr)}.shead .seg a{text-align:center}
 .cell{min-height:58px;padding:3px}.cell .evs{display:none}.dots{display:block;margin-top:2px;text-align:center}
 .cell .dn{display:block;text-align:center;font-size:12px}
@@ -1711,6 +1720,11 @@ class Viewer:
                 f'<div class="gpanel"><div class="fchips">{chips}</div><p>끈 항목은 그래프에서 빠져요. '
                 f'<a href="{href(show=",".join(sorted(GRAPH_DEFAULT)))}">기본값으로</a></p></div></details>')
 
+        sort = ('<details class="gfilt gsort"><summary>정렬<span class="n">자동 배치</span></summary><div class="gpanel"><div class="fchips">'
+                + "".join(f'<button type="button" data-lay="{k}">{v}</button>' for k, v in (
+                    ("force", "자동 배치"), ("circle", "원형"), ("rings", "동심원"), ("group", "종류별"), ("grid", "격자")))
+                + '</div><p>점을 끌어 옮기면 그 자리에 고정돼요. 두 번 누르면 고정을 풀어요. '
+                '자동 배치를 다시 누르면 처음부터 펼쳐요.</p></div></details>')
         seg = ""
         if center:
             seg = (f'<span class="seg"><a{" class=on" if not everything else ""} href="{href(mode="")}">이 노트 주변</a>'
@@ -1725,15 +1739,15 @@ class Viewer:
             ("note", "노트·개념"), ("customer", "고객사"), ("project", "프로젝트"), ("hub", "허브"), ("log", "일지"),
             ("task", "일정")))
         main = (f'<div class="gpage"><div class="gbar"><span class="dk">{back}</span><span class="ttl"><span class="dk">{html.escape(title)} </span>'
-                f'<span class="chip">{len(data["nodes"])}개</span></span>{seg}{filt}</div>'
+                f'<span class="chip">{len(data["nodes"])}개</span></span>{seg}{sort}{filt}</div>'
                 f'<div class="gbox" data-graph="full"><script type="application/json" class="gdata">{_json_attr(data)}</script>'
-                f'<div class="legend">{legend}</div><div class="zoom"><button type="button" data-z="in" aria-label="확대">+</button>'
+                f'<details class="legend" open><summary>색인</summary><div class="lgi">{legend}</div></details><div class="zoom"><button type="button" data-z="in" aria-label="확대">+</button>'
                 f'<button type="button" data-z="out" aria-label="축소">−</button>'
                 f'<button type="button" data-z="fit" aria-label="전체 맞추기">{I_TARGET}</button></div>'
-                '<p class="hint">끌어서 이동, 두 손가락이나 휠로 확대. 점을 누르면 미리보기</p></div>'
+                '<p class="hint">빈 곳을 끌면 화면 이동, 점을 끌면 점 이동. 두 손가락이나 휠로 확대. 점을 누르면 미리보기</p></div>'
                 '<section class="sheet" hidden aria-live="polite"><div class="row"><div><b class="st"></b>'
                 '<div class="tiny sm2"></div></div><a class="open" href="#">열기</a></div><p class="sp"></p>'
-                '<p><a class="center" href="#">이 노트를 가운데로</a></p></section></div>'
+                '<p><a class="center" href="#">이 노트를 가운데로</a> <a class="unpin" href="#" hidden>고정 풀기</a></p></section></div>'
                 '<script src="/notes/viewer.js" defer></script>')
         mhead = (f'<header class="mhead">{back}<div class="mt"><small>연결 그래프</small><b>{html.escape(title)}</b></div>'
                  '</header>')
@@ -1802,67 +1816,142 @@ class Viewer:
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
 
 
-# 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)
+# 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 점 끌기(놓은 자리 고정, 이웃이 따라옴)·정렬(원형·동심원·종류별·격자), 빈 곳 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)
 # 또는 바로 열기(작은 그래프).
 VIEWER_JS = r"""'use strict';
 (function () {
   const NS = 'http://www.w3.org/2000/svg';
   function el(name, attrs) { const e = document.createElementNS(NS, name);
     for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
+  // 힘 배치 한 걸음: 반발·인력·중심. 고정된 점(d.fx)은 움직이지 않는다.
+  function tick(nodes, edges, alpha) {
+    const n = nodes.length, k = 70;
+    for (let i = 0; i < n; i++) { const a = nodes[i];
+      for (let j = i + 1; j < n; j++) { const b = nodes[j];
+        let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy || 0.01;
+        if (d2 > 250000) continue;
+        const f = (k * k) / d2 * 0.08 * alpha; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; } }
+    for (const [i, j] of edges) { const a = nodes[i], b = nodes[j];
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+      const f = (d - k) / d * 0.12 * alpha; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; }
+    for (const d of nodes) { d.vx -= d.x * 0.02 * alpha; d.vy -= d.y * 0.02 * alpha;
+      if (d.fx != null) { d.x = d.fx; d.y = d.fy; d.vx = 0; d.vy = 0; continue; }
+      d.x += Math.max(-30, Math.min(30, d.vx)); d.y += Math.max(-30, Math.min(30, d.vy)); d.vx *= 0.5; d.vy *= 0.5; }
+  }
   function layout(nodes, edges) {
     const n = nodes.length, R = Math.max(60, Math.sqrt(n) * 40);
     nodes.forEach((d, i) => { const a = i * 2.399963, r = d.c ? 0 : R * Math.sqrt((i + 0.5) / n);
-      d.x = Math.cos(a) * r; d.y = Math.sin(a) * r; d.vx = 0; d.vy = 0; });
-    const ticks = n > 400 ? 90 : n > 150 ? 160 : 260, k = 70;
-    for (let t = 0; t < ticks; t++) {
-      const alpha = 1 - t / ticks;
-      for (let i = 0; i < n; i++) { const a = nodes[i];
-        for (let j = i + 1; j < n; j++) { const b = nodes[j];
-          let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy || 0.01;
-          if (d2 > 250000) continue;
-          const f = (k * k) / d2 * 0.08 * alpha; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; } }
-      for (const [i, j] of edges) { const a = nodes[i], b = nodes[j];
-        const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 0.01;
-        const f = (d - k) / d * 0.12 * alpha; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; }
-      for (const d of nodes) { d.vx -= d.x * 0.02 * alpha; d.vy -= d.y * 0.02 * alpha;
-        if (d.c) { d.vx = 0; d.vy = 0; d.x = 0; d.y = 0; continue; }
-        d.x += Math.max(-30, Math.min(30, d.vx)); d.y += Math.max(-30, Math.min(30, d.vy)); d.vx *= 0.5; d.vy *= 0.5; }
+      d.x = Math.cos(a) * r; d.y = Math.sin(a) * r; d.vx = 0; d.vy = 0;
+      if (d.c) { d.fx = 0; d.fy = 0; } else { d.fx = d.fy = null; } });
+    const ticks = n > 400 ? 90 : n > 150 ? 160 : 260;
+    for (let t = 0; t < ticks; t++) tick(nodes, edges, 1 - t / ticks);
+  }
+  // 정렬: 점마다 목표 자리를 계산한다(원형·동심원·종류별·격자).
+  const grp = d => d.c ? '' : d.k === 'note' ? (d.f || 'note') : d.k;
+  const byName = (a, b) => grp(a).localeCompare(grp(b)) || a.t.localeCompare(b.t, 'ko', {numeric: true});
+  function arrange(kind, nodes, edges) {
+    const n = nodes.length, out = new Array(n), idx = nodes.map((d, i) => i);
+    if (kind === 'circle') {
+      const order = idx.filter(i => !nodes[i].c).sort((a, b) => byName(nodes[a], nodes[b]));
+      const R = Math.max(80, order.length * 42 / (2 * Math.PI));
+      order.forEach((i, m) => { const a = m / order.length * 2 * Math.PI - Math.PI / 2; out[i] = [Math.cos(a) * R, Math.sin(a) * R]; });
+      idx.forEach(i => { if (nodes[i].c) out[i] = [0, 0]; });
+    } else if (kind === 'rings') {
+      // 가운데 노트(없으면 연결 가장 많은 노트)에서 몇 단계 떨어졌는지로 동심원
+      const adj = idx.map(() => []); for (const [a, b] of edges) { adj[a].push(b); adj[b].push(a); }
+      let root = idx.find(i => nodes[i].c); if (root == null) root = idx.reduce((m, i) => (nodes[i].d || 0) > (nodes[m].d || 0) ? i : m, 0);
+      const lv = idx.map(() => -1); lv[root] = 0; const q = [root];
+      while (q.length) { const v = q.shift(); for (const w of adj[v]) if (lv[w] < 0) { lv[w] = lv[v] + 1; q.push(w); } }
+      const maxL = Math.max(0, ...lv); idx.forEach(i => { if (lv[i] < 0) lv[i] = maxL + 1; });
+      const rings = []; idx.forEach(i => (rings[lv[i]] = rings[lv[i]] || []).push(i));
+      let R = 0;
+      rings.forEach((ring, L) => { if (!ring) return; ring.sort((a, b) => byName(nodes[a], nodes[b]));
+        if (L === 0 && ring.length === 1) { out[ring[0]] = [0, 0]; return; }
+        R = Math.max(R + 100, ring.length * 46 / (2 * Math.PI));
+        ring.forEach((i, m) => { const a = m / ring.length * 2 * Math.PI - Math.PI / 2; out[i] = [Math.cos(a) * R, Math.sin(a) * R]; }); });
+    } else if (kind === 'group') {
+      // 종류(폴더)별로 묶어 덩어리를 큰 원 위에 놓는다. 덩어리 안은 연결 많은 순으로 해바라기 배치
+      const groups = new Map(); idx.forEach(i => { const g = grp(nodes[i]); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(i); });
+      const list = [...groups.values()].sort((a, b) => b.length - a.length);
+      const sp = 36, rad = list.map(g => Math.sqrt(g.length) * sp + 30);
+      const m = list.length;
+      const R = m < 2 ? 0 : Math.max(...rad.map((r, i) => (r + rad[(i + 1) % m] + 40) / (2 * Math.sin(Math.PI / m))));
+      list.forEach((g, q) => { const a = q / m * 2 * Math.PI - Math.PI / 2, cx = Math.cos(a) * R, cy = Math.sin(a) * R;
+        g.sort((x, y) => (nodes[y].d || 0) - (nodes[x].d || 0) || nodes[x].t.localeCompare(nodes[y].t, 'ko', {numeric: true}));
+        g.forEach((i, j) => { const b = j * 2.399963, r = sp * Math.sqrt(j + (g.length > 1 ? 0.5 : 0)); out[i] = [cx + Math.cos(b) * r, cy + Math.sin(b) * r]; }); });
+    } else if (kind === 'grid') {
+      const order = idx.slice().sort((a, b) => (nodes[a].c ? -1 : 0) - (nodes[b].c ? -1 : 0) || byName(nodes[a], nodes[b]));
+      const cols = Math.ceil(Math.sqrt(n * 1.6)), gx = 120, gy = 60, rows = Math.ceil(n / cols);
+      order.forEach((i, m) => { out[i] = [(m % cols - (cols - 1) / 2) * gx, (Math.floor(m / cols) - (rows - 1) / 2) * gy]; });
     }
+    return out;
   }
   function draw(box) {
     const data = JSON.parse(box.querySelector('.gdata').textContent);
     const nodes = data.nodes, edges = data.edges, mini = box.dataset.graph === 'mini';
     if (!nodes.length) { box.insertAdjacentHTML('afterbegin', '<p class="hint">연결된 노트가 없어요.</p>'); return; }
+    // 끌어 옮긴 자리·정렬 방식은 이 화면(주소)마다 기억한다.
+    const key = 'ngraph:' + (mini ? 'mini:' : '') + location.pathname + location.search;
+    let saved = null; try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { saved = null; }
+    let mode = saved && saved.m || 'force';
     layout(nodes, edges);
+    if (saved && saved.p) nodes.forEach(d => { const p = saved.p[d.id]; if (!p) return; d.x = p[0]; d.y = p[1];
+      if (p[2] || mode !== 'force') { d.fx = d.x; d.fy = d.y; } });
+    function save() { try { const p = {}; nodes.forEach(d => { p[d.id] = [Math.round(d.x), Math.round(d.y), d.fx != null && !d.c ? 1 : 0]; });
+      localStorage.setItem(key, JSON.stringify({m: mode, p})); } catch (e) { /* 저장 공간 없음: 무시 */ } }
     const svg = el('svg', {role: 'img', 'aria-label': '연결 그래프, 노트 ' + nodes.length + '개'});
     const view = el('g', {}); svg.appendChild(view);
     const gE = el('g', {}), gN = el('g', {}), gT = el('g', {}); view.append(gE, gN, gT);
-    const lines = edges.map(([i, j]) => { const l = el('line', {class: 'e', x1: nodes[i].x, y1: nodes[i].y,
-      x2: nodes[j].x, y2: nodes[j].y}); gE.appendChild(l); return l; });
-    const many = nodes.length > 60;
+    const lines = edges.map(() => { const l = el('line', {class: 'e'}); gE.appendChild(l); return l; });
+    const many = nodes.length > 60, labels = [];
     const circles = nodes.map((d, i) => {
-      const r = d.c ? 11 : Math.min(9, 4 + Math.sqrt(d.d || 0) * 1.4);
+      const r = d.c ? 11 : Math.min(9, 4 + Math.sqrt(d.d || 0) * 1.4); d.r = r;
       const cls = 'nd ' + (d.c ? 'c' : d.k === 'note' ? 'g-' + d.f : 'k-' + d.k);
-      const c = el('circle', {class: cls, cx: d.x, cy: d.y, r: r, tabindex: 0});
+      const c = el('circle', {class: cls, r: r, tabindex: 0});
+      c.dataset.i = i;
       const tt = el('title', {}); tt.textContent = d.t; c.appendChild(tt);
-      c.addEventListener('click', ev => { ev.stopPropagation(); pick(i); });
+      c.addEventListener('click', ev => { ev.stopPropagation(); if (!dragged) pick(i); });
       c.addEventListener('keydown', ev => { if (ev.key === 'Enter') pick(i); });
       gN.appendChild(c);
-      if (!many || d.c || (d.d || 0) >= 4) { const t = el('text', {x: d.x, y: d.y + r + 13, 'text-anchor': 'middle',
-        class: d.c ? 'c' : ''}); t.textContent = d.t.length > 18 ? d.t.slice(0, 17) + '…' : d.t; gT.appendChild(t); }
+      if (!many || d.c || (d.d || 0) >= 4) { const t = el('text', {'text-anchor': 'middle', class: d.c ? 'c' : ''});
+        t.textContent = d.t.length > 18 ? d.t.slice(0, 17) + '…' : d.t; gT.appendChild(t); labels[i] = t; }
       return c; });
+    function render() {
+      edges.forEach(([i, j], m) => { const l = lines[m], a = nodes[i], b = nodes[j];
+        l.setAttribute('x1', a.x); l.setAttribute('y1', a.y); l.setAttribute('x2', b.x); l.setAttribute('y2', b.y); });
+      nodes.forEach((d, i) => { circles[i].setAttribute('cx', d.x); circles[i].setAttribute('cy', d.y);
+        circles[i].classList.toggle('pin', d.fx != null && !d.c && mode === 'force');
+        const t = labels[i]; if (t) { t.setAttribute('x', d.x); t.setAttribute('y', d.y + d.r + 13); } });
+    }
+    render();
     box.prepend(svg);
+    // 움직임: 힘 배치는 살아 있는 시뮬레이션(끄는 동안 이웃이 따라옴), 정렬은 목표 자리로 부드럽게 이동
+    let alpha = 0, raf = 0, tween = null;
+    function loop() {
+      raf = 0;
+      if (tween) { const t = Math.min(1, (performance.now() - tween.t0) / 450), e = 1 - Math.pow(1 - t, 3);
+        nodes.forEach((d, i) => { const [x0, y0] = tween.from[i], [x1, y1] = tween.to[i]; d.x = x0 + (x1 - x0) * e; d.y = y0 + (y1 - y0) * e; });
+        if (t >= 1) { nodes.forEach(d => { if (mode !== 'force' || d.c) { d.fx = d.x; d.fy = d.y; } }); tween = null; save(); } }
+      else if (alpha > 0.005) { tick(nodes, edges, alpha); alpha *= dragging ? 1 : 0.95; if (alpha <= 0.005) save(); }
+      render();
+      if (tween || alpha > 0.005) raf = requestAnimationFrame(loop);
+    }
+    function heat(a) { if (mode !== 'force') return; alpha = Math.max(alpha, a); if (!raf) raf = requestAnimationFrame(loop); }
+    function moveTo(targets) { tween = {t0: performance.now(), from: nodes.map(d => [d.x, d.y]), to: targets}; alpha = 0;
+      if (!raf) raf = requestAnimationFrame(loop); }
     let s = 1, tx = 0, ty = 0;
     function apply() { view.setAttribute('transform', 'translate(' + tx + ',' + ty + ') scale(' + s + ')'); }
-    function fit() { const w = box.clientWidth, h = box.clientHeight;
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const d of nodes) { x0 = Math.min(x0, d.x); y0 = Math.min(y0, d.y); x1 = Math.max(x1, d.x); y1 = Math.max(y1, d.y); }
+    function bounds(pts) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+      return [x0, y0, x1, y1]; }
+    function fit(pts) { const w = box.clientWidth, h = box.clientHeight;
+      const [x0, y0, x1, y1] = bounds(pts || nodes.map(d => [d.x, d.y]));
       const pad = 40; s = Math.min(1.5, (w - pad * 2) / Math.max(1, x1 - x0), (h - pad * 2) / Math.max(1, y1 - y0));
       tx = w / 2 - (x0 + x1) / 2 * s; ty = h / 2 - (y0 + y1) / 2 * s; apply(); }
     function zoomAt(f, cx, cy) { const ns = Math.max(0.2, Math.min(5, s * f)); tx = cx - (cx - tx) * ns / s;
       ty = cy - (cy - ty) * ns / s; s = ns; apply(); }
-    fit(); window.addEventListener('resize', fit);
-    const sheet = box.parentElement.querySelector('.sheet');
+    fit(); window.addEventListener('resize', () => fit());
+    const page = box.parentElement, sheet = page.querySelector('.sheet');
     let sel = -1;
     function pick(i) {
       const d = nodes[i];
@@ -1877,26 +1966,68 @@ VIEWER_JS = r"""'use strict';
       sheet.querySelector('.open').href = d.h;
       const c = sheet.querySelector('.center');
       c.hidden = d.k !== 'note'; c.href = d.k === 'note' ? '/notes/graph?' + d.h.split('?')[1] : '#';
+      const u = sheet.querySelector('.unpin');
+      if (u) { u.hidden = !(mode === 'force' && d.fx != null && !d.c); u.onclick = ev => { ev.preventDefault();
+        d.fx = d.fy = null; u.hidden = true; heat(0.3); }; }
     }
+    // 왼쪽 색인: 눌러서 접고 펼친다. 상태 기억(처음엔 넓은 화면은 펼침, 휴대폰은 접음)
+    const lg = box.querySelector('.legend');
+    if (lg) { let v = null; try { v = localStorage.getItem('ngraph:legend'); } catch (e) { v = null; }
+      lg.open = v ? v === '1' : window.innerWidth > 860;
+      lg.addEventListener('toggle', () => { try { localStorage.setItem('ngraph:legend', lg.open ? '1' : '0'); } catch (e) { /* 무시 */ } }); }
+    // 정렬 메뉴
+    const sortBox = mini ? null : page.querySelector('.gsort');
+    function markSort() { if (!sortBox) return; sortBox.querySelectorAll('[data-lay]').forEach(b => b.classList.toggle('on', b.dataset.lay === mode));
+      const n = sortBox.querySelector('summary .n'); const on = sortBox.querySelector('[data-lay].on'); if (n && on) n.textContent = on.textContent; }
+    markSort();
+    if (sortBox) sortBox.querySelectorAll('[data-lay]').forEach(b => b.addEventListener('click', () => {
+      const kind = b.dataset.lay; mode = kind; sortBox.open = false;
+      if (kind === 'force') {
+        // 끌어 놓은 고정을 모두 풀고 처음부터 다시 펼친다
+        const from = nodes.map(d => [d.x, d.y]); layout(nodes, edges); const to = nodes.map(d => [d.x, d.y]);
+        nodes.forEach((d, i) => { d.x = from[i][0]; d.y = from[i][1]; d.fx = d.fy = null; if (d.c) { d.fx = 0; d.fy = 0; } });
+        moveTo(to); fit(to);
+      } else { const to = arrange(kind, nodes, edges); moveTo(to); fit(to); }
+      markSort(); if (sel >= 0) pick(sel);
+    }));
     box.querySelectorAll('[data-z]').forEach(b => b.addEventListener('click', () => {
       const z = b.dataset.z; if (z === 'fit') fit(); else zoomAt(z === 'in' ? 1.3 : 1 / 1.3, box.clientWidth / 2, box.clientHeight / 2); }));
     svg.addEventListener('wheel', ev => { ev.preventDefault(); const r = svg.getBoundingClientRect();
       zoomAt(ev.deltaY < 0 ? 1.15 : 1 / 1.15, ev.clientX - r.left, ev.clientY - r.top); }, {passive: false});
-    const pts = new Map(); let last = null, moved = false;
-    svg.addEventListener('pointerdown', ev => { pts.set(ev.pointerId, {x: ev.clientX, y: ev.clientY}); moved = false;
-      last = null; });
+    // 끌기: 점을 잡으면 그 점을 옮기고(놓은 자리에 고정), 빈 곳을 잡으면 화면을 옮긴다.
+    const pts = new Map(); let last = null, moved = false, dragging = null, dragged = false;
+    function toWorld(cx, cy) { const r = svg.getBoundingClientRect(); return [(cx - r.left - tx) / s, (cy - r.top - ty) / s]; }
+    svg.addEventListener('pointerdown', ev => {
+      pts.set(ev.pointerId, {x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY}); moved = false; dragged = false; last = null;
+      const i = ev.target.dataset ? ev.target.dataset.i : undefined;
+      if (i !== undefined && pts.size === 1) { dragging = {d: nodes[+i], id: ev.pointerId, c: circles[+i], live: false};
+        svg.setPointerCapture(ev.pointerId); }
+    });
     svg.addEventListener('pointermove', ev => {
       if (!pts.has(ev.pointerId)) return;
-      const prev = pts.get(ev.pointerId); pts.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
-      if (pts.size === 1) { const dx = ev.clientX - prev.x, dy = ev.clientY - prev.y;
-        if (Math.abs(dx) + Math.abs(dy) > 2) moved = true; tx += dx; ty += dy; apply(); }
-      else if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const prev = pts.get(ev.pointerId); pts.set(ev.pointerId, Object.assign(prev, {px: prev.x, py: prev.y, x: ev.clientX, y: ev.clientY}));
+      if (dragging && dragging.id === ev.pointerId && pts.size === 1) {
+        if (!dragging.live) { if (Math.abs(ev.clientX - prev.x0) + Math.abs(ev.clientY - prev.y0) < 4) return;
+          dragging.live = true; dragged = moved = true; svg.classList.add('dragging'); dragging.c.classList.add('drag'); tween = null; }
+        const [wx, wy] = toWorld(ev.clientX, ev.clientY), d = dragging.d;
+        d.fx = d.x = wx; d.fy = d.y = wy;
+        if (mode === 'force') heat(0.25); else render();
+        return; }
+      if (pts.size === 1) { const dx = ev.clientX - prev.px, dy = ev.clientY - prev.py;
+        if (Math.abs(ev.clientX - prev.x0) + Math.abs(ev.clientY - prev.y0) > 3) moved = true; tx += dx; ty += dy; apply(); }
+      else if (pts.size === 2) { dragging = null; const [a, b] = [...pts.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
         const r = svg.getBoundingClientRect();
         if (last) zoomAt(d / last, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top); last = d; moved = true; }
     });
-    const up = ev => { pts.delete(ev.pointerId); if (pts.size < 2) last = null; };
+    const up = ev => { pts.delete(ev.pointerId); if (pts.size < 2) last = null;
+      if (dragging && dragging.id === ev.pointerId) { svg.classList.remove('dragging'); dragging.c.classList.remove('drag');
+        if (dragging.live) { if (mode === 'force') { heat(0.1); } else save(); render(); if (sel >= 0) pick(sel); }
+        dragging = null; } };
     svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
     svg.addEventListener('click', ev => { if (moved) { ev.stopPropagation(); ev.preventDefault(); } }, true);
+    // 두 번 누르면 고정 풀기(힘 배치일 때)
+    svg.addEventListener('dblclick', ev => { const i = ev.target.dataset ? ev.target.dataset.i : undefined;
+      if (i === undefined || mode !== 'force') return; const d = nodes[+i]; if (d.c) return; d.fx = d.fy = null; heat(0.3); ev.preventDefault(); });
   }
   if (window.innerWidth > 860) document.querySelectorAll('[data-open-wide]').forEach(d => { d.open = true; });
   document.querySelectorAll('[data-graph]').forEach(draw);
