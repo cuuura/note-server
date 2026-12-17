@@ -19,7 +19,7 @@ import re
 import threading
 from collections import deque
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlencode
 
 from starlette.requests import Request
 from starlette.responses import (
@@ -79,7 +79,7 @@ FOLDER_GROUP = {NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS:
 # 설정 화면에 보여 줄 단축키 목록(실제 동작은 각 요소의 data-key)
 SHORTCUTS = [
     ("새로 넣기", "Ctrl", "Space"), ("노트 검색", "Ctrl", "K"), ("노트", "Alt", "N"), ("그래프", "Alt", "G"),
-    ("일정", "Alt", "S"), ("점검", "Alt", "L"), ("승인", "Alt", "R"), ("알림", "Alt", "A"), ("설정", "Alt", ","),
+    ("일정", "Alt", "S"), ("승인", "Alt", "R"), ("알림", "Alt", "A"), ("계정 메뉴(설정·점검·로그아웃)", "Alt", ","),
     ("일정: 월간·주간·일간·칸반", "Ctrl", "Alt", "1~4"), ("일정: 이전·다음", "Ctrl", "Alt", "← →"),
     ("일정: 오늘", "Ctrl", "Alt", "0"), ("일정 추가", "Alt", "T"),
     ("노트 목록: 폴더·종류·고객사·프로젝트", "Ctrl", "Alt", "F·T·C·P"),
@@ -94,6 +94,33 @@ if ('serviceWorker' in navigator) {
     if (new URL(r.scope).pathname !== '/') r.unregister(); }));
   navigator.serviceWorker.register('/notes/sw.js', {scope: '/'});
 }
+// 프로필 사진: 고르면 가운데를 정사각형으로 잘라 256px JPEG로 줄인 뒤 바로 올린다(사진 속 위치 정보 등도 빠진다)
+document.querySelectorAll('form.avform input[type=file]').forEach(inp => inp.addEventListener('change', () => {
+  const f = inp.files && inp.files[0];
+  if (!f || typeof DataTransfer === 'undefined') return;
+  const url = URL.createObjectURL(f), img = new Image();
+  img.onload = () => {
+    const n = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement('canvas');
+    c.width = c.height = 256;
+    c.getContext('2d').drawImage(img, (img.naturalWidth - n) / 2, (img.naturalHeight - n) / 2, n, n, 0, 0, 256, 256);
+    URL.revokeObjectURL(url);
+    c.toBlob(b => {
+      if (!b) return;
+      const dt = new DataTransfer(); dt.items.add(new File([b], 'avatar.jpg', {type: 'image/jpeg'}));
+      inp.files = dt.files;
+      const btn = inp.form.querySelector('button[value=upload]'); if (btn) inp.form.requestSubmit(btn);
+    }, 'image/jpeg', 0.88);
+  };
+  img.onerror = () => URL.revokeObjectURL(url);
+  img.src = url;
+}));
+// 프로필 메뉴: 바깥을 누르거나 Esc면 닫는다
+document.addEventListener('click', e => {
+  document.querySelectorAll('details.umenu[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; });
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') document.querySelectorAll('details.umenu[open]').forEach(d => { d.open = false; });
+});
 // 왼쪽 목록의 묶는 기준(폴더·종류·고객사·프로젝트)을 기억한다
 (function () {
   const rs = document.querySelectorAll('input.tvr');
@@ -429,6 +456,14 @@ I_GRAPH = _svg('<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/>
                '<path d="M8.2 11l7.6-4M8.2 13l7.6 4"/>')
 I_CAL = _svg('<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>')
 I_PLUS = _svg('<path d="M12 5v14M5 12h14"/>', 18)
+I_GEAR = _svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1'
+              'a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3'
+              'l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1'
+              'a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9'
+              'a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1'
+              'a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1'
+              'a1.7 1.7 0 0 0-1.5 1z"/>', 18)
+I_OUT = _svg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>', 18)
 I_CHECK = _svg('<path d="M5 12l5 5L20 7"/>')
 I_BACK = _svg('<path d="M15 5l-7 7 7 7"/>')
 I_LOCK = _svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 12)
@@ -779,6 +814,23 @@ align-items:center;justify-content:center;text-align:center;padding:20px;border-
 .cmodal .mdone button.pri{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
 @media (max-width:640px){dialog.cmodal{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;margin:0}}
 .topnav a.avatar,a.avatar{text-decoration:none;border-radius:99px;padding:0;width:34px;height:34px;color:var(--acc-fg)!important}
+.avatar{overflow:hidden}.avatar img{width:100%;height:100%;object-fit:cover;display:block}
+.prof{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.prof .avatar{width:72px;height:72px;font-size:28px;margin:0;flex:none}
+.prof .pinfo{flex:1;min-width:180px}.prof .pinfo b{font-size:16px}.prof .pinfo small{display:block;color:var(--mut);font-size:13px;line-height:1.6}
+.prof form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0}.prof .upl{cursor:pointer}
+.prof .upl input{position:absolute;width:1px;height:1px;opacity:0}
+.umenu{position:relative;margin-left:8px}.umenu>summary{list-style:none;cursor:pointer;margin:0}
+.umenu>summary::-webkit-details-marker{display:none}.umenu[open]>summary{outline:2px solid var(--acc);outline-offset:2px}
+.upop{position:absolute;right:0;top:calc(100% + 8px);z-index:60;min-width:280px;word-break:keep-all;background:var(--card);border:1px solid var(--line);
+border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.16);padding:6px;white-space:normal}
+.upop .uinfo{display:flex;gap:10px;align-items:center;padding:10px 10px 12px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.upop .uinfo b{display:block;font-size:15px}.upop .uinfo small{display:block;color:var(--mut);font-size:12px;line-height:1.5}
+.upop .avatar.big{margin:0;width:40px;height:40px;font-size:16px;flex:none}
+.upop a,.upop button.out{display:flex!important;gap:10px;align-items:center;width:100%!important;padding:10px!important;border-radius:8px;color:var(--fg)!important;
+font:inherit;font-size:14px;background:none;border:0;cursor:pointer;text-align:left;height:auto!important;justify-content:flex-start!important}
+.upop a:hover,.upop button.out:hover{background:var(--soft);text-decoration:none}.upop form{margin:0!important}.upop a svg,.upop button svg{width:18px;height:18px;flex:none}
+.upop button.out{color:#c2410c!important;border-top:1px solid var(--line);border-radius:0 0 8px 8px;margin-top:6px}
+.mhead .umenu{margin:0 4px}.mhead .umenu>summary.avatar{margin:0}
 .setbox{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-top:16px}
 .setbox h2{font-size:16px;margin:0 0 12px}
 .tgl{display:flex;gap:12px;align-items:flex-start;cursor:pointer;padding:6px 0}.tgl input{position:absolute;opacity:0}
@@ -847,7 +899,7 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .alerts .quiet input[type=time]{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 8px;
 background:var(--bg);color:inherit;font:inherit}
 #pushhint{color:var(--miss)}
-.sfilter{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:-4px 0 16px}.sfilter .sp{flex:1}
+.sfilter{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:-4px 0 16px}.gh.ico{display:inline-flex;align-items:center;gap:6px}.sfilter .sp{flex:1}
 .sfilter select,.sfilter input,.tform input,.tform select,.tform textarea,.crow input{height:38px;border:1px solid var(--line);
 border-radius:8px;padding:0 10px;background:var(--card);color:inherit;font:inherit;font-size:14px}
 .sfilter input[type=search]{width:180px}.tform textarea{height:auto;padding:8px 10px;width:100%;resize:vertical}
@@ -869,7 +921,7 @@ a.gh:hover,a.pri:hover{text-decoration:none;filter:brightness(.97)}
 .tform .frow input:not([type=checkbox]):not([type=date]):not([type=time]){flex:1;min-width:200px}
 .tform .frow small{flex-basis:100%;margin:0}.tform .chk,.crow .chk{display:inline-flex;gap:6px;align-items:center;font-size:14px}
 .tform .fbar{margin-top:20px}.tform .sec{margin:22px 0 10px}
-.sched-set .card{margin:0 0 16px;padding:16px 18px}.sched-set h3{margin:0 0 10px}.sched-set .row{justify-content:flex-start;gap:8px}
+.sched-set .card{margin:0 0 16px;padding:16px 18px;box-shadow:none}.sched-set h3{margin:0 0 10px}.sched-set .row{justify-content:flex-start;gap:8px}
 .sched-set select{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--card);color:inherit;font:inherit}
 .crow{display:flex;gap:8px;align-items:center;margin:0 0 8px}.crow input[type=color]{width:46px;padding:2px}
 @media (max-width:760px){.tform .frow{grid-template-columns:1fr}.tform .frow>label{padding:0}.sfilter input[type=search]{flex:1}}
@@ -1213,6 +1265,32 @@ class Viewer:
                 + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if _plain(d.get("summary") or "") else "")
                 + (f'<div class="tiny">{html.escape(tiny)}</div>' if tiny else "") + "</a>")
 
+    @staticmethod
+    def _avatar(user, cls: str = "avatar") -> str:
+        """프로필 사진이 있으면 사진, 없으면 아이디 첫 글자 동그라미(안쪽 내용만)."""
+        if user.avatar:
+            return f'<img src="/notes/avatar?v={user.avatar}" alt="">'
+        return html.escape(user.username[:1].upper())
+
+    def _user_menu(self, user, sid: str) -> str:
+        """프로필 동그라미를 누르면 여는 작은 창: 계정 정보, 설정, (관리), 로그아웃. 로그아웃은 이 안에서만 누른다."""
+        e = html.escape
+        grade = {"read": "읽기", "draft": "초안 쓰기", "full": "전체"}.get(user.grade, user.grade)
+        roles = [f"AI 연결 {e({'read': '읽기', 'draft': '초안 쓰기', 'full': '전체'}.get(user.mcp_grade, user.mcp_grade))}"]
+        if user.reviewer:
+            roles.insert(0, "검토자")
+        if getattr(user, "admin", False):
+            roles.insert(0, "관리자")
+        admin = (f'<a href="/admin">{I_USERS}사이트 관리</a>' if getattr(user, "admin", False) else "")
+        return (f'<details class="umenu"><summary class="avatar" aria-label="내 계정 메뉴" title="{e(user.username)}" '
+                f'data-key="Alt+Comma">{self._avatar(user)}</summary>'
+                f'<div class="upop" role="menu"><div class="uinfo"><span class="avatar big">{self._avatar(user)}</span>'
+                f'<div><b>{e(user.username)}</b><small>공간 {e(self._space_label(user))} · 권한 {e(grade)}</small>'
+                f'<small>{" · ".join(roles)}</small></div></div>'
+                f'<a href="/notes/settings">{I_GEAR}설정</a><a href="/notes/lint">{I_CHECK}볼트 점검</a>{admin}'
+                f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                f'<button class="out">{I_OUT}로그아웃</button></form></div></details>')
+
     def _shell(self, request: Request, user, title: str, main: str, *, tab: str = "notes", left: str = "",
                right: str = "", mhead: str = "", status: int = 200, keep_copy: bool = True,
                wrap: bool = True) -> HTMLResponse:
@@ -1231,27 +1309,22 @@ class Viewer:
         bell = (f'<a class="bell{" on" if tab == "alerts" else ""}" href="/alerts" data-key="Alt+A" aria-label="알림 {unread}건">{I_BELL}'
                 + (f'<span class="badge">{unread}</span>' if unread else "") + "</a>") if push else ""
         q = html.escape(request.query_params.get("q", "")) if tab in ("notes", "search") else ""
+        umenu = self._user_menu(user, sid)
         top = (f'<header class="top"><a class="brand" href="/notes">{ICON}<span>NeuroNote</span></a>'
                f'<span class="chip">{html.escape(self._space_label(user))}</span>'
                f'<form class="search" role="search" method="get" action="/notes">{I_SEARCH}'
                f'<input id="tq" class="si" type="search" name="q" value="{q}" placeholder="노트 검색" aria-label="노트 검색" data-key="Ctrl+K"></form>'
                f'<nav class="topnav" aria-label="메뉴"><a href="/notes" data-key="Alt+N"{" class=on" if tab in ("notes", "search") else ""}>노트</a>'
                f'<a href="/notes/graph" data-key="Alt+G"{" class=on" if tab == "graph" else ""}>그래프</a><a href="/schedule" data-key="Alt+S"{" class=on" if tab == "schedule" else ""}>일정</a>'
-               f'<a href="/notes/lint" data-key="Alt+L"{" class=on" if tab == "lint" else ""}>점검</a>'
                f'<a href="/review" data-key="Alt+R"{" class=on" if tab == "review" else ""}>승인{badge}</a>'
-               + (f'<a href="/admin" data-key="Alt+M"{" class=on" if tab == "admin" else ""}>관리</a>' if getattr(user, "admin", False) else "")
                + f'{bell}'
                f'<a class="newbtn" href="/collect" data-key="Ctrl+Space">{I_PLUS}새로 넣기</a>'
-               f'<a class="avatar" href="/notes/settings" title="{html.escape(user.username)} · 설정" data-key="Alt+Comma">{html.escape(user.username[:1].upper())}</a>'
-               f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
-               f'<button class="linkbtn">로그아웃</button></form></nav></header>')
+               f'{umenu}</nav></header>')
         mh = mhead or (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
                        f'<div class="mt"><b>NeuroNote</b></div><span class="chip">{html.escape(self._space_label(user))}</span>'
-                       + (f'<a class="ib" href="/admin" aria-label="회원 관리">{I_USERS}</a>' if getattr(user, "admin", False) else "")
                        + f'{bell}'
                        f'<a class="ib newm" href="/collect" aria-label="새로 넣기">{I_PLUS}</a>'
-                       f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
-                       f'<button class="linkbtn">로그아웃</button></form></header>')
+                       f'{umenu}</header>')
 
         def t(key: str, href: str, icon: str, label: str) -> str:
             on = ' class="on" aria-current="page"' if tab == key else ""
@@ -1669,21 +1742,85 @@ class Viewer:
         return {"nodes": out_nodes, "edges": [list(e) for e in edges]}
 
     async def settings(self, request: Request) -> Response:
-        """이 기기의 화면 설정. 값은 브라우저(localStorage)에 두므로 기기마다 따로다."""
+        """회원 설정. 일정 칸은 계정(공간)에 저장돼 모든 기기에 같고, 단축키 칸은 이 브라우저(localStorage)에만 둔다."""
+        from .schedule_page import settings_forms
+
         user = self.r._user(request)
         if not user:
             return self.r._login_page(next_="/notes/settings")
+        qp = request.query_params
+        notice = ""
+        if qp.get("ok"):
+            notice = f'<p class="flash">✓ {html.escape(qp["ok"][:200])}</p>'
+        elif qp.get("err"):
+            notice = f'<p class="flash err">{html.escape(qp["err"][:200])}</p>'
+        sched = settings_forms(self.r.vault_for(user), request.cookies.get(COOKIE, ""))
         rows = "".join(f'<tr><td>{html.escape(w)}</td><td>{"".join(f"<kbd>{html.escape(k)}</kbd>" for k in keys)}</td></tr>'
                        for w, *keys in SHORTCUTS)
-        main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>
-<p class="lead">이 기기(브라우저)에만 적용돼요.</p>
-<section class="setbox"><h2>단축키</h2>
+        e = html.escape
+        csrf = f'<input type="hidden" name="csrf" value="{_csrf(request.cookies.get(COOKIE, ""))}">'
+        grade = {"read": "읽기", "draft": "초안 쓰기", "full": "전체"}
+        rm = ('<button class="gh" name="action" value="remove">사진 지우기</button>' if user.avatar else "")
+        prof = (f'<section class="setbox" id="profile"><h2>내 계정</h2>{notice if qp.get("at") == "profile" else ""}'
+                f'<div class="prof"><span class="avatar">{self._avatar(user)}</span>'
+                f'<div class="pinfo"><b>{e(user.username)}</b><small>공간 {e(self._space_label(user))} · 권한 '
+                f'{e(grade.get(user.grade, user.grade))} · AI 연결 {e(grade.get(user.mcp_grade, user.mcp_grade))}'
+                f'{" · 관리자" if user.admin else ""}</small></div>'
+                f'<form method="post" action="/notes/settings/avatar" enctype="multipart/form-data" class="avform">{csrf}'
+                '<label class="gh upl">사진 고르기<input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/*"></label>'
+                f'<button class="pri" name="action" value="upload">올리기</button>{rm}</form></div>'
+                '<p class="tiny">정사각형으로 잘라 256px로 줄여 올려요. 위 메뉴의 동그라미에 보여요.</p></section>')
+        if qp.get("at") == "profile":
+            notice = ""
+        main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}
+<section class="setbox sched-set" id="sched"><h2>일정</h2><p class="lead">내 계정에 저장돼 모든 기기에 같이 적용돼요.</p>
+{notice}{sched}</section>
+<section class="setbox"><h2>볼트 점검</h2><p class="lead">깨진 링크·빠진 속성처럼 노트에서 손볼 곳을 모아 보여 줘요.</p>
+{self._lint_line(self.r.vault_for(user))}<p><a class="gh" href="/notes/lint">점검 결과 보기</a></p></section>
+<section class="setbox"><h2>단축키</h2><p class="lead">이 기기(브라우저)에만 적용돼요.</p>
 <label class="tgl"><input type="checkbox" id="opt-khint" checked><span class="sw" aria-hidden="true"></span>
 <span><b>단축키 힌트 보기</b><small>Ctrl·Alt·Ctrl+Alt를 누르고 있으면 화면의 버튼 옆에 단축키를 띄워요. 꺼도 단축키는 그대로 써요.</small></span></label>
 <table class="ktable"><thead><tr><th>기능</th><th>단축키</th></tr></thead><tbody>{rows}</tbody></table></section>
 <section class="setbox"><h2>휴지통</h2><p class="tiny">지운 노트·일정은 {TRASH_DAYS}일 동안 남아 되돌릴 수 있어요.</p>
 <a class="gh" href="/notes/trash">휴지통 열기</a></section></div>"""
         return self._shell(request, user, "설정", main, tab="settings")
+
+    async def avatar(self, request: Request) -> Response:
+        """내 프로필 사진. 주소에 버전이 붙어 있어 오래 캐시해도 된다."""
+        from .accounts import avatar_type
+
+        user = self.r._user(request)
+        data = self.r.accounts.get_avatar(user.username) if user else None
+        if not data:
+            return Response(status_code=404)
+        return Response(data, media_type=avatar_type(data) or "application/octet-stream", headers={
+            "Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'"})
+
+    async def avatar_save(self, request: Request) -> Response:
+        from .accounts import AVATAR_MAX, avatar_type
+
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes/settings")
+        form = await request.form()
+        if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
+            q = {"err": "요청이 만료됐습니다. 다시 시도해 주세요."}
+        elif form.get("action") == "remove":
+            self.r.accounts.set_avatar(user.username, None)
+            q = {"ok": "프로필 사진을 지웠어요."}
+        else:
+            f = form.get("photo")
+            data = await f.read(AVATAR_MAX + 1) if f is not None and hasattr(f, "read") else b""
+            if not data:
+                q = {"err": "사진을 먼저 골라 주세요."}
+            elif len(data) > AVATAR_MAX or not avatar_type(data):
+                q = {"err": "사진은 PNG·JPEG·WebP, 300KB 이하만 됩니다."}
+            else:
+                self.r.accounts.set_avatar(user.username, data)
+                q = {"ok": "프로필 사진을 바꿨어요."}
+        q["at"] = "profile"
+        return RedirectResponse(f"/notes/settings?{urlencode(q)}#profile", status_code=303)
 
     async def graph(self, request: Request) -> Response:
         user = self.r._user(request)
@@ -1805,7 +1942,7 @@ class Viewer:
 
     def mount(self, server) -> None:
         for path, fn in (("/notes", self.index), ("/notes/folder", self.folder), ("/notes/open", self.open_title),
-                         ("/notes/view", self.view), ("/notes/settings", self.settings), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
+                         ("/notes/view", self.view), ("/notes/settings", self.settings), ("/notes/avatar", self.avatar), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
                          ("/notes/manifest.webmanifest", self.manifest), ("/notes/app.js", self.app_js),
                          ("/notes/viewer.js", self.viewer_js), ("/notes/file", self.file), ("/notes/sw.js", self.sw_js),
                          ("/notes/icon.svg", self.icon), ("/notes/push.js", self.push_js),
@@ -1814,6 +1951,7 @@ class Viewer:
         server.custom_route("/notes/hl", methods=["POST"], include_in_schema=False)(self.hl)
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
+        server.custom_route("/notes/settings/avatar", methods=["POST"], include_in_schema=False)(self.avatar_save)
 
 
 # 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 점 끌기(놓은 자리 고정, 이웃이 따라옴)·정렬(원형·동심원·종류별·격자), 빈 곳 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)

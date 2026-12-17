@@ -85,6 +85,49 @@ def _hol(data: dict) -> dict[date, str]:
     return {date.fromisoformat(h["date"]): h["name"] for h in data.get("holidays") or []}
 
 
+SETTINGS_URL = "/notes/settings"
+_ICO = ('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{}</svg>')
+I_SEARCH = _ICO.format('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>')
+I_GEAR = _ICO.format('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1'
+                     'a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3'
+                     'l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1'
+                     'a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9'
+                     'a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1'
+                     'a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1'
+                     'a1.7 1.7 0 0 0-1.5 1z"/>')
+
+
+def settings_forms(vault, sid: str) -> str:
+    """회원 설정 화면에 넣는 일정 설정(거주 국가·업무 구분). 값은 공간(볼트)에 저장돼 모든 기기에 같다."""
+    e = html.escape
+    csrf = f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
+    act = 'method="post" action="/schedule/settings" class="card"'
+    cur = vault.sched.country
+    opts = '<option value="">공휴일 표시 안 함</option>' + "".join(
+        f'<option value="{c}"{" selected" if c == cur else ""}>{e(n)}{"" if n == c else f" ({c})"}</option>'
+        for c, n in supported_countries())
+    country = (f'<form {act}><h3>거주 국가 (공휴일)</h3>{csrf}'
+               f'<div class="row"><select name="country">{opts}</select>'
+               '<button class="pri" name="action" value="country">저장</button></div>'
+               '<p class="tiny">이 나라의 공휴일·대체공휴일·선거일이 달력에 자동으로 보이고, 에이전트가 날짜를 정할 때도 참고해요. '
+               '회원마다 따로 정해요.</p></form>')
+    rows = "".join(
+        f'<div class="crow"><input type="hidden" name="old" value="{e(c["name"])}">'
+        f'<input name="name" value="{e(c["name"])}" maxlength="30" aria-label="이름">'
+        f'<input type="color" name="color" value="{e(c.get("color") or "#8a948f")}" aria-label="색">'
+        f'<label class="chk"><input type="checkbox" name="del" value="{e(c["name"])}"> 빼기</label></div>'
+        for c in vault.sched.categories())
+    rows += ('<div class="crow"><input type="hidden" name="old" value="">'
+             '<input name="name" value="" maxlength="30" placeholder="새 구분 이름">'
+             '<input type="color" name="color" value="#8a948f" aria-label="색"></div>')
+    cats = (f'<form {act}><h3>업무 구분</h3>{csrf}{rows}'
+            '<div class="row"><button class="pri" name="action" value="categories">저장</button></div>'
+            '<p class="tiny">이름을 바꾸면 그 구분을 쓰던 일정도 함께 바뀌어요. 다른 구분과 같은 이름으로 바꾸면 합쳐져요. '
+            '끝나지 않은 일정이 쓰는 구분은 뺄 수 없어요. 30개까지.</p></form>')
+    return country + cats
+
+
 class SchedulePage:
     def __init__(self, review: ReviewApp):
         self.r = review
@@ -332,9 +375,9 @@ class SchedulePage:
         filt = (f'<form class="sfilter" method="get" action="/schedule"><input type="hidden" name="view" value="{view}">'
                 f'<input type="hidden" name="d" value="{anchor}"><select name="cat" aria-label="업무 구분">{opts}</select>'
                 f'<input type="search" name="q" value="{html.escape(text)}" placeholder="제목 검색" aria-label="제목 검색">'
-                '<button class="gh">거르기</button>'
+                f'<button class="gh ico">{I_SEARCH}검색</button>'
                 + (f'<a class="gh" href="/schedule?view={view}&amp;d={anchor}">필터 지우기</a>' if fparams else "")
-                + f'<span class="sp"></span><a class="gh" href="/schedule/settings">구분·공휴일 설정</a>'
+                + f'<span class="sp"></span><a class="gh ico" href="/notes/settings#sched">{I_GEAR}구분·공휴일 설정</a>'
                 f'<a class="pri addbtn" data-key="Alt+T" href="/schedule/edit?d={anchor}">+ 일정</a></form>')
         head = (f'<div class="shead"><div class="st"><h1>{title}</h1><span class="sum">미완료 {open_n}건'
                 + (f' · <b class="lt">기한 지남 {len(late)}건</b>' if late else "") + f'</span></div>{nav}'
@@ -470,7 +513,7 @@ class SchedulePage:
                 + row("상태", sel("state", list(STATE_KO.items()), str(vals.get("state") or "todo")))
                 + row("중요도", sel("priority", [(k, PRIORITY_KO[k]) for k in TASK_PRIORITIES], str(vals.get("priority") or "normal")))
                 + row("구분", sel("category", cats, str(vals.get("category") or "")),
-                      '<a href="/schedule/settings">구분 목록 고치기</a>')
+                      '<a href="/notes/settings#sched">구분 목록 고치기</a>')
                 + row("담당", f'<input name="owner" value="{v("owner")}" placeholder="본인은 나">')
                 + row("고객사", f'<input name="customer" value="{e(cust)}" list="dl-cust" placeholder="기존 고객사 노트">')
                 + row("프로젝트", f'<input name="project" value="{e(proj)}" list="dl-proj" placeholder="기존 프로젝트 노트">')
@@ -588,53 +631,23 @@ class SchedulePage:
                          sections={"내용": vals["details"] or vals["title"]})
         return f"{r['title']}: 추가(#{r['filled_by_server'].get('number')})"
 
-    # --- 설정 (/schedule/settings): 거주 국가(공휴일), 업무 구분 ---
+    # --- 설정: 화면은 회원 설정(/notes/settings)의 '일정' 칸. 여기는 저장만 받고 그 화면으로 돌려보낸다 ---
     async def settings(self, request: Request) -> Response:
         user = self.r._user(request)
         if not user:
-            return self.r._login_page(next_="/schedule")
+            return self.r._login_page(next_="/notes/settings")
+        if request.method != "POST":
+            return RedirectResponse(SETTINGS_URL + "#sched", status_code=303)
         sid = request.cookies.get(COOKIE, "")
-        vault = self.r.vault_for(user)
-        notice = ""
-        if request.method == "POST":
-            form = await request.form()
-            if not self.r._check_csrf(sid, form):
-                notice = '<p class="flash err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
-            else:
-                try:
-                    msg = self._save_settings(user, vault, form)
-                    return RedirectResponse(f"/schedule/settings?ok={quote(msg)}", status_code=303)
-                except (NoteError, ValueError) as ex:
-                    notice = f'<p class="flash err">{html.escape(getattr(ex, "message", str(ex)))}</p>'
-        elif request.query_params.get("ok"):
-            notice = f'<p class="flash">✓ {html.escape(request.query_params["ok"][:200])}</p>'
-        e = html.escape
-        csrf = f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
-        cur = vault.sched.country
-        opts = '<option value="">공휴일 표시 안 함</option>' + "".join(
-            f'<option value="{c}"{" selected" if c == cur else ""}>{e(n)}{"" if n == c else f" ({c})"}</option>'
-            for c, n in supported_countries())
-        country = (f'<form method="post" class="card"><h3>거주 국가 (공휴일)</h3>{csrf}'
-                   f'<div class="row"><select name="country">{opts}</select>'
-                   '<button class="pri" name="action" value="country">저장</button></div>'
-                   '<p class="tiny">이 나라의 공휴일·대체공휴일·선거일이 달력에 자동으로 보이고, 에이전트가 날짜를 정할 때도 참고해요. '
-                   '회원마다 따로 정해요.</p></form>')
-        rows = "".join(
-            f'<div class="crow"><input type="hidden" name="old" value="{e(c["name"])}">'
-            f'<input name="name" value="{e(c["name"])}" maxlength="30" aria-label="이름">'
-            f'<input type="color" name="color" value="{e(c.get("color") or "#8a948f")}" aria-label="색">'
-            f'<label class="chk"><input type="checkbox" name="del" value="{e(c["name"])}"> 빼기</label></div>'
-            for c in vault.sched.categories())
-        rows += ('<div class="crow"><input type="hidden" name="old" value="">'
-                 '<input name="name" value="" maxlength="30" placeholder="새 구분 이름">'
-                 '<input type="color" name="color" value="#8a948f" aria-label="색"></div>')
-        cats = (f'<form method="post" class="card"><h3>업무 구분</h3>{csrf}{rows}'
-                '<div class="row"><button class="pri" name="action" value="categories">저장</button></div>'
-                '<p class="tiny">이름을 바꾸면 그 구분을 쓰던 일정도 함께 바뀌어요. 다른 구분과 같은 이름으로 바꾸면 합쳐져요. '
-                '끝나지 않은 일정이 쓰는 구분은 뺄 수 없어요. 30개까지.</p></form>')
-        main = (f'<div class="inner sched-set"><div class="shead"><div class="st"><h1>일정 설정</h1></div>'
-                f'<a class="gh" href="/schedule">일정으로</a></div>{notice}{country}{cats}</div>')
-        return self.r.ui(request, user, "일정 설정", main, tab="schedule")
+        form = await request.form()
+        if not self.r._check_csrf(sid, form):
+            q = {"err": "요청이 만료됐습니다. 다시 시도해 주세요."}
+        else:
+            try:
+                q = {"ok": self._save_settings(user, self.r.vault_for(user), form)}
+            except (NoteError, ValueError) as ex:
+                q = {"err": getattr(ex, "message", str(ex))}
+        return RedirectResponse(f"{SETTINGS_URL}?{urlencode(q)}#sched", status_code=303)
 
     def _save_settings(self, user, vault, form) -> str:
         action = str(form.get("action", ""))

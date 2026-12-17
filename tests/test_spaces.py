@@ -476,3 +476,37 @@ def test_web_settings_page_key_hints(vault_dir, tmp_path):
     assert 'id="opt-khint"' in page and "<kbd>Space</kbd>" in page and "단축키 힌트 보기" in page
     assert 'href="/notes/settings"' in me.get("/notes").text
     assert "key-hints" in me.get("/notes/app.js").text
+
+
+def test_account_menu_and_avatar(vault_dir, tmp_path):
+    """프로필 동그라미를 누르면 계정 메뉴(설정·볼트 점검·사이트 관리·로그아웃). 사진을 올리고 지울 수 있다."""
+    import re
+
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    acc = Accounts(s.auth_db)
+    acc.add_user("me", PW, "full", reviewer=True, admin=True)
+    acc.add_user("you", PW, "full", reviewer=True)
+    app = build(s, spaces=Spaces(s)).streamable_http_app()
+    me = _login(app, "me")
+    page = me.get("/notes").text
+    menu = page[page.index('<details class="umenu">'):]
+    assert "/review/logout" in menu and "/notes/lint" in menu and "사이트 관리" in menu
+    nav = page[page.index('<nav class="topnav"'):page.index('<details class="umenu">')]
+    assert "/notes/lint" not in nav and 'href="/admin"' not in nav and "로그아웃" not in nav
+    assert "사이트 관리" not in _login(app, "you").get("/notes").text
+    # 일정 설정은 회원 설정 화면 안으로
+    st = me.get("/notes/settings").text
+    assert "업무 구분" in st and "거주 국가" in st and "볼트 점검" in st
+    assert me.get("/schedule/settings", follow_redirects=False).headers["location"].startswith("/notes/settings")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', st).group(1)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 100
+    r = me.post("/notes/settings/avatar", data={"csrf": csrf, "action": "upload"},
+                files={"photo": ("a.png", png, "image/png")})
+    assert "프로필 사진을 바꿨어요" in r.text and '<img src="/notes/avatar?v=' in r.text
+    a = me.get("/notes/avatar")
+    assert a.content == png and a.headers["content-type"] == "image/png"
+    r = me.post("/notes/settings/avatar", data={"csrf": csrf, "action": "upload"},
+                files={"photo": ("a.html", b"<html>", "image/png")})
+    assert "300KB 이하만" in r.text and me.get("/notes/avatar").content == png
+    me.post("/notes/settings/avatar", data={"csrf": csrf, "action": "remove"})
+    assert me.get("/notes/avatar").status_code == 404

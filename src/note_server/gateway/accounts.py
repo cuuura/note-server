@@ -98,6 +98,20 @@ def check_password(pw: str, stored: str) -> bool:
 _DUMMY = hash_password(secrets.token_hex(8))
 
 
+AVATAR_MAX = 300_000  # 브라우저가 256px로 줄여 올리므로 보통 30KB 안팎
+
+
+def avatar_type(data: bytes) -> str | None:
+    """사진 바이트의 형식(앞부분 표지로 판단). 모르는 형식이면 None."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 @dataclass(frozen=True)
 class User:
     username: str
@@ -109,6 +123,7 @@ class User:
     admin: bool = False  # 회원 관리 콘솔(/admin)에 들어갈 수 있다. 검토자(사람 계정)만 될 수 있다
     created: float = 0.0
     mcp_grade: str = "draft"  # 사람 계정을 AI 앱(MCP)으로 연결할 때의 등급
+    avatar: int = 0  # 프로필 사진 버전(바꿀 때마다 오름). 0이면 사진 없음(첫 글자 동그라미)
 
     @property
     def ai_name(self) -> str:
@@ -136,6 +151,9 @@ class Accounts:
             self.db.execute("update users set admin=1 where reviewer=1 and space='' and disabled=0")
         if "mcp_grade" not in cols:  # 사람 계정으로 연결한 AI 앱(MCP)의 등급
             self.db.execute("alter table users add column mcp_grade text not null default 'draft'")
+        if "avatar" not in cols:  # 프로필 사진(작게 줄인 이미지 바이트)과 버전
+            self.db.execute("alter table users add column avatar blob")
+            self.db.execute("alter table users add column avatar_ver integer not null default 0")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -261,11 +279,12 @@ class Accounts:
         self.revoke_user_tokens(username)
         self._x("delete from users where username=?", (username,))
 
-    _COLS = "username, grade, agent, disabled, reviewer, space, admin, created, mcp_grade"
+    _COLS = "username, grade, agent, disabled, reviewer, space, admin, created, mcp_grade, avatar_ver"
 
     @staticmethod
     def _row(r: tuple) -> User:
-        return User(r[0], r[1], r[2], bool(r[3]), bool(r[4]), r[5] or "", bool(r[6]), r[7] or 0.0, r[8] or "draft")
+        return User(r[0], r[1], r[2], bool(r[3]), bool(r[4]), r[5] or "", bool(r[6]), r[7] or 0.0, r[8] or "draft",
+                    r[9] or 0)
 
     def get_user(self, username: str) -> User | None:
         r = self._x(f"select {self._COLS} from users where username=?", (username,))
@@ -273,6 +292,19 @@ class Accounts:
 
     def list_users(self) -> list[User]:
         return [self._row(r) for r in self._x(f"select {self._COLS} from users order by username")]
+
+    # --- 프로필 사진 ---
+    def set_avatar(self, username: str, data: bytes | None) -> None:
+        """사진을 바꾸거나(data) 지운다(None). 형식·크기 검사는 avatar_type()으로 미리 한다."""
+        self._require(username)
+        if data is not None and (len(data) > AVATAR_MAX or not avatar_type(data)):
+            raise ValueError("사진은 PNG·JPEG·WebP, 300KB 이하만 됩니다.")
+        self._x("update users set avatar=?, avatar_ver=? where username=?",
+                (data, (int(time.time() * 1000) % 2_000_000_000) if data else 0, username))
+
+    def get_avatar(self, username: str) -> bytes | None:
+        r = self._x("select avatar from users where username=?", (username,))
+        return bytes(r[0][0]) if r and r[0][0] else None
 
     def _require(self, username: str) -> User:
         u = self.get_user(username)

@@ -145,7 +145,7 @@ class LintPage:
         checked = data.get("checked_at", now)
         changed = data.get("changed_at", checked)
         when = datetime.fromtimestamp(checked, vault.tz).strftime("%m/%d %H:%M")
-        head = (f'<div class="phead"><h1 class="title">볼트 점검</h1></div>'
+        head = (f'<div class="phead"><h1 class="title">볼트 점검</h1><a class="gh" href="/notes/settings">설정으로</a></div>'
                 f'<p class="note">마지막 점검 {when} ({_ago(checked, now)})'
                 + (f' · 결과가 바뀐 지 {_ago(changed, now)}' if changed != checked else "")
                 + ' · 린터가 10분마다 다시 봐요.</p>')
