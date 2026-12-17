@@ -113,6 +113,36 @@ def test_unclosed_code_block_does_not_swallow_legend(vault, full, vault_dir, tmp
     assert any(t.content == "가린 값" for t in heads)
 
 
+def test_logic_split_keeps_text_and_cuts_code(vault, full, vault_dir, tmp_path):
+    """자동 판단으로 핵심 로직이 나오면 코드만 비밀 노트로 떼고 설명 글은 수집함 노트로 남긴다."""
+    app, _ = _app(vault, tmp_path)
+    c = TestClient(app.app(), base_url="http://localhost")
+    c.post("/collect/login", data={"username": "me", "password": PW})
+    token = re.search(r'name="csrf" value="([^"]+)"', c.get("/collect/form").text).group(1)
+    app.checker = _Judge()
+    memo = ("A사 정산 오류 해결 과정\n원인은 반올림 순서였고 아래처럼 고쳤다.\n\n"
+            "select round(amt * qty, 0) as total\n  from 정산_내역 s\n where s.cust_id = :id\n   and s.st = 'Y';\n\n"
+            "```java\nif (calc.verify(total)) {\n  return settle(total);\n}\n```\n재기동 후 정상 확인")
+    r = c.post("/collect", headers={"Accept": "application/json"}, data={"csrf": token, "memo": memo})
+    j = r.json()
+    assert j["ok"] and j["kind"] == "note" and j["logic"] == "A사 정산 로직"
+    t = next((vault_dir / "00-inbox").glob("*.md")).read_text(encoding="utf-8")
+    assert "반올림 순서" in t and "재기동 후 정상 확인" in t
+    assert "round(amt" not in t and "calc.verify" not in t and "[[A사 정산 로직" in t
+    logic = next((tmp_path / "private").rglob("A사 정산 로직.md")).read_text(encoding="utf-8")
+    assert "round(amt * qty, 0)" in logic and "calc.verify(total)" in logic and "반올림 순서" not in logic
+
+
+def test_code_segments():
+    from note_server.masking.mask import code_segments
+
+    assert code_segments("정산 금액 = 단가 * 수량 (10.20.3.15 기준)") == []
+    assert code_segments("```\nssh admin@10.20.3.15\nls -al /was_src\n```") == []
+    assert code_segments("- 목록\n# 제목\n그냥 글입니다.") == []
+    segs = code_segments("설명\nSELECT a\n  FROM b\n WHERE c = 1\n끝")
+    assert segs == ["SELECT a\n  FROM b\n WHERE c = 1"]
+
+
 def test_close_fences():
     from note_server.core.note import close_fences
 
@@ -159,12 +189,15 @@ def test_collect_popup_form_auto_kind_and_json(vault, full, vault_dir, tmp_path)
     # AI가 없으면 일반 자료(수집함)
     r = c.post("/collect", headers=js, data={"csrf": token, "memo": "WAS 재기동 기록"})
     assert r.json()["kind"] == "note" and r.json()["href"].startswith("/notes/view?path=")
-    # AI가 핵심 로직이라고 하면 비밀 노트로, 가린 사본만 AI에게
+    # AI가 핵심 로직이라고 해도 코드가 없으면 일반 자료로. 가린 사본만 AI에게
     judge = _Judge()
     app.checker = judge
     r = c.post("/collect", headers=js, data={"csrf": token, "memo": "정산 금액 = 단가 * 수량 (10.20.3.15 기준)"})
-    assert r.json()["kind"] == "logic" and r.json()["title"] == "A사 정산 로직"
+    assert r.json()["kind"] == "note" and "logic" not in r.json()
     assert judge.seen and "10.20.3.15" not in judge.seen[-1]
+    # 코드만 있으면 통째로 핵심 로직
+    r = c.post("/collect", headers=js, data={"csrf": token, "memo": "```sql\nselect amt * qty from 정산 where id = :id;\n```"})
+    assert r.json()["kind"] == "logic" and r.json()["title"] == "A사 정산 로직"
     assert (tmp_path / "private" / "A사 정산 로직.md").exists() or any((tmp_path / "private").rglob("A사 정산 로직.md"))
     # 고급에서 고르면 AI에 묻지 않는다
     n = len(judge.seen)

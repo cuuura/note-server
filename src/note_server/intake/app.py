@@ -5,6 +5,8 @@
   비밀 노트에 바로 적고, AI가 응답하지 않으면 '미분류'에 적는다. 창구는 이 폴더를 읽기 전용으로만(웹 보기) 마운트한다.
 - 가린 사본을 00-inbox에 쓴다. 가린 자리는 비밀 노트 링크다. 에이전트는 이 사본만 읽는다.
 - 종류를 '핵심 로직'으로 고르면 볼트에 넣지 않고 80-private에 핵심 로직 노트로 둔다.
+- 자동 판단에서 핵심 로직이 나오면 코드 부분만 떼어 핵심 로직 노트로 두고, 나머지 글은 일반 자료로 넣는다
+  (떼어 낸 자리는 그 노트 링크). 코드를 못 찾으면 '핵심 로직'이라고 적은 경우만 통째로 보관한다.
   이후 수집물에 그 로직이 다시 나오면 그 부분을 링크로 바꾼다.
 - 로그인은 노트 서버 계정 중 검토자(reviewer) 계정. 계정 파일을 창구와 같이 본다.
 """
@@ -45,7 +47,7 @@ from ..gateway.review import login_page
 from ..gateway.viewer import CSS as VIEW_CSS
 from ..gateway.viewer import I_CAL, I_CHECK, I_FOLDER, I_GRAPH, I_PLUS, I_SEARCH, ICON
 from ..masking.llm import CheckFailed, LocalChecker, interactive
-from ..masking.mask import link
+from ..masking.mask import code_segments, link
 from ..masking.private import PrivateStore
 from .migrate import ImportQueue, unpack
 from .secrets import SecretFlow, _dump
@@ -56,6 +58,8 @@ MAX_FILE = 5 * 1024 * 1024
 MAX_FILES = 10
 MAX_IMPORT = 200 * 1024 * 1024
 MAX_IMPORT_FILES = 2000
+CODE_EXT = {".sql", ".java", ".js", ".ts", ".py", ".sh", ".c", ".cpp", ".cs", ".kt", ".go", ".php", ".rb", ".pls",
+            ".pkb", ".pks", ".prc", ".fnc", ".jsp", ".xml"}
 TEXT_EXT = {".txt", ".log", ".md", ".conf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".xml", ".properties",
             ".sql", ".sh", ".csv", ".java", ".js", ".py", ".out", ".err"}
 
@@ -205,9 +209,9 @@ class IntakeApp:
 <select name="project" aria-label="프로젝트">{opts}</select></div></div>
 <details class="adv"><summary>고급</summary>
 <label>종류 <small>보통은 자동으로 판단해요</small></label><div class="kinds k3">
-<label><input type="radio" name="kind" value="auto" checked><span><b>자동</b><span>로컬 AI가 내용을 보고 정해요</span></span></label>
+<label><input type="radio" name="kind" value="auto" checked><span><b>자동</b><span>로컬 AI가 정해요. 핵심 로직은 코드만 떼어 보관해요</span></span></label>
 <label><input type="radio" name="kind" value="note"><span><b>일반 자료</b><span>수집함으로 들어가 노트로 정리돼요</span></span></label>
-<label><input type="radio" name="kind" value="logic"><span><b>핵심 로직</b><span>비밀 노트로만 보관, AI에게 안 보여요</span></span></label></div>
+<label><input type="radio" name="kind" value="logic"><span><b>핵심 로직</b><span>통째로 비밀 노트로만 보관, AI에게 안 보여요</span></span></label></div>
 <label for="lt">핵심 로직 이름 <small>비워 두면 자동으로 붙여요. 예: A사 로그인 로직</small></label><input id="lt" name="logic_title">
 </details>
 <div class="cact"><p class="cerr" role="alert" hidden></p><button class="go" data-key="Ctrl+Enter">넣기</button></div></form>"""
@@ -286,9 +290,17 @@ class IntakeApp:
             files.append((_safe_name(f.filename), data))
         kind = str(form.get("kind", "auto"))
         title = str(form.get("logic_title", "")).strip()
+        cut: list[str] = []
         if kind not in ("note", "logic"):
             kind, guess = await run_in_threadpool(self.judge_kind, memo, files)
             title = title or guess
+            if kind == "logic":
+                # 핵심 로직이라도 코드 부분만 떼어 낸다. 코드를 못 찾으면 '핵심 로직'이라고 적은 경우만 통째로.
+                cut = self.logic_parts(memo, files)
+                if cut and self._rest(memo, files, cut):
+                    kind = "split"
+                elif not cut and not _LOGIC_WORD.search(memo[:300]):
+                    kind = "note"
         if kind == "logic":
             res = self.add_logic(user.username, title, memo, files)
             if "error" in res:
@@ -298,14 +310,57 @@ class IntakeApp:
                                '</span></div>', {"kind": "logic", "title": res["title"]})
         if project not in {p["title"] for p in self.vault.index.list(type="project")}:
             project = ""
+        logic = None
+        if kind == "split":
+            lg = self.add_logic(user.username, title, "\n\n".join(cut), [])
+            if "error" in lg:  # 이름이 맞지 않으면 자동 이름으로
+                lg = self.add_logic(user.username, "", "\n\n".join(cut), [])
+            logic = (lg["title"], cut)
         # 로컬 AI를 기다리는 동안 서버 전체가 멈추지 않도록 따로 돌린다
-        res = await run_in_threadpool(self.process_interactive, user.username, memo, project, files)
+        res = await run_in_threadpool(self.process_interactive, user.username, memo, project, files, logic)
         ai = {"failed": " 로컬 AI가 응답하지 않아 새 값은 미분류에 적었습니다(PC가 켜지면 자동 정리).",
               "off": ""}.get(res["ai"], "")
         href = "/notes/view?path=" + quote(res["path"])
+        extra, data = "", {"kind": "note", "title": res["title"], "href": href}
+        if logic:
+            extra = (f'<br>핵심 로직 코드 {len(cut)}곳은 비밀 노트 <b>{html.escape(logic[0])}</b>로 떼어 보관했어요'
+                     '(노트에는 링크만 남아요).')
+            data["logic"] = logic[0]
         return reply(True, f'<div class="okbox">✓ 넣었습니다: <a href="{href}"><b>{html.escape(res["title"])}</b></a><br>'
-                           f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}'
-                           + "</span></div>", {"kind": "note", "title": res["title"], "href": href})
+                           f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}{extra}'
+                           + "</span></div>", data)
+
+    def _texts(self, memo: str, files: list[tuple[str, bytes]]) -> list[tuple[str, str]]:
+        """(이름, 글) 메모와 읽을 수 있는 텍스트 첨부."""
+        out = [("memo.txt", memo)] if memo else []
+        for name, data in files:
+            ext = Path(name).suffix.lower()
+            if (ext in TEXT_EXT or not ext) and b"\x00" not in data[:4096]:
+                t = _decode(data)
+                if t is not None:
+                    out.append((name, t))
+        return out
+
+    def logic_parts(self, memo: str, files: list[tuple[str, bytes]]) -> list[str]:
+        """핵심 로직으로 판단된 수집물의 코드 부분(원문 그대로). 코드 파일(.sql 등)은 통째로."""
+        out: list[str] = []
+        for name, text in self._texts(memo, files):
+            if name != "memo.txt" and Path(name).suffix.lower() in CODE_EXT and text.strip():
+                segs = [text.strip("\n")]
+            else:
+                segs = code_segments(text)
+            out.extend(x for x in segs if x.strip() and x not in out)
+        return out
+
+    def _rest(self, memo: str, files: list[tuple[str, bytes]], cut: list[str]) -> bool:
+        """코드를 떼고도 남는 글이 있는지(지시 한 줄 정도라도). 없으면 통째로 핵심 로직이다."""
+        left = ""
+        for _, text in self._texts(memo, files):
+            for seg in sorted(cut, key=len, reverse=True):
+                text = text.replace(seg, "")
+            left += _LOGIC_NAME.sub("", text)
+        left = re.sub(r"[`~\s]+|핵심\s*로직", "", left)
+        return len(left) >= 10
 
     def judge_kind(self, memo: str, files: list[tuple[str, bytes]]) -> tuple[str, str]:
         """종류를 고르지 않았을 때: 지시에 '핵심 로직'이 있으면 핵심 로직, 아니면 로컬 AI가 판단.
@@ -335,7 +390,9 @@ class IntakeApp:
         return PlainTextResponse("ok")
 
     # --- 처리 ---
-    def process(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]]) -> dict:
+    def process(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]],
+                logic: tuple[str, list[str]] | None = None) -> dict:
+        """logic: (핵심 로직 노트 이름, 떼어 낼 코드). 그 코드는 노트 링크 자리표시자로 바뀐다."""
         now = datetime.now(self.tz)
         rid = now.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
         raw = self.raw / now.strftime("%Y/%m") / rid
@@ -360,6 +417,8 @@ class IntakeApp:
                 attachments.append(name)
             else:
                 sources.append((name, text))
+        if logic:
+            sources = [(n, masker.cut(t, logic[1], logic[0])) for n, t in sources]
         ai_state = "off" if not self.checker else "ok"
         for name, text in sources:
             masked_text = masker.mask(text)
@@ -377,7 +436,10 @@ class IntakeApp:
                 f"- {masker.mask(a)} (원본은 서버에만 있음. 사진의 글자 인식은 아직 지원하지 않음)"
                 for a in attachments)))
 
-        first = (memo.splitlines()[0] if memo else (files[0][0] if files else "수집"))
+        memo_view = sources[0][1] if memo else ""
+        first = next((ln for ln in memo_view.splitlines() if ln.strip() and not re.fullmatch(r"\s*<LOGIC-\d+>\s*", ln)),
+                     "") if memo else (files[0][0] if files else "수집")
+        first = first or "수집"
         short = masker.mask(first)
         short = re.sub(r"[\[\]|#^\\/:*?\"<>]", " ", short)
         short = re.sub(r"\s+", " ", short).strip()[:40] or "수집"
@@ -400,10 +462,11 @@ class IntakeApp:
         self.vault.system_write(rel, text, username, f"수집: {rel}", expect=None)
         return {"path": rel, "title": title, "raw": rid, "masked": masker.total, "ai": ai_state}
 
-    def process_interactive(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]]) -> dict:
+    def process_interactive(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]],
+                            logic: tuple[str, list[str]] | None = None) -> dict:
         """화면에서 기다리는 수집 제출. 같은 공간의 제출은 한 건씩, 로컬 AI 줄에서는 앞에 선다."""
         with self._submit_lock, interactive():
-            return self.process(username, memo, project, files)
+            return self.process(username, memo, project, files, logic)
 
     def add_logic(self, username: str, title: str, memo: str, files: list[tuple[str, bytes]]) -> dict:
         """핵심 로직: 원본 폴더와 80-private에만 둔다."""

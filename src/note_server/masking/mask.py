@@ -230,6 +230,17 @@ class Masker:
         out.append(text[pos:])
         return "".join(out)
 
+    def cut(self, text: str, segments: list[str], note: str) -> str:
+        """핵심 로직 코드(원문 그대로)를 그 비밀 노트의 자리표시자로 바꾼다. 마스킹 전에 쓴다."""
+        for seg in sorted({x for x in segments if x.strip()}, key=len, reverse=True):
+            n = text.count(seg)
+            if not n:
+                continue
+            ph = self.placeholder("logic", note)
+            self.counts["logic"] = self.counts.get("logic", 0) + n
+            text = text.replace(seg, f"<{ph}>")
+        return text
+
     def add(self, text: str, found: dict[str, str]) -> str:
         """로컬 AI가 찾은 값(값 -> 종류)을 긴 것부터 가린다."""
         for value in sorted(found, key=len, reverse=True):
@@ -318,4 +329,89 @@ def align(masked: str, raw: str) -> dict[str, str]:
             break
         out.setdefault(ph, val)
         pos = end + len(nxt)
+    return out
+
+
+# --- 핵심 로직 코드 찾기 ---
+# 핵심 로직으로 판단된 수집물에서 코드 부분만 떼어 비밀 노트로 보낸다. 설명 글은 그대로 노트로 남긴다.
+_FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*$", re.M)
+_SQL_STRONG = re.compile(r"^(select|insert|update|delete|merge|create|alter|drop|declare|exec|execute|call|truncate|"
+                         r"def|function|class|public|private|protected|static|import|package|const|let|var|"
+                         r"procedure|cursor)\b", re.I)
+_SQL_WEAK = re.compile(r"^(from|where|and|or|not|join|left|right|inner|outer|cross|full|group\s+by|order\s+by|having|"
+                       r"values|set|union|with|case|when|then|else|elsif|end|begin|into|on|return|if|for|foreach|"
+                       r"while|loop|commit|rollback|try|catch|finally|throw|new|await|async|limit|offset)\b", re.I)
+_CODE_SIGN = re.compile(r"[A-Za-z_]\w*\s*\([^)]*\)\s*[;{]|==|!=|&&|\|\||->|=>|:=|\+\+|\+=|-=|[A-Za-z_]\w*\.[A-Za-z_]\w*\(")
+_COMMENT = re.compile(r"^(--|//|/\*|\*/|\* )")
+_HANGUL = re.compile(r"[가-힣]")
+
+
+def code_score(line: str) -> int:
+    """2: 분명한 코드 줄, 1: 코드 사이에 있으면 코드로 보는 줄(SQL 이어지는 절, 주석, 괄호), 0: 글."""
+    s = line.strip()
+    if not s:
+        return 0
+    if _COMMENT.match(s):
+        return 1
+    if s in ("{", "}", "};", ")", ");", "(", "end;", "END;", "/"):
+        return 1
+    if s.startswith(("- ", "* ", "> ", "|", "#")) or re.match(r"^\d+[.)] ", s):
+        return 0  # 마크다운 목록·인용·표·제목
+    text = re.sub(r"(--|//).*$", "", s)  # 줄 끝 주석의 한글은 세지 않는다
+    letters = [c for c in text if not c.isspace()]
+    hangul = len(_HANGUL.findall(text))
+    if letters and hangul / len(letters) > 0.3:
+        return 0
+    if _SQL_STRONG.match(s) or s.endswith((";", "{", "}")) or _CODE_SIGN.search(s):
+        return 2
+    if _SQL_WEAK.match(s) or line[:1] in (" ", "\t"):
+        return 1
+    return 0
+
+
+def _runs(lines: list[str]) -> list[tuple[int, int]]:
+    """코드 줄이 이어지는 구간(줄 번호, 끝 포함). 분명한 코드 줄이 있고 두 줄 이상이거나 ;로 끝나는 한 줄."""
+    out, i = [], 0
+    while i < len(lines):
+        if not code_score(lines[i]):
+            i += 1
+            continue
+        j, last, strong, n = i, i, 0, 0
+        while j < len(lines):
+            sc = code_score(lines[j])
+            if sc:
+                last, n = j, n + 1
+                strong += sc == 2
+            elif lines[j].strip():
+                break
+            j += 1
+        if strong and (n >= 2 or lines[i].rstrip().endswith(";") or _SQL_STRONG.match(lines[i].strip())):
+            out.append((i, last))
+        i = last + 1
+    return out
+
+
+def code_segments(text: str) -> list[str]:
+    """글에서 코드 부분(원문 그대로). 코드 블록(```)은 안에 코드 줄이 있으면 통째로, 블록 밖은 코드 줄이 이어지는 곳."""
+    out: list[str] = []
+    lines = text.splitlines()
+    plain: list[str] = []  # 코드 블록을 빈 줄로 바꾼 글
+    i = 0
+    while i < len(lines):
+        m = _FENCE_OPEN.match(lines[i])
+        if not m:
+            plain.append(lines[i])
+            i += 1
+            continue
+        mark = m.group(1)
+        j = i + 1
+        while j < len(lines) and not lines[j].strip().startswith(mark[0] * len(mark)):
+            j += 1
+        inner = lines[i + 1:j]
+        if any(code_score(x) == 2 for x in inner) and "\n".join(inner).strip():
+            out.append("\n".join(inner).strip("\n"))
+        plain.extend([""] * (min(j, len(lines) - 1) - i + 1))
+        i = j + 1
+    for a, b in _runs(plain):
+        out.append("\n".join(plain[a:b + 1]))
     return out
