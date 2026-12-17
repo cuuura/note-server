@@ -421,6 +421,11 @@ class Vault:
 
     def _check_deletable(self, rel: str, note: Note, agent: Agent) -> None:
         agent.require("draft")
+        if rel.startswith(INBOX + "/"):  # 수집함: 사람(웹 화면, full)만 지운다. 에이전트는 고치지도 지우지도 않는다
+            if agent.grade != "full":
+                raise NoteError("forbidden", "수집함 노트는 AI가 지울 수 없습니다.",
+                                fix="사용자에게 웹 노트 화면의 '삭제' 버튼으로 지우라고 안내하세요.")
+            return
         self._writable(rel)
         if rel.startswith("90-meta/"):
             raise NoteError("forbidden", "90-meta는 서버가 관리하는 폴더라 지울 수 없습니다.")
@@ -715,6 +720,35 @@ class Vault:
             filled["inbox_done"] = done
         return {"ok": True, "path": rel, "title": title, "number": filled["number"], "version": version,
                 "filled_by_server": filled, "status": "draft"}
+
+    def reopen_inbox(self, reviewer: str, *, path: str, base_hash: str, comment: str = "") -> dict[str, Any]:
+        """사람이 수집함 노트를 AI에게 다시 정리하라고 돌려보낸다: status를 new로, 의견은 '검토 의견' 섹션에.
+        사람 화면 전용. 처리된(done) 노트도, 아직 새(new) 노트에 의견만 붙이는 것도 된다."""
+        who = Agent(reviewer, "full")
+        with self._write_lock():
+            rel = self.locate(path)
+            if not rel.startswith(INBOX + "/"):
+                raise NoteError("bad_request", "수집함 노트만 다시 정리 요청을 보낼 수 있습니다.")
+            _, full = self._resolve(rel)
+            data = full.read_bytes()
+            if version_hash(data) != base_hash:
+                raise NoteError("conflict", "그사이 노트가 바뀌었습니다. 다시 열어 주세요.")
+            note = _parse(data, rel)
+            text = comment.strip()
+            if note.properties.get("status") == "new" and not text:
+                raise NoteError("empty_comment", "아직 정리 전인 노트예요. 다시 보내려면 의견을 적어 주세요.")
+            now = self._now().isoformat(timespec="seconds")
+            if text:
+                line = f"- {now[:16].replace('T', ' ')} {reviewer}: {text}"
+                sec = next((x for x in note.sections if x.name == "검토 의견"), None)
+                if sec:
+                    sec.content = (sec.content.rstrip() + "\n" + line).strip()
+                else:
+                    note.sections.append(Section("검토 의견", line))
+            note.properties["status"] = "new"
+            note.properties["updated"] = now
+            version = self._write(rel, full, note.render(), who, f"수집함 다시 정리 요청: {rel}")
+        return {"ok": True, "path": rel, "version": version, "status": "new"}
 
     def _mark_inbox_done(self, source: Any, made: str) -> list[str]:
         """source가 수집함 노트를 가리키면 그 수집함 노트를 처리됨(done)으로 바꾼다. 잠금 안에서 부른다."""

@@ -1761,6 +1761,7 @@ class Viewer:
                 + (f"<span>{when} 수정</span>" if when else "") + review
                 + (f'<a class="gh edx" href="/notes/edit?{nq}" data-key="Ctrl+E">편집</a>'
                    if self._editable(path) else "")
+                + (f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if path.startswith(INBOX + "/") else "")
                 + f'<a class="gh delx" href="/notes/delete?{nq}">삭제</a>')
         no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
                    if data.get("number") else "")
@@ -1927,6 +1928,57 @@ class Viewer:
                 f'<div class="row2"><button class="pri delgo">휴지통으로 옮기기</button>'
                 f'<a class="gh" href="{back}">취소</a></div></form></div>')
         return self._shell(request, user, f"{what} 지우기", main)
+
+    async def again(self, request: Request) -> Response:
+        """수집함 노트를 AI에게 다시 정리하라고 돌려보내기(의견을 붙여 status를 new로)."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes")
+        vault = self.r.vault_for(user)
+        sid = request.cookies.get(COOKIE, "")
+        error = ""
+        if request.method == "POST":
+            form = await request.form()
+            path = str(form.get("path", ""))
+            if not self.r._check_csrf(sid, form):
+                error = "요청이 만료됐습니다. 다시 시도해 주세요."
+            else:
+                try:
+                    r = vault.reopen_inbox(user.username, path=path, base_hash=str(form.get("version", "")),
+                                           comment=str(form.get("comment", "")))
+                    return RedirectResponse(note_url(vault, r["path"]), status_code=303)
+                except NoteError as e:
+                    error = e.message
+        try:
+            if request.method != "POST":
+                path = target(vault, request.query_params)
+            data = vault.read(path)
+        except NoteError as e:
+            body = f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p><a href="/notes">← 노트</a></div>'
+            return self._shell(request, user, "다시 정리 요청", body, status=404)
+        if not data["path"].startswith(INBOX + "/"):
+            body = '<div class="inner"><p class="flash err">수집함 노트만 다시 정리 요청을 보낼 수 있어요.</p></div>'
+            return self._shell(request, user, "다시 정리 요청", body, status=400)
+        st = data["properties"].get("status")
+        no = f"#{data['number']} " if data.get("number") else ""
+        made = data["properties"].get("notes") or []
+        made_html = (f'<p class="lead">이미 만든 노트: {_mark_links(_links(html.escape(", ".join(map(str, made)))), self._link_kind(user, vault))}. '
+                     'AI는 새로 만들지 않고 이 노트를 고쳐요.</p>' if made else "")
+        main = (f'<div class="inner"><h1 class="title">다시 정리 요청</h1>'
+                + (f'<p class="flash err">{html.escape(error)}</p>' if error else "")
+                + f'<div class="card"><p><b>{html.escape(no + data["title"])}</b></p>'
+                f'<p class="tiny">{"처리됨" if st == "done" else "정리 전"}</p></div>{made_html}'
+                '<p class="lead">수집함 노트를 정리 전 상태로 돌리고 의견을 남겨요. AI에게 "수집함 정리해줘"라고 하면 '
+                '의견대로 다시 정리해요.</p>'
+                f'<form method="post" action="/notes/again" class="form">'
+                f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                f'<input type="hidden" name="path" value="{html.escape(data["path"])}">'
+                f'<input type="hidden" name="version" value="{html.escape(data["version"])}">'
+                f'<label>의견{" (선택)" if st == "done" else ""}<textarea name="comment" rows="4" maxlength="2000" '
+                'placeholder="예: 회의록이 아니라 작업 방법 노트로 정리해 줘"></textarea></label>'
+                f'<div class="row2"><button class="pri">다시 정리 요청</button>'
+                f'<a class="gh" href="{note_url(vault, data["path"])}">취소</a></div></form></div>')
+        return self._shell(request, user, "다시 정리 요청", main)
 
     async def trash(self, request: Request) -> Response:
         """휴지통: 지운 노트·일정 목록과 되돌리기."""
@@ -2332,6 +2384,7 @@ class Viewer:
         server.custom_route("/notes/edit", methods=["POST"], include_in_schema=False)(self.edit_save)
         server.custom_route("/notes/static/{name}", methods=["GET"], include_in_schema=False)(self.static_file)
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
+        server.custom_route("/notes/again", methods=["GET", "POST"], include_in_schema=False)(self.again)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
         server.custom_route("/notes/settings/avatar", methods=["POST"], include_in_schema=False)(self.avatar_save)
         server.custom_route("/notes/settings/profile", methods=["POST"], include_in_schema=False)(self.profile_save)

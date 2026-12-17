@@ -86,3 +86,71 @@ def test_web_delete_and_restore(vault, full, vault_dir, tmp_path):
     back = c.post("/notes/trash", data={"csrf": _csrf(res.text), "id": tid})
     assert back.status_code == 200 and (vault_dir / r["path"]).exists()
     assert "휴지통이 비었어요" in c.get("/notes/trash").text
+
+
+INBOX_NOTE = """---
+type: inbox
+status: new
+source: 수집 페이지
+author: me
+created: 2026-12-17T15:52:00+09:00
+---
+
+## 지시
+
+정리해 주세요.
+
+## 메모
+
+파일 업로드 절차
+"""
+
+
+def _inbox(vault, title="2026-12-17 1552 파일 업로드 절차"):
+    rel = f"00-inbox/{title}.md"
+    vault.system_write(rel, INBOX_NOTE, "me", "수집", expect=None)
+    return rel
+
+
+def test_inbox_delete_human_only(vault, full, drafter, vault_dir):
+    rel = _inbox(vault)
+    with pytest.raises(NoteError) as e:
+        vault.delete(drafter, note=rel)
+    assert e.value.code == "forbidden"
+    d = vault.delete(full, note=rel)
+    assert not (vault_dir / rel).exists()
+    vault.restore(full, d["trash_id"])
+    assert (vault_dir / rel).exists()
+
+
+def test_reopen_inbox(vault, full, vault_dir):
+    rel = _inbox(vault)
+    v = vault.read(rel)["version"]
+    with pytest.raises(NoteError) as e:  # 정리 전 노트는 의견 없이 다시 보낼 것이 없다
+        vault.reopen_inbox("me", path=rel, base_hash=v)
+    assert e.value.code == "empty_comment"
+    vault.create(full, type="howto", title="파일 업로드 절차", properties={**HOWTO_PROPS, "source": f"[[{rel[9:-3]}]]"},
+                 sections=HOWTO_SECTIONS)
+    data = vault.read(rel)
+    assert data["properties"]["status"] == "done"
+    r = vault.reopen_inbox("me", path=rel, base_hash=data["version"], comment="작업 방법 말고 회의록으로")
+    after = vault.read(rel)
+    assert r["status"] == "new" and after["properties"]["status"] == "new"
+    assert "## 검토 의견" in after["body"] and "me: 작업 방법 말고 회의록으로" in after["body"]
+    assert after["properties"]["notes"] == ["[[파일 업로드 절차]]"]
+
+
+def test_web_inbox_delete_and_again(vault, full, vault_dir, tmp_path):
+    rel = _inbox(vault)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    view = c.get("/notes/view", params={"path": rel}).text
+    assert "/notes/again?" in view
+    page = c.get("/notes/again", params={"path": rel}).text
+    version = re.search(r'name="version" value="([^"]+)"', page).group(1)
+    c.post("/notes/again", data={"csrf": _csrf(page), "path": rel, "version": version, "comment": "다시 봐 줘"})
+    assert "me: 다시 봐 줘" in (vault_dir / rel).read_text(encoding="utf-8")
+    page = c.get("/notes/delete", params={"path": rel}).text
+    version = re.search(r'name="version" value="([^"]+)"', page).group(1)
+    res = c.post("/notes/delete", data={"csrf": _csrf(page), "path": rel, "version": version})
+    assert "휴지통으로 옮김" in res.text and not (vault_dir / rel).exists()

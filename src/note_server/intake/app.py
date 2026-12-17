@@ -447,7 +447,7 @@ class IntakeApp:
         first = first or "수집"
         short = masker.mask(first)
         short = re.sub(r"[\[\]|#^\\/:*?\"<>]", " ", short)
-        short = re.sub(r"\s+", " ", short).strip()[:40] or "수집"
+        short = re.sub(r"\s+", " ", short).strip()[:40].rstrip() or "수집"
         title = f"{now.strftime('%Y-%m-%d %H%M')} {short}"
         body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
         new_notes, failed = self.flow.resolve(masker.new_values(), body, f"[[{title}]]",
