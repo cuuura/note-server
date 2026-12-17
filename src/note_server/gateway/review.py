@@ -22,6 +22,7 @@ from ..core.errors import NoteError
 from ..core.spaces import Spaces
 from ..core.vault import Vault
 from .accounts import Accounts, User
+from .links import note_url, ref_q, target
 from .obsidian_md import render as md_render
 
 COOKIE = "note_review"
@@ -193,7 +194,7 @@ class ReviewApp:
         vault = self.vault_for(user)
         all_items = vault.drafts()
         proposals = vault.pending_proposals()
-        notice = self._bulk_notice(request.query_params) + self._approved_notice(request.query_params, sid)
+        notice = self._bulk_notice(request.query_params) + self._approved_notice(request.query_params, sid, vault)
         kind = request.query_params.get("type", "")
         counts: dict[str, int] = {}
         for d in all_items:
@@ -217,7 +218,7 @@ class ReviewApp:
             f'<div class="card pick"><input type="checkbox" name="sel" id="d{i}" '
             f'value="{html.escape(d["version"] + ":" + d["path"])}" aria-label="{html.escape(d["title"])} 선택">'
             f'<input type="hidden" name="all" value="{html.escape(d["version"] + ":" + d["path"])}">'
-            f'<a class="pk" href="/review/note?path={quote(d["path"])}"><div class="row"><b>{html.escape(d["title"])}</b>'
+            f'<a class="pk" href="/review/note?{ref_q(vault, d["path"])}"><div class="row"><b>{html.escape(d["title"])}</b>'
             f'<span class="pill draft">초안</span></div>'
             + (f'<div class="sm">{html.escape(_plain(d["summary"])[:140])}</div>' if _plain(d["summary"]) else "")
             + f'<div class="tiny">{html.escape(TYPE_KO.get(d["type"] or "", d["type"] or "?"))} · '
@@ -324,9 +325,13 @@ class ReviewApp:
         return self.ui(request, user, p.title, main, tab="review", right=side)
 
     @staticmethod
-    def _approved_notice(q, sid: str) -> str:
-        path, ver = q.get("approved", ""), q.get("v", "")
-        if not path or not ver:
+    def _approved_notice(q, sid: str, vault) -> str:
+        ref, ver = q.get("approved", ""), q.get("v", "")
+        if not ref or not ver:
+            return ""
+        try:
+            path = vault.path_of_ref(ref)
+        except NoteError:
             return ""
         title = path.rsplit("/", 1)[-1].removesuffix(".md")
         return (f'<div class="flash undo" role="status"><span>✓ 승인했어요: <b>{html.escape(title)}</b></span>'
@@ -429,7 +434,7 @@ class ReviewApp:
         if not path:
             return self.ui(request, user, "없는 노트", '<div class="inner"><p class="empty">아직 없는 노트입니다.</p>'
                            '<a href="/review">돌아가기</a></div>', tab="review", status=404)
-        return RedirectResponse(f"/review/note?path={quote(path)}", status_code=303)
+        return RedirectResponse(f"/review/note?{ref_q(self.vault_for(user), path)}", status_code=303)
 
     async def note(self, request: Request) -> Response:
         user = self._user(request)
@@ -447,22 +452,22 @@ class ReviewApp:
                     res = self.vault_for(user).review(user.username, path=path, base_hash=str(form.get("version", "")),
                                             action=str(form.get("action", "")), comment=str(form.get("comment", "")))
                     if res["status"] == "verified":  # 목록으로 가되, 잘못 눌렀으면 바로 되돌릴 수 있게
-                        return RedirectResponse(f"/review?approved={quote(res['path'])}&v={res['version']}",
+                        return RedirectResponse(f"/review?approved={self.vault_for(user).ref_of(res['path'])}&v={res['version']}",
                                                 status_code=303)
-                    return RedirectResponse(f"/review/note?path={quote(res['path'])}", status_code=303)
+                    return RedirectResponse(f"/review/note?{ref_q(self.vault_for(user), res['path'])}", status_code=303)
                 except NoteError as e:
                     error = e.message
-        else:
-            path = request.query_params.get("path", "")
         try:
+            if request.method != "POST":
+                path = target(self.vault_for(user), request.query_params)
             data = self.vault_for(user).read(path)
         except NoteError as e:
             return self.ui(request, user, "오류", f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p>'
                            '<a href="/review">돌아가기</a></div>', tab="review", status=404)
-        main, side = self._note_body(data, error, sid)
+        main, side = self._note_body(data, error, sid, self.vault_for(user))
         return self.ui(request, user, data["title"], main, tab="review", right=side)
 
-    def _note_body(self, data: dict, error: str, sid: str) -> tuple[str, str]:
+    def _note_body(self, data: dict, error: str, sid: str, self_vault) -> tuple[str, str]:
         back = '<a class="crumb" href="/review">← 승인 대기</a>'
         if data.get("sealed"):
             return f'<div class="inner">{back}<p class="empty">{html.escape(data["message"])}</p></div>', ""
@@ -498,7 +503,7 @@ class ReviewApp:
 <button class="pri approve" name="action" value="approve" data-key="Ctrl+Alt+A">✓ 승인 (검증됨)</button></form></div></aside>"""
         else:
             side = ('<aside class="side rvside"><div class="rvbox"><h3>검토</h3><p class="tiny">이미 처리된 노트예요.</p>'
-                    f'<a class="btn" href="/notes/view?path={quote(data["path"])}">노트 보기에서 열기</a></div></aside>')
+                    f'<a class="btn" href="{note_url(self_vault, data["path"])}">노트 보기에서 열기</a></div></aside>')
         return main, side
 
     def mount(self, server) -> None:

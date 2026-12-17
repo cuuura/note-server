@@ -8,6 +8,7 @@ AI에게 "#12 노트에 덧붙여 줘"처럼 제목 대신 번호로 말할 수 
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 from .schema import META, PRIVATE
@@ -69,3 +70,18 @@ def without_number(text: str) -> str:
     fm, nl = m.group(1), m.group(2)
     kept = [ln for ln in fm.split(nl) if not _NUM_LINE.fullmatch(ln.rstrip("\r"))]
     return text[: m.start(1)] + nl.join(kept) + text[m.end(1):]
+
+
+# --- 웹 주소용 노트 열쇠 ---
+# 주소에 제목(파일 이름)이 드러나지 않게 노트를 번호로 가리킨다(/notes/n/12). 번호가 없는 노트(관리 노트, 번호가
+# 겹친 사본)와 비밀 노트는 경로(제목)에서 만든 짧은 열쇠를 쓴다. 열쇠는 제목을 이미 아는 사람만 맞혀 볼 수 있다.
+_KEY = re.compile(r"^k[0-9a-f]{12}$")
+
+
+def title_key(name: str) -> str:
+    """경로·제목에서 만든 짧은 열쇠(k + 12자리 16진수)."""
+    return "k" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+
+
+def is_key(ref: str) -> bool:
+    return bool(_KEY.match(ref or ""))

@@ -212,7 +212,7 @@ def test_collect_popup_form_auto_kind_and_json(vault, full, vault_dir, tmp_path)
     assert not list((vault_dir / "00-inbox").glob("*.md"))
     # AI가 없으면 일반 자료(수집함)
     r = c.post("/collect", headers=js, data={"csrf": token, "memo": "WAS 재기동 기록"})
-    assert r.json()["kind"] == "note" and r.json()["href"].startswith("/notes/view?path=")
+    assert r.json()["kind"] == "note" and r.json()["href"].startswith("/notes/n/")
     # AI가 핵심 로직이라고 해도 코드가 없으면 일반 자료로. 가린 사본만 AI에게
     judge = _Judge()
     app.checker = judge

@@ -125,7 +125,7 @@ def test_note_view_task_has_edit_and_korean_values(vault, full, tmp_path):
     c = _client(vault, tmp_path)
     c.post("/review/login", data={"username": "me", "password": PW, "next": "/notes"})
     page = c.get("/notes/view", params={"path": r["path"]}).text
-    assert "일정 편집" in page and "/schedule/edit?path=" in page
+    assert "일정 편집" in page and "/schedule/edit?n=" in page
     assert "진행 중" in page and "중요" in page and f"#{r['number']}" in page
 
 

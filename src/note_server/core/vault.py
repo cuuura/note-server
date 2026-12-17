@@ -24,7 +24,7 @@ from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
 from .merge import apply_edit, rebase
-from .numbers import number_ref, numbered, read_number, with_number, without_number
+from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .schedule_settings import ScheduleSettings, holidays_between
 from .schedule import (
@@ -135,6 +135,8 @@ class Vault:
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
         self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 노트 번호
+        self._refs: tuple[Any, dict[str, str], dict[str, str]] = (None, {}, {})
+        self._refs_lock = threading.Lock()
         self.index.sync()
         self._last_sync = time.monotonic()
         self.fill_numbers()
@@ -207,6 +209,42 @@ class Vault:
                                 details={"paths": paths})
             raise NoteError("not_found", f"번호 #{no}인 노트가 없습니다.", fix="search로 찾아 경로나 번호를 쓰세요.")
         raise NoteError("not_found", f"노트를 찾지 못했습니다: {ref}", fix="search로 찾아 경로를 쓰세요.")
+
+    # --- 웹 주소용 노트 열쇠 ---
+    def _ref_maps(self) -> tuple[dict[str, str], dict[str, str]]:
+        """(경로 -> 열쇠, 열쇠 -> 경로). 색인이 바뀔 때만 다시 만든다."""
+        ver = self.index.version()
+        with self._refs_lock:
+            if self._refs[0] == ver:
+                return self._refs[1], self._refs[2]
+        rows = self.index.numbers()
+        count: dict[int, int] = {}
+        for _, n, _, _ in rows:
+            if n:
+                count[n] = count.get(n, 0) + 1
+        fwd: dict[str, str] = {}
+        for rel, n, _, _ in rows:
+            if rel.split("/", 1)[0] in SEALED_FOLDERS:
+                continue
+            fwd[rel] = str(n) if n and count[n] == 1 else title_key(rel)
+        back = {v: k for k, v in fwd.items()}
+        with self._refs_lock:
+            self._refs = (ver, fwd, back)
+        return fwd, back
+
+    def ref_of(self, rel: str) -> str:
+        """노트를 주소에 담을 열쇠: 번호(겹치지 않을 때) 또는 경로에서 만든 짧은 열쇠. 제목은 담지 않는다."""
+        return self._ref_maps()[0].get(rel) or title_key(rel)
+
+    def path_of_ref(self, ref: str) -> str:
+        """ref_of로 만든 열쇠를 경로로. 없으면 not_found."""
+        ref = (ref or "").strip()
+        if ref.isdigit() or is_key(ref):
+            self.maybe_sync()
+            hit = self._ref_maps()[1].get(ref)
+            if hit:
+                return hit
+        raise NoteError("not_found", "노트를 찾지 못했습니다.", fix="지워졌거나 번호가 바뀌었을 수 있어요.")
 
     # --- 노트 번호 ---
     def _take_number(self) -> int:

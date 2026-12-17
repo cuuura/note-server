@@ -18,6 +18,7 @@ from ..core.errors import NoteError, Problems
 from ..core.schema import CUSTOMERS, DUE_BASIS_KO, PRIORITY_KO, PROJECTS, TASK_PRIORITIES
 from ..core.schedule_settings import country_name, supported_countries
 from ..core.vault import Agent
+from .links import flash_ref, flash_text, note_url, ref_q, target
 from .review import COOKIE, ReviewApp, _csrf
 from .viewer import _json_attr
 
@@ -160,7 +161,8 @@ class SchedulePage:
         return form
 
     def _link(self, it: dict) -> str:
-        return f'/notes/view?path={quote(it["path"])}'
+        return note_url(self._vault, it["path"])
+
 
     def _cstyle(self, it: dict) -> str:
         c = self._colors.get(it.get("category") or "")
@@ -194,7 +196,7 @@ class SchedulePage:
 
     def _row(self, it: dict, sid: str, back: str) -> str:
         late = '<span class="pill late">기한 지남</span>' if it.get("overdue") else ""
-        edit = f'<a class="gh edit" href="/schedule/edit?path={quote(it["path"])}&amp;back={quote(back)}">편집</a>'
+        edit = f'<a class="gh edit" href="/schedule/edit?{ref_q(self._vault, it["path"])}&amp;back={quote(back)}">편집</a>'
         return (f'<div class="card task {_cls(it)}"{self._cstyle(it)}><div class="row"><a href="{self._link(it)}"><b>'
                 f'{html.escape(it["title"])}</b></a><span class="pills">{self._tags(it)}{late}'
                 f'<span class="pill st-{it["state"]}">{STATE_KO.get(it["state"], it["state"])}</span></span></div>'
@@ -203,7 +205,7 @@ class SchedulePage:
     def _kcard(self, it: dict, sid: str, back: str) -> str:
         late = '<span class="pill late">기한 지남</span>' if it.get("overdue") else ""
         return (f'<div class="kcard {_cls(it)}" draggable="true" data-path="{html.escape(it["path"])}">'
-                f'<div class="row"><a href="/schedule/edit?path={quote(it["path"])}&amp;back={quote(back)}">'
+                f'<div class="row"><a href="/schedule/edit?{ref_q(self._vault, it["path"])}&amp;back={quote(back)}">'
                 f'{html.escape(it["title"])}</a>{self._actions(it, sid, back, compact=True)}</div>'
                 f'<div class="tiny">{self._tags(it)}{late}{self._meta(it)}</div></div>')
 
@@ -334,7 +336,7 @@ class SchedulePage:
                     return RedirectResponse(f"{back}{sep}ok={quote(msg)}", status_code=303)
                 notice = f'<p class="flash err">{html.escape(msg[1:])}</p>'
         elif q.get("ok"):
-            notice = f'<p class="flash">✓ {html.escape(q["ok"][:200])}</p>'
+            notice = f'<p class="flash">✓ {html.escape(flash_text(self.r.vault_for(user), q["ok"][:200]))}</p>'
 
         raw = self.r.vault_for(user)
         raw.maybe_sync()
@@ -344,6 +346,7 @@ class SchedulePage:
         anchor = min(max(anchor, date(1, 2, 1)), date(9999, 11, 30))
         cats = raw.sched.categories()
         self._colors = {c["name"]: c.get("color") or "" for c in cats}
+        self._vault = raw
         cat = q.get("cat", "") if q.get("cat", "") in self._colors else ""
         text = q.get("q", "").strip()[:60]
         flt = {k: v for k, v in (("category", cat), ("query", text)) if v}
@@ -441,8 +444,7 @@ class SchedulePage:
                 return "!알 수 없는 동작입니다."
         except NoteError as e:
             return "!" + e.message
-        title = r["path"].rsplit("/", 1)[-1].removesuffix(".md")
-        return f"{title}: {ACTIONS[action]}"
+        return f"{flash_ref(vault, r['path'])}: {ACTIONS[action]}"
 
 
     # --- 일정 추가·편집 (/schedule/edit) ---
@@ -589,7 +591,11 @@ class SchedulePage:
                 except NoteError as ex:
                     error = ex.message + (f" {ex.fix}" if ex.fix else "")
         else:
-            path = q.get("path", "")
+            try:
+                path = target(vault, q) if (q.get("n") or q.get("path")) else ""
+            except NoteError as ex:
+                return self.r.ui(request, user, "일정", f'<div class="inner"><p class="flash err">{html.escape(ex.message)}</p></div>',
+                                 tab="schedule", status=404)
             back = self._back(q.get("back", "") or (f"/schedule?view=day&d={q.get('d')}" if _d(q.get("d")) else ""))
             version = ""
             if path:
@@ -611,8 +617,8 @@ class SchedulePage:
             no = vals.get("number")
             head = (f'<div class="shead"><div class="st"><h1>{head_title}</h1>'
                     + (f'<span class="sum">#{no}</span>' if no else "")
-                    + f'</div><a class="gh" href="{self._link({"path": path})}">노트 보기</a>'
-                    f'<a class="gh" href="/notes/delete?path={quote(path)}">삭제</a></div>')
+                    + f'</div><a class="gh" href="{note_url(vault, path)}">노트 보기</a>'
+                    f'<a class="gh" href="/notes/delete?{ref_q(vault, path)}">삭제</a></div>')
         else:
             head = '<div class="shead"><div class="st"><h1>새 일정</h1></div></div>'
         main = (f'<div class="inner sched-edit">{head}'
@@ -632,8 +638,7 @@ class SchedulePage:
             r = vault.update_task(who, task=path, state=vals["state"], date=vals["date"], end=vals["end"],
                                   due=vals["due"], owner=vals["owner"], remind=vals["remind"],
                                   memo=vals["memo"] or "일정 화면에서 편집", extra=extra, base_hash=version or None)
-            title = r["path"].rsplit("/", 1)[-1].removesuffix(".md")
-            return f"{title}: {'바뀐 것 없음' if r.get('unchanged') else '저장'}"
+            return f"{flash_ref(vault, r['path'])}: {'바뀐 것 없음' if r.get('unchanged') else '저장'}"
         if not vals["title"]:
             raise NoteError("bad_request", "제목을 넣어 주세요.")
         props = {"state": vals["state"]}
@@ -645,7 +650,8 @@ class SchedulePage:
                 props[k] = f"[[{val}]]" if k in ("project", "customer") else val
         r = vault.create(who, type="task", title=vals["title"], properties=props,
                          sections={"내용": vals["details"] or vals["title"]})
-        return f"{r['title']}: 추가(#{r['filled_by_server'].get('number')})"
+        no = r["filled_by_server"].get("number")
+        return f"{flash_ref(vault, r['path'])}: 추가(#{no})"
 
     # --- 설정: 화면은 회원 설정(/notes/settings)의 '일정' 칸. 여기는 저장만 받고 그 화면으로 돌려보낸다 ---
     async def settings(self, request: Request) -> Response:

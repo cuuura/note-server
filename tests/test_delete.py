@@ -74,8 +74,8 @@ def test_web_delete_and_restore(vault, full, vault_dir, tmp_path):
     r = _task(vault, full)
     c = _client(vault, tmp_path)
     c.post("/review/login", data={"username": "me", "password": PW})
-    assert "/notes/delete?path=" in c.get("/notes/view", params={"path": r["path"]}).text
-    assert "/notes/delete?path=" in c.get("/schedule/edit", params={"path": r["path"]}).text
+    assert "/notes/delete?n=" in c.get("/notes/view", params={"path": r["path"]}).text
+    assert "/notes/delete?n=" in c.get("/schedule/edit", params={"path": r["path"]}).text
     page = c.get("/notes/delete", params={"path": r["path"]}).text
     assert "휴지통으로 옮기기" in page
     version = re.search(r'name="version" value="([^"]+)"', page).group(1)

@@ -55,7 +55,7 @@ def test_web_edit_flow(vault, full, tmp_path):
     r = _howto(vault, full)
     c = _client(vault, tmp_path)
     c.post("/review/login", data={"username": "me", "password": PW})
-    assert "/notes/edit?path=" in c.get("/notes/view", params={"path": r["path"]}).text
+    assert "/notes/edit?n=" in c.get("/notes/view", params={"path": r["path"]}).text
     page = c.get("/notes/edit", params={"path": r["path"]})
     assert page.status_code == 200 and "toastui-editor.js" in page.text and "style-src 'self'" in page.headers[
         "content-security-policy"]

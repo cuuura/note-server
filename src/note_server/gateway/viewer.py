@@ -33,6 +33,7 @@ from starlette.responses import (
 
 from ..core.errors import NoteError, Problems
 from ..core.vault import TRASH_DAYS, Agent
+from ..core.numbers import title_key
 from ..core.schema import (
     CONCEPTS,
     CUSTOMERS,
@@ -52,6 +53,7 @@ from ..core.upload_guard import magic_mime, request_too_big
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
 from .obsidian_md import render as md_render
+from .links import note_url, ref_q, target
 from .review import APP_HEAD, BRAND_ICON as ICON, COOKIE, TYPE_KO, ReviewApp, _csrf
 
 _WIKI = re.compile(r"(!?)\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]")
@@ -1176,18 +1178,33 @@ def _links(md: str) -> str:
     return _WIKI.sub(rep, md)
 
 
+def _secret_name(title: str) -> str:
+    name = title.strip().removeprefix("[[").removesuffix("]]").split("|", 1)[0].split("#", 1)[0]
+    return name.removesuffix(".md").rsplit("/", 1)[-1].strip()
+
+
+def _secret_url(title: str) -> str:
+    """비밀 노트 주소. 제목 대신 제목에서 만든 열쇠를 쓴다."""
+    return f"/notes/secret?k={title_key('secret:' + _secret_name(title).lower())}"
+
+
 _A_OPEN = re.compile(r'<a href="/notes/open\?title=([^"#]+)((?:#[^"]*)?)">')
 
 
 def _mark_links(rendered: str, kind) -> str:
     """노트 링크에 종류 표시: 비밀 노트(자물쇠), 아직 없는 노트(점선)."""
+    href = getattr(kind, "href", None)
+
     def rep(m: re.Match) -> str:
-        k = kind(unquote(html.unescape(m.group(1))))
+        title = unquote(html.unescape(m.group(1)))
+        k = kind(title)
+        # 있는 노트·비밀 노트는 제목 대신 번호(열쇠) 주소로 바로 잇는다. 없는 노트만 제목 주소로 남는다.
+        url = href(title, k) if href else None
         if k == "secret":
-            return f'<a class="lk-secret" href="/notes/open?title={m.group(1)}{m.group(2)}">{I_LOCK}'
+            return f'<a class="lk-secret" href="{url or "/notes/open?title=" + m.group(1)}">{I_LOCK}'
         if k == "missing":
             return f'<a class="lk-missing" title="아직 없는 노트" href="/notes/open?title={m.group(1)}{m.group(2)}">'
-        return m.group(0)
+        return f'<a href="{url}{m.group(2)}">' if url else m.group(0)
 
     return _A_OPEN.sub(rep, rendered)
 
@@ -1240,6 +1257,16 @@ class Viewer:
             return set()
         return {p.stem.lower() for p in root.rglob("*.md")
                 if not any(part.startswith(".") for part in p.relative_to(root).parts)}
+
+    def _secret_by_key(self, user, key: str) -> Path | None:
+        """열쇠(_secret_url)로 비밀 노트 찾기."""
+        root = self._secret_root(user)
+        if root is None or not key:
+            return None
+        for p in sorted(root.rglob("*.md")):
+            if _secret_url(p.stem).endswith("k=" + key):
+                return self._secret_file(user, p.stem)
+        return None
 
     def _secret_file(self, user, title: str) -> Path | None:
         """그 회원 공간의 비밀 노트 폴더에서 제목이 같은 .md를 찾는다. 폴더 밖·숨김 파일은 보지 않는다."""
@@ -1316,7 +1343,7 @@ class Viewer:
                 return None
             inner = md_render(body, embed, depth + 1)
             label = html.escape(data["title"]) + (f" › {html.escape(heading.lstrip('^'))}" if heading else "")
-            return (f'<div class="embed"><a class="eh" href="/notes/view?path={quote(path)}">{label}</a>'
+            return (f'<div class="embed"><a class="eh" href="{note_url(vault, path)}">{label}</a>'
                     f'<div class="eb">{inner}</div></div>')
 
         return embed
@@ -1356,6 +1383,13 @@ class Viewer:
             name = title.strip().rsplit("/", 1)[-1].removesuffix(".md").lower()
             return "secret" if name in secrets else "missing"
 
+        def href(title: str, k: str) -> str | None:
+            if k == "secret":
+                return _secret_url(title)
+            p = titles.get(title.strip().lower())
+            return note_url(vault, p) if p else None
+
+        kind.href = href  # type: ignore[attr-defined]
         return kind
 
     def _tree(self, vault, current: str = "", folder: str = "") -> str:
@@ -1383,7 +1417,7 @@ class Viewer:
                            + render(node[name], path + "/", depth + 1) + "</details>")
             for it in sorted(node.get("", []), key=lambda x: x["title"]):
                 cur = ' class="cur" aria-current="page"' if it["path"] == current else ""
-                out.append(f'<a{cur} href="/notes/view?path={quote(it["path"])}">{html.escape(it["title"])}</a>')
+                out.append(f'<a{cur} href="{note_url(vault, it["path"])}">{html.escape(it["title"])}</a>')
             return "".join(out)
 
         order = {f: i for i, (f, _) in enumerate(FOLDERS)}
@@ -1409,7 +1443,7 @@ class Viewer:
 
         def link(it: dict) -> str:
             cur = ' class="cur" aria-current="page"' if it["path"] == current else ""
-            return f'<a{cur} href="/notes/view?path={quote(it["path"])}">{html.escape(it["title"])}</a>'
+            return f'<a{cur} href="{note_url(vault, it["path"])}">{html.escape(it["title"])}</a>'
 
         def groups(pairs: list[tuple[str, list[dict]]], rest: list[dict], rest_label: str) -> str:
             out = []
@@ -1454,12 +1488,12 @@ class Viewer:
         """폴더별 노트 수. 정리된 수집함 노트는 세지 않는다."""
         return {f: sum(1 for it in vault.index.list(folder=f) if not _tucked(it)) for f, _ in FOLDERS}
 
-    def _card(self, d: dict) -> str:
+    def _card(self, d: dict, vault) -> str:
         kind = KIND_KO.get(d.get("type") or "", "")
         folder = FOLDER_KO.get(d["path"].split("/", 1)[0], "")
         tiny = " · ".join(x for x in (f"#{d['number']}" if d.get("number") else "", kind or folder,
                                       _day(d.get("updated") or "")) if x)
-        return (f'<a class="card" href="/notes/view?path={quote(d["path"])}"><div class="row">'
+        return (f'<a class="card" href="{note_url(vault, d["path"])}"><div class="row">'
                 f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"))}</div>'
                 + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if _plain(d.get("summary") or "") else "")
                 + (f'<div class="tiny">{html.escape(tiny)}</div>' if tiny else "") + "</a>")
@@ -1569,10 +1603,10 @@ class Viewer:
                    f'{" autofocus" if searching and not q else ""}></form>')
         if q:
             res = vault.search(q, limit=50)
-            rows = "".join(self._card(d) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
+            rows = "".join(self._card(d, vault) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
             main = f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{res["count"]}건</small></h1>{rows}</div>'
             return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault))
-        recent = "".join(self._card(d) for d in [d for d in vault.index.recent(60) if not _tucked(d)][:30]) or '<p class="empty">아직 노트가 없습니다.</p>'
+        recent = "".join(self._card(d, vault) for d in [d for d in vault.index.recent(60) if not _tucked(d)][:30]) or '<p class="empty">아직 노트가 없습니다.</p>'
         drafts = vault.drafts()
         props = vault.pending_proposals()
         total = sum(counts.values())
@@ -1624,7 +1658,7 @@ class Viewer:
         chips = '<div class="chips"><a href="/notes">전체</a>' + "".join(
             f'<a{" class=on" if k == f else ""} href="/notes/folder?f={quote(k)}">{html.escape(label)} {counts[k]}</a>'
             for k, label in FOLDERS if counts[k]) + "</div>"
-        rows = "".join(self._card(d) for d in items) or '<p class="empty">노트가 없습니다.</p>'
+        rows = "".join(self._card(d, vault) for d in items) or '<p class="empty">노트가 없습니다.</p>'
         toggle = ""
         if tucked:
             toggle = (f'<p class="note"><a href="/notes/folder?f={quote(f)}">정리된 노트 숨기기</a></p>' if show_done else
@@ -1645,27 +1679,48 @@ class Viewer:
         except NoteError:
             path = None
         if (not path or path.split("/", 1)[0] in SEALED_FOLDERS) and self._secret_file(user, title):
-            return RedirectResponse(f"/notes/secret?title={quote(title)}", status_code=303)
+            return RedirectResponse(_secret_url(title), status_code=303)
         if not path:
             body = (f'<p><a href="/notes">← 노트</a></p><h1 class="title">{html.escape(title)}</h1>'
                     '<p class="empty">아직 없는 노트입니다.</p>')
             return self._respond("없는 노트", body, user, request, 404)
-        return RedirectResponse(f"/notes/view?path={quote(path)}", status_code=303)
+        return RedirectResponse(note_url(vault, path), status_code=303)
 
     # --- 노트 ---
+    async def view_legacy(self, request: Request) -> Response:
+        """예전 주소(/notes/view?path=폴더/제목.md)는 번호 주소로 넘긴다."""
+        user = self.r._user(request)
+        if not user:
+            return RedirectResponse("/notes", status_code=303)
+        vault = self.r.vault_for(user)
+        try:
+            path = target(vault, request.query_params)
+            path = vault.locate(path) if not request.query_params.get("n") else path
+        except NoteError as e:
+            body = f'<p><a href="/notes">← 노트</a></p><p class="empty">{html.escape(e.message)}</p>'
+            return self._respond("오류", body, user, request, 404)
+        if path.split("/", 1)[0] in SEALED_FOLDERS:
+            if self._secret_file(user, path):
+                return RedirectResponse(_secret_url(path), status_code=303)
+            title = path.rsplit("/", 1)[-1].removesuffix(".md")
+            body = (f'<p><a href="/notes">← 노트</a></p><h1 class="title">{html.escape(title)}</h1>'
+                    '<p class="empty">비밀 노트는 웹에서 보이지 않습니다. 옵시디언(기기 동기화)에서 확인하세요.</p>')
+            return self._respond(title, body, user, request)
+        return RedirectResponse(note_url(vault, path), status_code=301)
+
     async def view(self, request: Request) -> Response:
         user = self.r._user(request)
         if not user:
             return RedirectResponse("/notes", status_code=303)
         vault = self.r.vault_for(user)
         try:
-            data = vault.read(request.query_params.get("path", ""))
+            data = vault.read(vault.path_of_ref(request.path_params["ref"]))
         except NoteError as e:
             body = f'<p><a href="/notes">← 노트</a></p><p class="empty">{html.escape(e.message)}</p>'
             return self._respond("오류", body, user, request, 404)
         if data.get("sealed"):
             if self._secret_file(user, data["title"]):
-                return RedirectResponse(f"/notes/secret?title={quote(data['title'])}", status_code=303)
+                return RedirectResponse(_secret_url(data["title"]), status_code=303)
             body = (f'<p><a href="/notes">← 노트</a></p><h1 class="title">{html.escape(data["title"])}</h1>'
                     '<p class="empty">비밀 노트는 웹에서 보이지 않습니다. 옵시디언(기기 동기화)에서 확인하세요.</p>')
             return self._respond(data["title"], body, user, request)
@@ -1697,15 +1752,16 @@ class Viewer:
         crumb += [html.escape(p) for p in parts[1:-1]]
         crumb_html = '<span aria-hidden="true">/</span>'.join(f"<span>{c}</span>" for c in crumb)
         when = _day(props_d.get("updated") or props_d.get("created") or "")
-        review = (f'<a href="/review/note?path={quote(path)}">승인 화면에서 보기</a>' if status == "draft" else "")
+        nq = ref_q(vault, path)
+        review = (f'<a href="/review/note?{nq}">승인 화면에서 보기</a>' if status == "draft" else "")
         if typ == "task":  # 일정은 승인 대상이 아니고 웹에서 바로 고친다
-            review = (f'<a class="pri" href="/schedule/edit?path={quote(path)}">일정 편집</a>'
+            review = (f'<a class="pri" href="/schedule/edit?{nq}">일정 편집</a>'
                       f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
         meta = (_pill_status(status) + (f'<span class="pill">{html.escape(KIND_KO.get(typ, typ))}</span>' if typ else "")
                 + (f"<span>{when} 수정</span>" if when else "") + review
-                + (f'<a class="gh edx" href="/notes/edit?path={quote(path)}" data-key="Ctrl+E">편집</a>'
+                + (f'<a class="gh edx" href="/notes/edit?{nq}" data-key="Ctrl+E">편집</a>'
                    if self._editable(path) else "")
-                + f'<a class="gh delx" href="/notes/delete?path={quote(path)}">삭제</a>')
+                + f'<a class="gh delx" href="/notes/delete?{nq}">삭제</a>')
         no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
                    if data.get("number") else "")
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
@@ -1719,13 +1775,13 @@ class Viewer:
         bl = data.get("backlinks") or []
         metas = {p: (vault.index.get_meta(p) or {}) for p in bl[:50]}
         backlinks = "".join(
-            f'<a class="card" href="/notes/view?path={quote(p)}"><b>{html.escape(p.rsplit("/", 1)[-1].removesuffix(".md"))}</b>'
+            f'<a class="card" href="{note_url(vault, p)}"><b>{html.escape(p.rsplit("/", 1)[-1].removesuffix(".md"))}</b>'
             f'<div class="tiny">{html.escape(KIND_KO.get(metas[p].get("type") or "", "") or FOLDER_KO.get(p.split("/", 1)[0], ""))}</div></a>'
             for p in bl[:50])
         right = ('<aside class="side">'
                  f'<section class="gmini"><h3>연결 그래프</h3><div class="gbox mini" data-graph="mini">'
                  f'<script type="application/json" class="gdata">{_json_attr(g)}</script>'
-                 f'<a class="more" href="/notes/graph?path={quote(path)}">크게 보기</a></div></section>'
+                 f'<a class="more" href="/notes/graph?{nq}">크게 보기</a></div></section>'
                  + (f'<section class="toc"><h3>목차</h3>{toc_html}</section>' if toc_html else "")
                  + f'<section><h3>이 노트를 가리키는 노트 {len(bl)}</h3>'
                  + (backlinks or '<p class="empty">아직 없어요.</p>') + "</section></aside>"
@@ -1733,7 +1789,7 @@ class Viewer:
         folder_label = " / ".join([FOLDER_KO.get(parts[0], parts[0]), *parts[1:-1]])
         mhead = (f'<header class="mhead"><a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>'
                  f'<div class="mt"><small>{html.escape(folder_label)}</small><b>{html.escape(data["title"])}</b></div>'
-                 f'<a href="/notes/graph?path={quote(path)}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
+                 f'<a href="/notes/graph?{nq}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
         return self._shell(request, user, data["title"], main, left=self._tree(vault, current=path), right=right,
                            mhead=mhead)
 
@@ -1750,16 +1806,16 @@ class Viewer:
             return self.r._login_page(next_="/notes")
         vault = self.r.vault_for(user)
         try:
-            data = vault.read(request.query_params.get("path", ""))
+            data = vault.read(target(vault, request.query_params))
         except NoteError as e:
             return self._respond("오류", f'<p class="flash err">{html.escape(e.message)}</p><a href="/notes">← 노트</a>',
                                  user, request, 404)
         path = data["path"]
         if data.get("sealed") or not self._editable(path):
             return self._respond("편집", '<p class="flash err">이 노트는 웹에서 고칠 수 없어요.</p>'
-                                 f'<a href="/notes/view?path={quote(path)}">← 노트로</a>', user, request, 403)
+                                 f'<a href="{note_url(vault, path)}">← 노트로</a>', user, request, 403)
         sid = request.cookies.get(COOKIE, "")
-        back = f"/notes/view?path={quote(path)}"
+        back = note_url(vault, path)
         no = f'<span class="nno">#{data["number"]}</span> ' if data.get("number") else ""
         verified = data["properties"].get("status") == "verified"
         main = (f'<div class="inner wide"><form id="nedit-form" data-path="{html.escape(path)}" '
@@ -1807,7 +1863,7 @@ class Viewer:
                                               "새로 고침해서 다시 고쳐 주세요."}, status_code=409)
             return JSONResponse({"error": e.message + (f" {e.fix}" if e.fix else "")},
                                 status_code=400 if e.code != "not_found" else 404)
-        return JSONResponse({"ok": True, "url": f"/notes/view?path={quote(r['path'])}", "version": r["version"]})
+        return JSONResponse({"ok": True, "url": note_url(vault, r["path"]), "version": r["version"]})
 
     async def static_file(self, request: Request) -> Response:
         name = request.path_params["name"]
@@ -1835,13 +1891,14 @@ class Viewer:
                     r = vault.delete(Agent(user.username, "full"), note=path,
                                      base_hash=str(form.get("version", "")) or None,
                                      reason=str(form.get("reason", "")) or "웹 화면에서")
-                    title = r["deleted"].rsplit("/", 1)[-1].removesuffix(".md")
-                    return RedirectResponse(f"/notes/trash?ok={quote(title + ': 휴지통으로 옮김')}", status_code=303)
+                    # 주소에 제목을 남기지 않는다: 번호만
+                    what = f"#{r['number']} " if r.get("number") else ""
+                    return RedirectResponse(f"/notes/trash?ok={quote(what + '휴지통으로 옮김')}", status_code=303)
                 except NoteError as e:
                     error = e.message + (f" {e.fix}" if e.fix else "")
-        else:
-            path = request.query_params.get("path", "")
         try:
+            if request.method != "POST":
+                path = target(vault, request.query_params)
             data = vault.read(path)
         except NoteError as e:
             body = f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p><a href="/notes">← 노트</a></div>'
@@ -1856,7 +1913,7 @@ class Viewer:
         bl = data.get("backlinks") or []
         warn = (f'<p class="lead">이 {what}를 가리키는 노트가 {len(bl)}개 있어요. 지우면 그 링크는 빈 링크가 돼요.</p>'
                 if bl else "")
-        back = (f"/schedule/edit?path={quote(data['path'])}" if is_task else f"/notes/view?path={quote(data['path'])}")
+        back = (f"/schedule/edit?{ref_q(vault, data['path'])}" if is_task else note_url(vault, data["path"]))
         main = (f'<div class="inner"><h1 class="title">{what} 지우기</h1>'
                 + (f'<p class="flash err">{html.escape(error)}</p>' if error else "")
                 + f'<div class="card"><p><b>{html.escape(no + data["title"])}</b></p>'
@@ -1887,7 +1944,7 @@ class Viewer:
             else:
                 try:
                     r = vault.restore(Agent(user.username, "full"), str(form.get("id", "")))
-                    return RedirectResponse(f"/notes/view?path={quote(r['path'])}", status_code=303)
+                    return RedirectResponse(note_url(vault, r["path"]), status_code=303)
                 except NoteError as e:
                     notice = f'<p class="flash err">{html.escape(e.message + (" " + e.fix if e.fix else ""))}</p>'
         vault.purge_trash()
@@ -1909,8 +1966,12 @@ class Viewer:
         user = self.r._user(request)
         if not user:
             return RedirectResponse("/notes", status_code=303)
+        key = request.query_params.get("k", "")
         title = request.query_params.get("title", "")
-        full = self._secret_file(user, title)
+        if title and not key:  # 예전 주소: 열쇠 주소로 넘긴다
+            return RedirectResponse(_secret_url(title), status_code=301)
+        full = self._secret_by_key(user, key)
+        title = full.stem if full else ""
         vault = self.r.vault_for(user)
         if not full:
             body = (f'<p><a href="/notes">← 노트</a></p><h1 class="title">{html.escape(title)}</h1>'
@@ -1945,7 +2006,7 @@ class Viewer:
         for r in rows:
             nodes[r["path"]] = {"id": r["path"], "t": r["title"], "k": "note",
                                 "f": FOLDER_GROUP.get(r["path"].split("/", 1)[0], "note"),
-                                "h": f"/notes/view?path={quote(r['path'])}",
+                                "h": note_url(vault, r["path"]),
                                 "st": STATUS_KO.get(r["status"] or "", ""), "ty": KIND_KO.get(r["type"] or "", ""),
                                 "m": _plain(r["summary"] or "")[:120]}
         adj: dict[str, set[str]] = {k: set() for k in nodes}
@@ -2014,6 +2075,8 @@ class Viewer:
             if n["k"] == "ext":
                 n["k"] = kind(k)
                 n["ty"] = "비밀 노트" if n["k"] == "secret" else "아직 없는 노트"
+                if n["k"] == "secret":
+                    n["h"] = _secret_url(n["t"])
             n["d"] = len(adj.get(k, ()))
             n["c"] = k == center
             del n["id"]
@@ -2135,7 +2198,16 @@ class Viewer:
             return self.r._login_page(next_="/notes")
         vault = self.r.vault_for(user)
         vault.maybe_sync()
-        path = request.query_params.get("path", "")
+        try:
+            path = target(vault, request.query_params) if (request.query_params.get("n")
+                                                            or request.query_params.get("path")) else ""
+        except NoteError:
+            path = ""
+        if path and not request.query_params.get("n"):
+            try:
+                path = vault.locate(path)
+            except NoteError:
+                path = ""
         mode = request.query_params.get("mode", "")
         depth = 2 if request.query_params.get("depth") == "2" else 1
         raw = request.query_params.get("show")
@@ -2147,7 +2219,7 @@ class Viewer:
         title = g0["nodes"][center]["t"] if center else "전체 노트"
 
         def href(**kw) -> str:
-            q = {"path": path, "mode": mode, "depth": str(depth)}
+            q = {"n": vault.ref_of(path) if path else "", "mode": mode, "depth": str(depth)}
             if raw is not None:
                 q["show"] = ",".join(k for k in GRAPH_FILTERS if k in show) or "-"
             q.update(kw)
@@ -2177,7 +2249,7 @@ class Viewer:
                 seg += (f'<span class="lbl">거리</span><span class="seg"><a{" class=on" if depth == 1 else ""} '
                         f'href="{href(depth="1")}">1단계</a><a{" class=on" if depth == 2 else ""} '
                         f'href="{href(depth="2")}">2단계</a></span>')
-        back = (f'<a href="/notes/view?path={quote(path)}" aria-label="노트로 돌아가기">{I_BACK}</a>' if center
+        back = (f'<a href="{note_url(vault, path)}" aria-label="노트로 돌아가기">{I_BACK}</a>' if center
                 else f'<a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>')
         legend = "".join(f'<button type="button" data-cat="{k}" aria-pressed="true"><i class="{k}"></i>{v}</button>' for k, v in (
             ("note", "노트·개념"), ("customer", "고객사"), ("project", "프로젝트"), ("hub", "허브"), ("log", "일지"),
@@ -2249,7 +2321,7 @@ class Viewer:
 
     def mount(self, server) -> None:
         for path, fn in (("/notes", self.index), ("/notes/folder", self.folder), ("/notes/open", self.open_title),
-                         ("/notes/view", self.view), ("/notes/settings", self.settings), ("/notes/avatar", self.avatar), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
+                         ("/notes/view", self.view_legacy), ("/notes/n/{ref}", self.view), ("/notes/settings", self.settings), ("/notes/avatar", self.avatar), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
                          ("/notes/manifest.webmanifest", self.manifest), ("/notes/app.js", self.app_js),
                          ("/notes/viewer.js", self.viewer_js), ("/notes/file", self.file), ("/notes/sw.js", self.sw_js),
                          ("/notes/icon.svg", self.icon), ("/notes/push.js", self.push_js),
@@ -2414,7 +2486,7 @@ VIEWER_JS = r"""'use strict';
       sheet.querySelector('.sp').textContent = d.m || '';
       sheet.querySelector('.open').href = d.h;
       const c = sheet.querySelector('.center');
-      c.hidden = d.k !== 'note'; c.href = d.k === 'note' ? '/notes/graph?' + d.h.split('?')[1] : '#';
+      c.hidden = d.k !== 'note'; c.href = d.k === 'note' ? '/notes/graph?n=' + d.h.split('/').pop() : '#';
       const u = sheet.querySelector('.unpin');
       if (u) { u.hidden = !(mode === 'force' && d.fx != null && !d.c); u.onclick = ev => { ev.preventDefault();
         d.fx = d.fy = null; u.hidden = true; heat(0.3); }; }

@@ -235,7 +235,8 @@ def test_secret_notes_open_on_web_but_not_over_mcp(vault_dir, tmp_path, monkeypa
     me, mom = _login(app, "me"), _login(app, "mom")
 
     view = me.get("/notes/view", params={"path": made["path"]})
-    assert "/notes/open?title=A%EC%82%AC%20WAS" in view.text
+    assert "/notes/open?title=A%EC%82%AC%20WAS" not in view.text  # 주소에 비밀 노트 제목을 남기지 않는다
+    assert re.search(r'class="lk-secret" href="/notes/secret\?k=k[0-9a-f]{12}"', view.text)
     hop = me.get("/notes/open", params={"title": "A사 WAS"}, follow_redirects=False)
     assert hop.status_code == 303 and hop.headers["location"].startswith("/notes/secret?")
     page = me.get(hop.headers["location"])

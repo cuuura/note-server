@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from ..linter import load_report
+from .links import note_url
 from .review import ReviewApp
 
 # (키, 제목, 설명) — 화면에 놓는 순서
@@ -36,12 +37,14 @@ def _title(rel: str) -> str:
     return PurePosixPath(rel).stem
 
 
-def _note(rel: str) -> str:
-    return f'<a href="/notes/view?path={quote(rel)}">{html.escape(_title(rel))}</a>'
+def _note(rel: str, vault) -> str:
+    return f'<a href="{note_url(vault, rel)}">{html.escape(_title(rel))}</a>'
 
 
-def _named(title: str) -> str:
-    return f'<a href="/notes/open?title={quote(title)}">{html.escape(title)}</a>'
+def _named(title: str, vault) -> str:
+    path = vault.index.path_of(title)
+    href = note_url(vault, path) if path else f"/notes/open?title={quote(title)}"
+    return f'<a href="{href}">{html.escape(title)}</a>'
 
 
 def _ago(ts: float, now: float) -> str:
@@ -65,33 +68,33 @@ def _folder(rel: str) -> str:
     return rel.split("/", 1)[0] if "/" in rel else ""
 
 
-def _rows(key: str, sec) -> list[str]:
+def _rows(key: str, sec, vault) -> list[str]:
     """항목 하나씩 카드 한 줄."""
     def row(main: str, sub: str = "", extra: str = "") -> str:
         return (f'<div class="card li"><div class="row"><b>{main}</b>{extra}</div>'
                 + (f'<div class="tiny">{sub}</div>' if sub else "") + "</div>")
 
     if key == "broken_frontmatter":
-        return [row(_note(r), html.escape(f"{r} · {e}")) for r, e in sec.items()]
+        return [row(_note(r, vault), html.escape(f"{r} · {e}")) for r, e in sec.items()]
     if key == "violations":
-        return [row(_note(r), "<br>".join(html.escape(m) for m in msgs), f'<span class="pill">{len(msgs)}</span>')
+        return [row(_note(r, vault), "<br>".join(html.escape(m) for m in msgs), f'<span class="pill">{len(msgs)}</span>')
                 for r, msgs in sec.items()]
     if key == "ghost_candidates":
         items = sorted(sec.items(), key=lambda kv: (-len(kv[1]), kv[0]))
-        return [row(html.escape(name), "가리키는 노트: " + ", ".join(_note(r) for r in refs[:12])
+        return [row(html.escape(name), "가리키는 노트: " + ", ".join(_note(r, vault) for r in refs[:12])
                     + (f" 외 {len(refs) - 12}곳" if len(refs) > 12 else ""),
                     f'<span class="pill">{len(refs)}곳</span>') for name, refs in items]
     if key == "duplicates":
-        return [row(" / ".join(_note(r) for r in g), html.escape(" · ".join(g))) for g in sec]
+        return [row(" / ".join(_note(r, vault) for r in g), html.escape(" · ".join(g))) for g in sec]
     if key == "orphans":
-        return [row(_note(r), html.escape(_folder(r))) for r in sec]
+        return [row(_note(r, vault), html.escape(_folder(r))) for r in sec]
     if key == "big_hubs":
-        return [row(_named(h), extra=f'<span class="pill">{n}개</span>')
+        return [row(_named(h, vault), extra=f'<span class="pill">{n}개</span>')
                 for h, n in sorted(sec.items(), key=lambda kv: -kv[1])]
     if key == "too_common":
-        return [row(_named(t), f"백링크 {v['backlinks']} · 허브 {v['hubs']}") for t, v in sec.items()]
+        return [row(_named(t, vault), f"백링크 {v['backlinks']} · 허브 {v['hubs']}") for t, v in sec.items()]
     if key == "autolink":
-        return [row(_note(r), "링크할 개념: " + ", ".join(_named(t) for t in ts))
+        return [row(_note(r, vault), "링크할 개념: " + ", ".join(_named(t, vault) for t in ts))
                 for r, ts in sec.get("candidates", {}).items()]
     return []
 
@@ -135,7 +138,7 @@ class LintPage:
                  f'<div><b>{_count("autolink", al)}</b><span>링크 후보</span></div></div>')
         blocks = []
         for key, label, desc, sec, n in sections:
-            rows = _rows(key, sec)
+            rows = _rows(key, sec, vault)
             more = f'<p class="none">외 {len(rows) - MAX_ROWS}건</p>' if len(rows) > MAX_ROWS else ""
             body = "".join(rows[:MAX_ROWS]) + more if rows else '<p class="none">없어요 ✓</p>'
             cls = "lsec" + (" warn" if key in WARN and n else "") + ("" if n else " clean")

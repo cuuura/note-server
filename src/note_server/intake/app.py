@@ -325,7 +325,7 @@ class IntakeApp:
         res = await run_in_threadpool(self.process_interactive, user.username, memo, project, files, logic)
         ai = {"failed": " 로컬 AI가 응답하지 않아 새 값은 미분류에 적었습니다(PC가 켜지면 자동 정리).",
               "off": ""}.get(res["ai"], "")
-        href = "/notes/view?path=" + quote(res["path"])
+        href = f"/notes/n/{self.vault.ref_of(res['path'])}"
         extra, data = "", {"kind": "note", "title": res["title"], "href": href}
         if logic:
             extra = (f'<br>핵심 로직 코드 {len(cut)}곳은 비밀 노트 <b>{html.escape(logic[0])}</b>로 떼어 보관했어요'
