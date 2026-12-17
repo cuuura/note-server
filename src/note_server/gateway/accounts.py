@@ -134,8 +134,7 @@ class Accounts:
         if "admin" not in cols:  # 회원 관리 콘솔. 처음엔 기본 공간의 검토자(운영자)를 관리자로 둔다
             self.db.execute("alter table users add column admin integer not null default 0")
             self.db.execute("update users set admin=1 where reviewer=1 and space='' and disabled=0")
-        if "mcp_hash" not in cols:  # 사람 계정의 AI 앱(MCP) 연결 전용 비밀번호. 비면 MCP로 연결할 수 없다
-            self.db.execute("alter table users add column mcp_hash text")
+        if "mcp_grade" not in cols:  # 사람 계정으로 연결한 AI 앱(MCP)의 등급
             self.db.execute("alter table users add column mcp_grade text not null default 'draft'")
         try:
             os.chmod(path, 0o600)
@@ -215,48 +214,12 @@ class Accounts:
             self._x("delete from login_failures where username=?", (key,))
         return True
 
-    # --- 사람 계정의 AI 앱(MCP) 연결 비밀번호 ---
-    def set_mcp(self, username: str) -> str:
-        """새 MCP 비밀번호(한 번만 보인다). 예전 비밀번호와 그걸로 연결한 앱은 바로 끊긴다."""
-        self._require(username)
-        pw = secrets.token_urlsafe(18)
-        self._x("update users set mcp_hash=? where username=?", (hash_password(pw), username))
-        self.revoke_app_tokens(username)
-        return pw
-
-    def clear_mcp(self, username: str) -> None:
-        self._require(username)
-        self._x("update users set mcp_hash=null where username=?", (username,))
-        self.revoke_app_tokens(username)
-
-    def has_mcp(self, username: str) -> bool:
-        r = self._x("select mcp_hash from users where username=?", (username,))
-        return bool(r and r[0][0])
-
+    # --- 사람 계정의 AI 앱(MCP) 연결: 같은 아이디·비밀번호, 등급만 따로 ---
     def set_mcp_grade(self, username: str, grade: str) -> None:
         if grade not in GRADES:
             raise ValueError(f"등급은 {', '.join(GRADES)} 중 하나입니다.")
         self._require(username)
         self._x("update users set mcp_grade=? where username=?", (grade, username))
-
-    def authenticate_app(self, username: str, password: str) -> tuple[User | None, str]:
-        """AI 앱(MCP) 로그인. 사람 계정은 MCP 전용 비밀번호로만, 에이전트 계정은 계정 비밀번호로."""
-        u = self.get_user(username)
-        if not u or not u.reviewer:
-            return self.authenticate(username, password)
-        key, now = "mcp:" + username, time.time()
-        f = self._x("select count, last from login_failures where username=?", (key,))
-        if f and f[0][0] >= MAX_FAILURES and now - f[0][1] < LOCK_SECONDS:
-            return None, "locked"
-        r = self._x("select mcp_hash from users where username=? and disabled=0", (username,))
-        stored = r[0][0] if r and r[0][0] else _DUMMY
-        if not (check_password(password, stored) and bool(r and r[0][0])):
-            cnt = (f[0][0] if f and now - f[0][1] < LOCK_SECONDS else 0) + 1
-            self._x("insert or replace into login_failures values (?,?,?)", (key, cnt, now))
-            return None, "invalid"
-        if f:
-            self._x("delete from login_failures where username=?", (key,))
-        return u, ""
 
     def revoke_app_tokens(self, username: str) -> None:
         """MCP로 연결한 앱의 토큰만 끊는다(화면 로그인은 그대로)."""

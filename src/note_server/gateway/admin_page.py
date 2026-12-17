@@ -106,8 +106,6 @@ class AdminPage:
             p.append('<span class="pill">사람·검토자</span>')
         else:
             p.append('<span class="pill">에이전트</span>')
-        if u.reviewer and self.acc.has_mcp(u.username):
-            p.append('<span class="pill">MCP</span>')
         if has_dav:
             p.append('<span class="pill">WebDAV</span>')
         if u.disabled:
@@ -151,7 +149,7 @@ class AdminPage:
         add = f"""<h2 class="sub" id="add">새 회원</h2>
 <form method="post" action="/admin/user/add" class="form box"><input type="hidden" name="csrf" value="{_csrf(sid)}">
 <label>종류</label><div class="kinds">
-<label><input type="radio" name="kind" value="person" checked><div><b>사람</b><span>노트 화면에 로그인하고 초안을 승인해요. AI 앱도 같은 아이디에 MCP 비밀번호로 연결해요</span></div></label>
+<label><input type="radio" name="kind" value="person" checked><div><b>사람</b><span>노트 화면에 로그인하고 초안을 승인해요. AI 앱도 같은 아이디·비밀번호로 연결해요</span></div></label>
 <label><input type="radio" name="kind" value="agent"><div><b>에이전트 계정</b><span>사람과 상관없는 AI 전용 계정이 따로 필요할 때</span></div></label></div>
 <div class="grid2"><div><label for="nu">아이디 <small>영문 소문자·숫자</small></label>
 <input id="nu" name="username" required pattern="[a-z0-9][a-z0-9._\\-]{{1,31}}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
@@ -160,7 +158,6 @@ class AdminPage:
 <select id="ng" name="grade"><option value="">자동</option>{grade_opts}</select></div>
 <div><label for="np">비밀번호 <small>비우면 만들어서 한 번 보여 줘요</small></label>
 <input id="np" name="password" type="password" minlength="12" autocomplete="new-password"></div></div>
-<label class="ck"><input type="checkbox" name="mcp" value="1" checked><div>MCP 비밀번호도 만들기<span>ChatGPT·Claude·Gemini 등 AI 앱이 같은 아이디에 이 비밀번호로 연결해요. AI는 초안 쓰기 등급. 사람 계정만</span></div></label>
 <label class="ck"><input type="checkbox" name="webdav" value="1"><div>WebDAV 비밀번호도 만들기<span>옵시디언 동기화(Remotely Save)용. 사람 계정만</span></div></label>
 <label class="ck"><input type="checkbox" name="admin" value="1"><div>관리자<span>이 화면에 들어올 수 있어요. 사람 계정만</span></div></label>
 <button class="go">회원 만들기</button></form>"""
@@ -226,25 +223,16 @@ class AdminPage:
             return self._back(err=str(e))
         dav = self.acc.set_dav(name) if person and form.get("webdav") == "1" else ""
         u = self.acc.get_user(name)
-        mcp = self.acc.set_mcp(name) if person and form.get("mcp") == "1" else ""
-        return self._done(request, user, u, f"회원을 만들었어요: {name}", pw if generated else "", dav, mcp)
+        return self._done(request, user, u, f"회원을 만들었어요: {name}", pw if generated else "", dav)
 
-    def _mcp_box(self, u: User, pw: str) -> str:
-        return (f'<div class="box"><h3>MCP 비밀번호 (AI 앱 연결)</h3><div class="secret">{html.escape(pw)}</div>'
-                f'<dl class="kv"><dt>MCP 주소</dt><dd>{html.escape(self.public_url or "")}/mcp</dd>'
-                f'<dt>아이디</dt><dd>{html.escape(u.username)}</dd></dl>'
-                '<p class="tiny">ChatGPT·Claude·Gemini 등 쓰는 AI 앱마다 이 주소를 추가하고, 연결할 때 나오는 로그인 화면에 '
-                f'이 아이디와 MCP 비밀번호를 넣어요. AI가 쓴 노트는 작성자가 {html.escape(u.ai_name)}로 남아요.</p></div>')
-
-    def _done(self, request: Request, user: User, u: User, title: str, pw: str = "", dav: str = "",
-              mcp: str = "") -> Response:
+    def _done(self, request: Request, user: User, u: User, title: str, pw: str = "", dav: str = "") -> Response:
         """비밀번호를 한 번만 보여 주는 화면. 이동하면 다시 볼 수 없다."""
         parts = [f'<div class="phead"><h1 class="title">{html.escape(title)}</h1></div>',
                  '<p class="flash err">아래 비밀번호는 지금 한 번만 보여요. 복사해서 전달하세요.</p>'
-                 if pw or dav or mcp else ""]
+                 if pw or dav else ""]
         if pw:
             parts.append(f'<div class="box"><h3>로그인 비밀번호</h3><div class="secret">{html.escape(pw)}</div>'
-                         + ("<p class=\"tiny\">노트 화면 로그인에 써요.</p>" if u.reviewer else
+                         + ("<p class=\"tiny\">노트 화면 로그인과 AI 앱(MCP) 연결에 같이 써요.</p>" if u.reviewer else
                             "<p class=\"tiny\">AI 앱에서 MCP를 연결할 때 나오는 로그인 화면에 이 아이디와 비밀번호를 넣어요.</p>")
                          + "</div>")
         if dav:
@@ -252,11 +240,13 @@ class AdminPage:
                          f'<dl class="kv"><dt>서버 주소</dt><dd>{html.escape(self.public_url or "")}/dav</dd>'
                          f'<dt>아이디</dt><dd>{html.escape(u.username)}</dd>'
                          f'<dt>원격 기본 폴더</dt><dd>{html.escape(self._dav_folder(u))}</dd></dl></div>')
-        if mcp:
-            parts.append(self._mcp_box(u, mcp))
-        if not u.reviewer and self.public_url:
+        if self.public_url:
+            note = (f'<p class="tiny">ChatGPT·Claude·Gemini 등 AI 앱에 이 주소를 추가하고, 연결할 때 나오는 로그인 화면에 '
+                    f'이 아이디와 로그인 비밀번호를 넣어요. AI가 쓴 노트는 작성자가 {html.escape(u.ai_name)}로 남아요.</p>'
+                    if u.reviewer else "")
             parts.append(f'<div class="box"><h3>AI 앱 연결</h3><dl class="kv"><dt>MCP 주소</dt>'
-                         f'<dd>{html.escape(self.public_url)}/mcp</dd><dt>아이디</dt><dd>{html.escape(u.username)}</dd></dl></div>')
+                         f'<dd>{html.escape(self.public_url)}/mcp</dd><dt>아이디</dt><dd>{html.escape(u.username)}</dd></dl>'
+                         f'{note}</div>')
         parts.append(f'<div class="row2"><a class="btn" href="/admin/user?u={quote(u.username)}">회원 정보</a>'
                      '<a class="gh" href="/admin">목록으로</a></div>')
         return self._page(request, user, title, "".join(parts))
@@ -332,15 +322,12 @@ class AdminPage:
                + (btn("webdav_off", "WebDAV 끄기") if has_dav else "") + "</div></div>")
         mcp = ""
         if u.reviewer:
-            on = self.acc.has_mcp(u.username)
             mg = "".join(f'<option value="{g}"{" selected" if g == u.mcp_grade else ""}>{GRADE_KO[g]} — {GRADE_DESC[g]}</option>'
                          for g in GRADES)
             mcp = ('<div class="box"><h3>AI 앱 연결 (MCP)</h3><p class="tiny">'
-                   + (f'켜져 있어요. AI 앱이 아이디 {html.escape(u.username)}와 MCP 비밀번호로 연결하고, '
-                      f'작성자는 {html.escape(u.ai_name)}로 남아요. 새로 만들면 예전 비밀번호로 연결한 앱은 끊겨요.'
-                      if on else "꺼져 있어요. 켜면 MCP 전용 비밀번호를 만들어요(화면 로그인 비밀번호와 따로).")
-                   + '</p><div class="row2">' + btn("mcp", "새 MCP 비밀번호 만들기" if on else "MCP 켜기", "pri")
-                   + (btn("mcp_off", "MCP 끄기") if on else "") + "</div>"
+                   f'AI 앱이 아이디 {html.escape(u.username)}와 로그인 비밀번호로 연결해요. 권한은 아래 AI 등급을 따르고, '
+                   f'작성자는 {html.escape(u.ai_name)}로 남아요.</p><div class="row2">'
+                   + btn("mcp_logout", "AI 앱 연결만 끊기") + "</div>"
                    + f'<form method="post" action="/admin/user" class="form">{hid}<input type="hidden" name="action" value="mcp_grade">'
                    f'<label for="mg">AI 등급</label><select id="mg" name="grade">{mg}</select>'
                    '<div class="row2"><button class="gh">AI 등급 저장</button></div></form></div>')
@@ -399,13 +386,9 @@ class AdminPage:
             if action == "webdav":
                 dav = self.acc.set_dav(name)
                 return self._done(request, me, self.acc.get_user(name), f"WebDAV 비밀번호를 만들었어요: {name}", dav=dav)
-            if action == "mcp":
-                if not u.reviewer:
-                    raise ValueError("MCP 비밀번호는 사람 계정에만 있어요. 에이전트 계정은 계정 비밀번호로 연결해요.")
-                return self._done(request, me, u, f"MCP 비밀번호를 만들었어요: {name}", mcp=self.acc.set_mcp(name))
-            if action == "mcp_off":
-                self.acc.clear_mcp(name)
-                return self._back(ok="MCP를 끄고 연결된 AI 앱을 끊었어요.", u=name)
+            if action == "mcp_logout":
+                self.acc.revoke_app_tokens(name)
+                return self._back(ok="AI 앱 연결을 끊었어요. 화면 로그인은 그대로예요.", u=name)
             if action == "mcp_grade":
                 self.acc.set_mcp_grade(name, str(form.get("grade", "")))
                 return self._back(ok="AI 등급을 저장했어요.", u=name)
