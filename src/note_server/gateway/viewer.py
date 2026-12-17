@@ -696,7 +696,7 @@ details.props dt{color:var(--mut)}details.props dd{margin:0;overflow-wrap:anywhe
 .body h3{font-size:18px;margin:22px 0 6px}.body p{margin:0 0 14px}
 .body pre{background:var(--code-bg);color:var(--code-fg);padding:14px 16px;border-radius:8px;overflow-x:auto;font-size:13px}
 .body code{font-size:.9em}.body blockquote{margin:16px 0;padding:10px 16px;background:var(--quote);border-radius:8px}
-.body table{border-collapse:collapse;display:block;overflow-x:auto}.body td,.body th{border:1px solid var(--line);padding:4px 8px}
+.body table{border-collapse:collapse;display:block;overflow-x:auto}.body td,.body th{border:1px solid var(--line);padding:4px 8px;word-break:keep-all;min-width:5em}
 a.lk-secret{display:inline-flex;align-items:center;gap:4px;background:var(--sec-bg);color:var(--sec-fg);padding:0 8px;
 border-radius:6px;font-size:.92em}
 a.lk-missing{color:var(--miss);text-decoration:underline dotted}

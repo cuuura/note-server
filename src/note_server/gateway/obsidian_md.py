@@ -22,6 +22,8 @@ from urllib.parse import quote
 
 from markdown_it import MarkdownIt
 
+from ..core.note import close_tables
+
 try:
     from latex2mathml.converter import convert as _latex
 except ImportError:  # pragma: no cover - 의존성이 없으면 수식은 글자로
@@ -284,6 +286,7 @@ def _tasks(h: str) -> str:
 
 def render(md: str, embed: EmbedFn | None = None, depth: int = 0) -> str:
     ctx = _Ctx(embed, depth)
+    md = close_tables(md)
     out, pos = [], 0
     for m in _FENCE.finditer(md):
         out.append(_prep(md[pos:m.start()], ctx))

@@ -19,7 +19,7 @@ from typing import Any
 
 from ..core.checks import check_note
 from ..core.index import SKIP_DIRS
-from ..core.note import Note, body_links, link_targets, version_hash
+from ..core.note import Note, body_links, close_tables, link_targets, version_hash
 from ..core.schema import CONCEPTS, HUBS, INBOX, META, PRIVATE
 from ..core.vault import Vault
 from .autolink import Term, link_first
@@ -93,9 +93,9 @@ def normalize(note: Note) -> Note:
     ordered = {k: props.pop(k) for k in PROP_ORDER if k in props}
     ordered.update(props)
     lead = "\n".join(line.rstrip() for line in note.lead.splitlines())
-    lead = re.sub(r"\n{3,}", "\n\n", lead)
+    lead = close_tables(re.sub(r"\n{3,}", "\n\n", lead))
     for s in note.sections:
-        s.content = re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in s.content.splitlines()))
+        s.content = close_tables(re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in s.content.splitlines())))
     return Note(ordered, lead, note.sections)
 
 

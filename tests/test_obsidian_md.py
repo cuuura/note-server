@@ -41,3 +41,17 @@ def test_code_blocks_have_language_and_copy():
     assert 'data-lang="bash"' in h  # sh → bash
     assert 'data-lang="text"' in h and "[[링크]]" in h and "<a " not in h
     assert code_html("<b>", "모르는언어") == "&lt;b&gt;"
+
+
+def test_sentence_glued_to_table_is_not_a_row():
+    h = render("| a | b |\n|---|---|\n| 1 | 2 |\n이어지는 문장.\n")
+    assert "<td>이어지는 문장.</td>" not in h
+    assert "</table>\n<p>이어지는 문장.</p>" in h
+
+
+def test_close_tables_leaves_code_and_quotes():
+    from note_server.core.note import close_tables
+
+    for src in ("```\n| a |\n|---|\nx\n```\n", "> | a |\n> |---|\n> 문장\n", "| a |\n|---|\n| 1 |\n\n끝\n"):
+        assert close_tables(src) == src
+    assert close_tables("| a |\n|---|\n| 1 |\n끝") == "| a |\n|---|\n| 1 |\n\n끝"

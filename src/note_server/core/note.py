@@ -131,6 +131,34 @@ def close_fences(text: str) -> str:
     return text
 
 
+_GFM = MarkdownIt("commonmark").enable("table")
+
+
+def close_tables(text: str) -> str:
+    """표 바로 아래에 빈 줄 없이 붙은 문장을 표에서 떼어 낸다.
+
+    GFM은 빈 줄이 나올 때까지 '|' 없는 줄도 표의 한 행으로 읽는다. 그러면 긴 문장이 첫 칸에 들어가
+    표 전체가 무너진다(옵시디언도 같다). '|' 가 없는 줄 앞에 빈 줄을 넣어 표를 끝낸다.
+    """
+    if "|" not in text:
+        return text
+    lines = text.split("\n")
+    cut = []
+    for t in _GFM.parse(text):
+        if t.type != "table_open" or t.level or not t.map:
+            continue
+        start, end = t.map
+        if lines[start].lstrip().startswith(">"):
+            continue
+        for i in range(start + 2, min(end, len(lines))):
+            if "|" not in lines[i] and lines[i].strip():
+                cut.append(i)
+                break
+    for i in reversed(cut):
+        lines.insert(i, "")
+    return "\n".join(lines)
+
+
 def _section_headings(body: str) -> list[re.Match]:
     spans = code_spans(body)
     return [m for m in _SECTION_RE.finditer(body) if not any(a <= m.start() < b for a, b in spans)]
