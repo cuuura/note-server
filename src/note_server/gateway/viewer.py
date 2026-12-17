@@ -738,7 +738,15 @@ border:1px solid var(--line);border-radius:8px;padding:6px 10px;opacity:.95;z-in
 .legend summary::-webkit-details-marker{display:none}.legend summary::before{content:'▸ ';font-size:10px}
 .legend[open] summary::before{content:'▾ '}.legend[open] summary{margin-bottom:4px}
 .lgi{display:flex;flex-direction:column;gap:3px}
-.legend i{display:inline-block;width:8px;height:8px;border-radius:99px;margin-right:6px}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:99px;margin-right:6px;background:var(--g-note)}
+.legend i.customer{background:var(--g-customer)}.legend i.project{background:var(--g-project)}.legend i.hub{background:var(--g-hub)}
+.legend i.log{background:var(--g-log)}.legend i.task{background:var(--g-task)}.legend i.inbox{background:var(--g-inbox)}
+.legend i.missing{background:var(--card);border:1.5px dashed var(--miss);width:6px;height:6px}
+.legend i.secret{background:var(--sec-bg);border:1.5px solid var(--sec-fg);width:6px;height:6px}
+.lgi button{display:flex;align-items:center;border:0;background:none;padding:3px 4px;margin:0 -4px;border-radius:6px;
+font:inherit;font-size:11px;color:var(--fg);cursor:pointer;text-align:left}.lgi button:hover{background:var(--soft)}
+.lgi button.off{color:var(--mut);text-decoration:line-through}.lgi button.off i{opacity:.25}
+.lgi .lgall{color:var(--mut);font-size:11px;margin-top:2px}.gbox svg .hide{display:none}
 .hint{position:absolute;left:0;right:0;top:14px;text-align:center;font-size:12px;color:var(--mut);pointer-events:none}
 .sheet{background:var(--card);border-top:1px solid var(--line);border-radius:16px 16px 0 0;padding:10px 16px 16px;
 box-shadow:0 -4px 16px rgba(0,0,0,.08)}.sheet[hidden]{display:none}
@@ -2171,9 +2179,9 @@ class Viewer:
                         f'href="{href(depth="2")}">2단계</a></span>')
         back = (f'<a href="/notes/view?path={quote(path)}" aria-label="노트로 돌아가기">{I_BACK}</a>' if center
                 else f'<a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>')
-        legend = "".join(f'<span><i style="background:var(--g-{k})"></i>{v}</span>' for k, v in (
+        legend = "".join(f'<button type="button" data-cat="{k}" aria-pressed="true"><i class="{k}"></i>{v}</button>' for k, v in (
             ("note", "노트·개념"), ("customer", "고객사"), ("project", "프로젝트"), ("hub", "허브"), ("log", "일지"),
-            ("task", "일정")))
+            ("task", "일정"), ("inbox", "수집함"), ("missing", "아직 없는 노트"), ("secret", "비밀 노트")))
         main = (f'<div class="gpage"><div class="gbar"><span class="dk">{back}</span><span class="ttl"><span class="dk">{html.escape(title)} </span>'
                 f'<span class="chip">{len(data["nodes"])}개</span></span>{seg}{sort}{filt}</div>'
                 f'<div class="gbox" data-graph="full"><script type="application/json" class="gdata">{_json_attr(data)}</script>'
@@ -2412,6 +2420,29 @@ VIEWER_JS = r"""'use strict';
         d.fx = d.fy = null; u.hidden = true; heat(0.3); }; }
     }
     // 왼쪽 색인: 눌러서 접고 펼친다. 상태 기억(처음엔 넓은 화면은 펼침, 휴대폰은 접음)
+    // 색인 항목을 누르면 그 종류의 점(과 이어진 선)을 숨기거나 다시 보인다. 가운데 노트는 늘 보인다.
+    const cat = d => d.k === 'note' ? (d.f || 'note') : d.k;
+    const hideKey = 'ngraph:hide';
+    let hidden = new Set(); try { hidden = new Set(JSON.parse(localStorage.getItem(hideKey) || '[]')); } catch (e) { hidden = new Set(); }
+    function applyHide() {
+      const off = nodes.map(d => !d.c && hidden.has(cat(d)));
+      nodes.forEach((d, i) => { circles[i].classList.toggle('hide', off[i]); if (labels[i]) labels[i].classList.toggle('hide', off[i]); });
+      edges.forEach(([a, b], m) => lines[m].classList.toggle('hide', off[a] || off[b]));
+      box.querySelectorAll('.lgi [data-cat]').forEach(b => { const o = hidden.has(b.dataset.cat);
+        b.classList.toggle('off', o); b.setAttribute('aria-pressed', String(!o)); });
+      const all = box.querySelector('.lgall'); if (all) all.hidden = !hidden.size;
+    }
+    const present = new Set(nodes.map(cat));
+    box.querySelectorAll('.lgi [data-cat]').forEach(b => {
+      if (!present.has(b.dataset.cat)) { b.remove(); return; }
+      const n = nodes.filter(d => cat(d) === b.dataset.cat).length; b.title = n + '개 · 눌러서 숨기기/보이기';
+      b.addEventListener('click', () => { const c = b.dataset.cat; if (hidden.has(c)) hidden.delete(c); else hidden.add(c);
+        try { localStorage.setItem(hideKey, JSON.stringify([...hidden])); } catch (e) { /* 무시 */ } applyHide(); }); });
+    const lgi = box.querySelector('.lgi');
+    if (lgi) { const a = document.createElement('button'); a.type = 'button'; a.className = 'lgall'; a.textContent = '모두 보이기';
+      a.addEventListener('click', () => { hidden.clear(); try { localStorage.removeItem(hideKey); } catch (e) { /* 무시 */ } applyHide(); });
+      lgi.appendChild(a); }
+    applyHide();
     const lg = box.querySelector('.legend');
     if (lg) { let v = null; try { v = localStorage.getItem('ngraph:legend'); } catch (e) { v = null; }
       lg.open = v ? v === '1' : window.innerWidth > 860;
