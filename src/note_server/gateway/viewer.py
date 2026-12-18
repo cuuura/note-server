@@ -685,7 +685,7 @@ h1.title{font-size:30px;line-height:1.3;margin:10px 0 10px;letter-spacing:-.4px}
 h1.title .nno{color:var(--mut);font-weight:500;font-size:.7em;margin-right:4px;user-select:all}
 .meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:var(--mut)}
 .pill{background:var(--soft);padding:2px 10px;border-radius:99px;color:var(--fg);white-space:nowrap;flex-shrink:0}
-.pill.wrap{white-space:normal;flex-shrink:1}
+.pill.long{white-space:normal;flex-shrink:1}
 .pill.verified{background:var(--ok-bg);color:var(--ok-fg);font-weight:500}
 .pill.draft,.pill.new{background:var(--draft-bg);color:var(--draft-fg);font-weight:500}
 details.props{margin:20px 0;border:1px solid var(--line);border-radius:10px;background:var(--card)}
@@ -2040,7 +2040,7 @@ class Viewer:
         rendered = _mark_links(md_render(text), self._link_kind(user, vault))
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><span>{I_LOCK} 비밀 노트</span>'
                 f'<span>{html.escape(PRIVATE)}</span></nav><h1 class="title">{html.escape(full.stem)}</h1>'
-                '<div class="meta"><span class="pill wrap">이 화면은 기기에 사본을 남기지 않습니다</span></div>'
+                '<div class="meta"><span class="pill long">이 화면은 기기에 사본을 남기지 않습니다</span></div>'
                 + (f'<details class="props" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
                 + f'<article class="body">{rendered}</article></div>')
         return self._shell(request, user, full.stem, main, left=self._tree(vault), keep_copy=False)
