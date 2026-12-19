@@ -151,3 +151,32 @@ def test_share_settings_list_and_guess_limit(vault, full, tmp_path):
     for i in range(25):
         c.get(f"/share/guess{i:020d}")
     assert c.get("/share/" + url2.rsplit("/", 1)[-1]).status_code == 429
+
+
+def test_share_expiry(vault, full, tmp_path):
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    r = _howto(vault, full)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/notes/view", params={"path": r["path"]}).text
+    assert '<option value="30" selected>' in page and '<option value="0">무제한' in page
+    csrf = re.search(r'class="expx"[^>]*data-csrf="([^"]+)"', page).group(1)
+    h = {"X-CSRF": csrf}
+    j = c.post("/notes/share", json={"path": r["path"], "on": True}, headers=h).json()  # 기본 30일
+    exp = datetime.fromisoformat(j["expires"])
+    assert timedelta(days=29) < exp - datetime.now(UTC) <= timedelta(days=30)
+    j2 = c.post("/notes/share", json={"path": r["path"], "on": True, "days": 0}, headers=h).json()
+    assert j2["url"] == j["url"] and j2["expires"] is None and "무제한" in j2["until"]
+    assert c.post("/notes/share", json={"path": r["path"], "on": True, "days": 3}, headers=h).status_code == 400
+    tok = j["url"].rsplit("/", 1)[-1]
+    # 기간이 지나면 열리지 않는다
+    f = vault.root / ".note-server" / "shares.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    data["links"][tok]["expires"] = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    f.write_text(json.dumps(data), encoding="utf-8")
+    assert c.get(f"/share/{tok}").status_code == 404
+    assert tok not in c.get("/notes/settings").text
+    j3 = c.post("/notes/share", json={"path": r["path"], "on": True, "days": 7}, headers=h).json()
+    assert j3["url"] != j["url"]  # 만료된 뒤 다시 켜면 새 주소

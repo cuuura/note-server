@@ -49,7 +49,7 @@ from ..core.schema import (
     SCHEDULE,
     SEALED_FOLDERS,
 )
-from ..core.shares import Shares
+from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, Shares
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import _split
@@ -933,6 +933,9 @@ border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 6px 24p
 .expx .shr input{width:100%;font:inherit;font-size:13px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 .expx .shr .row{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.expx .shr .row button{padding:5px 10px;font-size:13px}
 .expx .shr [hidden]{display:none!important}
+.expx .exp{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:13px;color:var(--mut)}
+.expx .exp select{font:inherit;font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+.expx .until{font-size:12px}
 .shlist{list-style:none;padding:0;margin:8px 0 0}.shl{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}
 .shl code{font-size:11px;word-break:break-all}.shl form{margin:0;flex:none}.expx .msg{font-size:12px;color:var(--acc);min-height:1em;margin:4px 0 0}
 /* 본문 편집 */
@@ -1842,11 +1845,31 @@ class Viewer:
         base = (getattr(self.r.spaces.settings, "public_url", "") or str(request.base_url)).rstrip("/")
         return f"{base}/share/{tok}"
 
+    def _until(self, expires) -> str:
+        """만료 시각 → '2027. 1. 18. 11:40까지' (서버 시간대). 없으면 '무제한'."""
+        if not expires:
+            return "만료 없음(무제한)"
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        try:
+            d = datetime.fromisoformat(str(expires)).astimezone(ZoneInfo(self.r.spaces.settings.tz or "Asia/Seoul"))
+        except (ValueError, KeyError):
+            return ""
+        return f"{d.year}. {d.month}. {d.day}. {d:%H:%M}까지"
+
     def _export_menu(self, request: Request, vault, path: str) -> str:
         nq = ref_q(vault, path)
         sid = request.cookies.get(COOKIE, "")
-        tok = self._shares(vault).token_for(self._share_resolver(vault), path)
+        links = self._shares(vault).load()
+        resolve = self._share_resolver(vault)
+        tok = next((t for t, e in links.items() if resolve(e) == path), None)
         url = self._share_url(request, tok) if tok else ""
+        until = self._until(links[tok].get("expires")) if tok else ""
+        label = {1: "1일", 7: "7일", 30: "30일(기본)", 90: "90일", 365: "1년", 0: "무제한"}
+        cur = 0 if tok and not links[tok].get("expires") else DEFAULT_DAYS
+        opts = "".join(f'<option value="{d}"{" selected" if d == cur else ""}>{label[d]}</option>'
+                       for d in DAY_CHOICES)
         return (f'<details class="expx" data-path="{html.escape(path)}" data-csrf="{_csrf(sid)}">'
                 '<summary class="gh">내보내기</summary><div class="pop" role="menu">'
                 f'<a href="/notes/export?{nq}" download role="menuitem">MD 파일로 받기</a>'
@@ -1856,6 +1879,8 @@ class Viewer:
                 '<p class="off" style="margin:0"' + (" hidden" if tok else "") + '>로그인 없이 누구나 읽을 수 있는 주소를 만들어요.</p>'
                 f'<input class="url" type="text" readonly aria-label="공개 링크" value="{html.escape(url)}"'
                 + ("" if tok else " hidden") + '>'
+                f'<label class="exp">기간 <select class="days" aria-label="공개 기간">{opts}</select>'
+                f'<span class="until">{html.escape(until)}</span></label>'
                 '<div class="row"><button type="button" class="pri sh-on"' + (" hidden" if tok else "") + '>공개 링크 만들기</button>'
                 '<button type="button" class="gh sh-copy"' + ("" if tok else " hidden") + '>링크 복사</button>'
                 '<button type="button" class="gh sh-off"' + ("" if tok else " hidden") + '>링크 끄기</button></div>'
@@ -1894,6 +1919,7 @@ class Viewer:
         try:
             d = json.loads(await request.body())
             path, on = str(d["path"]), bool(d["on"])
+            days = int(d.get("days", DEFAULT_DAYS))
         except (ValueError, KeyError, TypeError):
             return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
         vault = self.r.vault_for(user)
@@ -1908,8 +1934,11 @@ class Viewer:
         if not on:
             shares.revoke(resolve, path)
             return JSONResponse({"ok": True, "url": ""})
-        tok = shares.create(resolve, path, data.get("number"), user.username)
-        return JSONResponse({"ok": True, "url": self._share_url(request, tok)})
+        if days not in DAY_CHOICES:
+            return JSONResponse({"error": "고를 수 없는 기간이에요."}, status_code=400)
+        tok = shares.create(resolve, path, data.get("number"), user.username, days)
+        exp = shares.load().get(tok, {}).get("expires")
+        return JSONResponse({"ok": True, "url": self._share_url(request, tok), "expires": exp, "until": self._until(exp)})
 
     # 공개 링크 주소 맞히기 막기: 주소는 144비트 무작위라 추측은 사실상 불가능하지만, 틀린 주소를 계속 넣는 곳(IP)은 10분 동안 막는다.
     # 전체 합계로 막지는 않는다(남이 일부러 틀려서 정상 링크까지 막히게 하는 일을 피하려고).
@@ -1943,13 +1972,13 @@ class Viewer:
             path = resolve(e)
             name = path.rsplit("/", 1)[-1].removesuffix(".md") if path else "(지워진 노트)"
             link = f'<a href="{note_url(vault, path)}">{html.escape(name)}</a>' if path else html.escape(name)
-            rows.append(f'<li class="shl"><div>{link}<div class="tiny">{html.escape(_day(str(e.get("created") or "")))} 만듦'
+            rows.append(f'<li class="shl"><div>{link}<div class="tiny">{html.escape(_day(str(e.get("created") or "")))} 만듦 · {html.escape(self._until(e.get("expires")))}'
                         f' · <code>{html.escape(self._share_url(request, tok))}</code></div></div>'
                         f'<form method="post" action="/notes/share/off">{csrf}<input type="hidden" name="token" value="{tok}">'
                         '<button class="gh">끄기</button></form></li>')
         body = (f'<ul class="shlist">{"".join(rows)}</ul>' if rows else '<p class="tiny">켜 둔 공개 링크가 없어요.</p>')
         return (f'<section class="setbox" id="shares"><h2>공개 링크</h2>{notice}'
-                '<p class="lead">로그인 없이 읽을 수 있게 열어 둔 노트예요. 끄면 그 주소로는 바로 열리지 않아요. '
+                '<p class="lead">로그인 없이 읽을 수 있게 열어 둔 노트예요. 끄거나 기간이 지나면 그 주소로는 열리지 않아요. '
                 '노트 화면의 내보내기 메뉴에서 만들 수 있어요.</p>' + body + '</section>')
 
     async def share_off(self, request: Request) -> Response:
@@ -2949,15 +2978,16 @@ VIEWER_JS = r"""'use strict';
       url.value = u; url.hidden = !u; on.hidden = !!u; off.hidden = cp.hidden = !u;
       box.querySelector('.off').hidden = !!u;
     }
+    const days = box.querySelector('.days'), until = box.querySelector('.until');
     function call(flag) {
       return fetch('/notes/share', {method: 'POST', credentials: 'same-origin',
         headers: {'Content-Type': 'application/json', 'X-CSRF': box.dataset.csrf},
-        body: JSON.stringify({path: box.dataset.path, on: flag})})
+        body: JSON.stringify({path: box.dataset.path, on: flag, days: Number(days.value)})})
         .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || '실패'); return j; }));
     }
     on.addEventListener('click', () => {
       const req = call(true);
-      req.then(j => show(j.url), e => say(e.message));
+      req.then(j => { show(j.url); until.textContent = j.until || ''; }, e => say(e.message));
       copyFrom(req.then(j => j.url)).then(() => say('링크를 만들고 복사했어요.'),
         () => req.then(() => say('링크를 만들었어요. 링크 복사를 눌러 주세요.'), () => {}));
     });
@@ -2965,7 +2995,11 @@ VIEWER_JS = r"""'use strict';
       .then(() => say('링크를 복사했어요.'), () => { url.select(); say('복사하지 못했어요. 주소를 직접 복사해 주세요.'); }));
     off.addEventListener('click', () => {
       if (!confirm('공개 링크를 끌까요? 이 주소로는 더 이상 열리지 않아요.')) return;
-      call(false).then(() => { show(''); say('링크를 껐어요.'); }, e => say(e.message));
+      call(false).then(() => { show(''); until.textContent = ''; say('링크를 껐어요.'); }, e => say(e.message));
+    });
+    days.addEventListener('change', () => {  // 켜 둔 링크면 주소는 그대로 두고 기간만 지금부터 다시 센다
+      if (!url.value) return;
+      call(true).then(j => { until.textContent = j.until || ''; say('기간을 바꿨어요.'); }, e => say(e.message));
     });
     url.addEventListener('focus', () => url.select());
   });
