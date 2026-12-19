@@ -936,6 +936,8 @@ border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 6px 24p
 .expx .exp{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:13px;color:var(--mut)}
 .expx .exp select{font:inherit;font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 .expx .until{font-size:12px}
+@media (max-width:760px){.expx .pop{position:fixed;left:12px;right:12px;top:auto;bottom:calc(76px + env(safe-area-inset-bottom));width:auto;
+max-height:70vh;overflow-y:auto;z-index:30;box-shadow:0 8px 32px rgba(0,0,0,.25)}.expx .pop>a,.expx .pop>button{padding:12px 10px;font-size:15px}}
 .shlist{list-style:none;padding:0;margin:8px 0 0}.shl{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}
 .shl code{font-size:11px;word-break:break-all}.shl form{margin:0;flex:none}.expx .msg{font-size:12px;color:var(--acc);min-height:1em;margin:4px 0 0}
 /* 본문 편집 */
