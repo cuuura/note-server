@@ -82,3 +82,72 @@ def test_web_edit_blocks_inbox(vault, full, tmp_path):
     res = c.post("/notes/edit", json={"path": "00-inbox/x.md", "version": "v", "base": "", "body": "x"},
                  headers={"X-CSRF": csrf})
     assert res.status_code == 403
+
+
+def test_export_and_public_share(vault, full, tmp_path):
+    r = _howto(vault, full)
+    note = vault.read(r["path"])
+    vault.edit_body(full, path=r["path"], base_hash=note["version"], base=note["body"],
+                    body=note["body"] + "\n\n비밀 [[A사 운영 WAS 1 접속]] 과 고객 [[A사]]")
+    c = _client(vault, tmp_path)
+    assert c.get("/notes/export", params={"path": r["path"]}).status_code == 401
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/notes/view", params={"path": r["path"]}).text
+    assert "내보내기" in page and "공개 링크 만들기" in page
+    md = c.get("/notes/export", params={"path": r["path"]})
+    assert md.status_code == 200 and md.text.startswith("---") and "attachment" in md.headers["content-disposition"]
+    cp = c.get("/notes/export", params={"path": r["path"], "as": "copy"})
+    assert cp.text.startswith("# DB 이관 절차") and "---" not in cp.text.splitlines()[0]
+    sec = c.get("/notes/export", params={"path": "80-private/A사 운영 WAS 1 접속.md"})
+    assert sec.status_code in (403, 404)
+
+    csrf = re.search(r'class="expx"[^>]*data-csrf="([^"]+)"', page).group(1)
+    payload = {"path": r["path"], "on": True}
+    assert c.post("/notes/share", json=payload).status_code == 403
+    url = c.post("/notes/share", json=payload, headers={"X-CSRF": csrf}).json()["url"]
+    assert "/share/" in url
+    assert c.post("/notes/share", json=payload, headers={"X-CSRF": csrf}).json()["url"] == url  # 같은 노트는 같은 링크
+    tok = url.rsplit("/", 1)[-1]
+    assert c.post("/notes/share", json={"path": "80-private/A사 운영 WAS 1 접속.md", "on": True},
+                  headers={"X-CSRF": csrf}).status_code in (403, 404)
+
+    anon = c
+    c.cookies.clear()
+    pub = anon.get(f"/share/{tok}")
+    assert pub.status_code == 200 and "DB 이관 절차" in pub.text and "noindex" in pub.headers["x-robots-tag"]
+    assert 'href="/notes' not in pub.text and "<script" not in pub.text
+    assert "A사 운영 WAS 1 접속" not in pub.text
+    assert anon.get("/share/" + "x" * 24).status_code == 404
+    assert anon.get(f"/share/{tok}/file", params={"name": "../index.sqlite3"}).status_code == 404
+
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/notes/view", params={"path": r["path"]}).text
+    assert url in page and "링크 끄기" in page
+    csrf = re.search(r'class="expx"[^>]*data-csrf="([^"]+)"', page).group(1)
+    assert c.post("/notes/share", json={"path": r["path"], "on": False}, headers={"X-CSRF": csrf}).json()["ok"]
+    c.cookies.clear()
+    assert anon.get(f"/share/{tok}").status_code == 404
+
+
+def test_share_settings_list_and_guess_limit(vault, full, tmp_path):
+    r = _howto(vault, full)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/notes/view", params={"path": r["path"]}).text
+    csrf = re.search(r'class="expx"[^>]*data-csrf="([^"]+)"', page).group(1)
+    url = c.post("/notes/share", json={"path": r["path"], "on": True}, headers={"X-CSRF": csrf}).json()["url"]
+    tok = url.rsplit("/", 1)[-1]
+    assert len(tok) >= 24
+    st = c.get("/notes/settings").text
+    assert "DB 이관 절차" in st and tok in st
+    form_csrf = re.search(r'action="/notes/share/off"><input type="hidden" name="csrf" value="([^"]+)"', st).group(1)
+    assert c.post("/notes/share/off", data={"csrf": "x", "token": tok}).status_code in (200, 303)
+    assert c.get(f"/share/{tok}").status_code == 200  # CSRF 틀리면 그대로
+    c.post("/notes/share/off", data={"csrf": form_csrf, "token": tok})
+    assert c.get(f"/share/{tok}").status_code == 404
+    # 틀린 주소를 계속 넣으면 그 IP는 잠시 막힌다(정상 주소도)
+    url2 = c.post("/notes/share", json={"path": r["path"], "on": True}, headers={"X-CSRF": csrf}).json()["url"]
+    assert url2 != url
+    for i in range(25):
+        c.get(f"/share/guess{i:020d}")
+    assert c.get("/share/" + url2.rsplit("/", 1)[-1]).status_code == 429

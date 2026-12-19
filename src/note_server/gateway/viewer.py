@@ -18,8 +18,10 @@ import html
 import json
 import re
 import threading
+import time
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote, unquote, urlencode
 
 from starlette.requests import Request
@@ -32,7 +34,6 @@ from starlette.responses import (
 )
 
 from ..core.errors import NoteError, Problems
-from ..core.vault import TRASH_DAYS, Agent
 from ..core.numbers import title_key
 from ..core.schema import (
     CONCEPTS,
@@ -48,13 +49,16 @@ from ..core.schema import (
     SCHEDULE,
     SEALED_FOLDERS,
 )
-from ..masking.private import _split
+from ..core.shares import Shares
 from ..core.upload_guard import magic_mime, request_too_big
+from ..core.vault import TRASH_DAYS, Agent
+from ..masking.private import _split
+from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
 from .obsidian_md import render as md_render
-from .links import note_url, ref_q, target
-from .review import APP_HEAD, BRAND_ICON as ICON, COOKIE, TYPE_KO, ReviewApp, _csrf
+from .review import APP_HEAD, COOKIE, TYPE_KO, ReviewApp, _csrf
+from .review import BRAND_ICON as ICON
 
 _WIKI = re.compile(r"(!?)\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 FOLDERS = [
@@ -918,6 +922,19 @@ background:var(--acc);color:var(--acc-fg)!important;font-weight:500}.newbtn:hove
 /* 지우기·휴지통 */
 .meta .delx{margin-left:auto;padding:4px 10px;font-size:13px;color:#9f1f13}
 .meta .edx{margin-left:auto;padding:4px 10px;font-size:13px}.meta .edx+.delx{margin-left:0}
+.meta .expx{margin-left:auto;position:relative}.meta .edx+.expx,.meta .expx+.delx{margin-left:0}
+.expx>summary{list-style:none;cursor:pointer;padding:4px 10px;font-size:13px}.expx>summary::-webkit-details-marker{display:none}
+.expx .pop{position:absolute;right:0;top:calc(100% + 4px);z-index:6;width:min(300px,86vw);background:var(--card);
+border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 6px 24px rgba(0,0,0,.14);display:flex;flex-direction:column;gap:2px}
+.expx .pop>a,.expx .pop>button{display:block;text-align:left;border:0;background:none;color:var(--fg);font-size:14px;padding:8px 10px;border-radius:6px}
+.expx .pop>a:hover,.expx .pop>button:hover{background:var(--soft);text-decoration:none}
+.expx .shr{border-top:1px solid var(--line);margin-top:4px;padding:8px 10px 4px;font-size:13px;color:var(--mut)}
+.expx .shr b{display:block;color:var(--fg);font-weight:500;margin-bottom:4px}
+.expx .shr input{width:100%;font:inherit;font-size:13px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+.expx .shr .row{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.expx .shr .row button{padding:5px 10px;font-size:13px}
+.expx .shr [hidden]{display:none!important}
+.shlist{list-style:none;padding:0;margin:8px 0 0}.shl{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}
+.shl code{font-size:11px;word-break:break-all}.shl form{margin:0;flex:none}.expx .msg{font-size:12px;color:var(--acc);min-height:1em;margin:4px 0 0}
 /* 본문 편집 */
 .nedit-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px}.nedit-head .sp{flex:1}
 .nedit-head .tiny{color:var(--mut);font-size:12px}
@@ -1188,6 +1205,7 @@ def _secret_url(title: str) -> str:
     return f"/notes/secret?k={title_key('secret:' + _secret_name(title).lower())}"
 
 
+_EMBED_RE = re.compile(r"!\[\[([^\]|#^]+)")  # 본문에 끼운 파일 이름(공개 링크 그림 허용 목록)
 _A_OPEN = re.compile(r'<a href="/notes/open\?title=([^"#]+)((?:#[^"]*)?)">')
 
 
@@ -1242,6 +1260,7 @@ class Viewer:
         review.shell = self
         self._gcache: dict[int, tuple[tuple, dict]] = {}
         self._glock = threading.Lock()
+        self._share_miss: dict[str, deque] = {}  # 공개 링크 잘못된 주소 시도(주소 맞히기 막기)
 
     # --- 공통 ---
     def _space_label(self, user) -> str:
@@ -1763,6 +1782,7 @@ class Viewer:
                    if self._editable(path) else "")
                 + (f'<a class="gh" href="/collect/recheck?{nq}" title="원본을 로컬 AI로 다시 검사">AI 재검토</a>'
                    f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if path.startswith(INBOX + "/") else "")
+                + self._export_menu(request, vault, path)
                 + f'<a class="gh delx" href="/notes/delete?{nq}">삭제</a>')
         no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
                    if data.get("number") else "")
@@ -1794,6 +1814,253 @@ class Viewer:
                  f'<a href="/notes/graph?{nq}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
         return self._shell(request, user, data["title"], main, left=self._tree(vault, current=path), right=right,
                            mhead=mhead)
+
+    # --- 내보내기(MD 파일·복사)와 공개 링크 ---
+    def _shares(self, vault) -> Shares:
+        return Shares(vault.root)
+
+    @staticmethod
+    def _share_resolver(vault):
+        """공개 링크 항목 → 지금 노트 경로(번호 우선, 옮겨도 따라감). 지워졌거나 비밀 폴더면 None."""
+        def resolve(e: dict) -> str | None:
+            path = None
+            n = e.get("number")
+            if isinstance(n, int):
+                try:
+                    path = vault.path_of_ref(str(n))
+                except NoteError:
+                    path = None
+            if path is None:
+                p = str(e.get("path") or "")
+                path = p if p and vault.index.get_meta(p) else None
+            if path is None or path.split("/", 1)[0] in SEALED_FOLDERS:
+                return None
+            return path
+        return resolve
+
+    def _share_url(self, request: Request, tok: str) -> str:
+        base = (getattr(self.r.spaces.settings, "public_url", "") or str(request.base_url)).rstrip("/")
+        return f"{base}/share/{tok}"
+
+    def _export_menu(self, request: Request, vault, path: str) -> str:
+        nq = ref_q(vault, path)
+        sid = request.cookies.get(COOKIE, "")
+        tok = self._shares(vault).token_for(self._share_resolver(vault), path)
+        url = self._share_url(request, tok) if tok else ""
+        return (f'<details class="expx" data-path="{html.escape(path)}" data-csrf="{_csrf(sid)}">'
+                '<summary class="gh">내보내기</summary><div class="pop" role="menu">'
+                f'<a href="/notes/export?{nq}" download role="menuitem">MD 파일로 받기</a>'
+                f'<button type="button" class="ex-copy" data-src="/notes/export?{nq}&amp;as=copy" role="menuitem">'
+                '내용 복사(클립보드)</button>'
+                '<div class="shr"><b>공개 링크</b>'
+                '<p class="off" style="margin:0"' + (" hidden" if tok else "") + '>로그인 없이 누구나 읽을 수 있는 주소를 만들어요.</p>'
+                f'<input class="url" type="text" readonly aria-label="공개 링크" value="{html.escape(url)}"'
+                + ("" if tok else " hidden") + '>'
+                '<div class="row"><button type="button" class="pri sh-on"' + (" hidden" if tok else "") + '>공개 링크 만들기</button>'
+                '<button type="button" class="gh sh-copy"' + ("" if tok else " hidden") + '>링크 복사</button>'
+                '<button type="button" class="gh sh-off"' + ("" if tok else " hidden") + '>링크 끄기</button></div>'
+                '<p class="msg" aria-live="polite"></p></div></div></details>')
+
+    async def export(self, request: Request) -> Response:
+        """노트 원문(.md, 속성 포함) 받기. as=copy면 복사용 글(제목 + 본문)."""
+        user = self.r._user(request)
+        if not user:
+            return Response("login required", status_code=401)
+        vault = self.r.vault_for(user)
+        try:
+            data = vault.read(target(vault, request.query_params))
+        except NoteError as e:
+            return Response(e.message, status_code=404)
+        if data.get("sealed"):
+            return Response("비밀 노트는 내보낼 수 없어요.", status_code=403)
+        headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        if request.query_params.get("as") == "copy":
+            text = f'# {data["title"]}\n\n{data["body"].lstrip()}'
+            return Response(text, media_type="text/plain; charset=utf-8", headers=headers)
+        raw = (vault.root / data["path"]).read_bytes()
+        name = data["title"] + ".md"
+        fallback = f'note-{data["number"]}.md' if data.get("number") else "note.md"
+        headers["Content-Disposition"] = f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name)}"
+        return Response(raw, media_type="text/markdown; charset=utf-8", headers=headers)
+
+    async def share(self, request: Request) -> Response:
+        """공개 링크 켜기·끄기(JSON). 켜면 주소를 돌려준다."""
+        user = self.r._user(request)
+        if not user:
+            return JSONResponse({"error": "로그인이 풀렸어요. 새로 고친 뒤 다시 해 주세요."}, status_code=401)
+        sid = request.cookies.get(COOKIE, "")
+        if not hmac.compare_digest(request.headers.get("X-CSRF", ""), _csrf(sid)):
+            return JSONResponse({"error": "요청이 만료됐어요. 새로 고친 뒤 다시 해 주세요."}, status_code=403)
+        try:
+            d = json.loads(await request.body())
+            path, on = str(d["path"]), bool(d["on"])
+        except (ValueError, KeyError, TypeError):
+            return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
+        vault = self.r.vault_for(user)
+        try:
+            data = vault.read(path)
+        except NoteError as e:
+            return JSONResponse({"error": e.message}, status_code=404)
+        if data.get("sealed"):
+            return JSONResponse({"error": "비밀 노트는 공개할 수 없어요."}, status_code=403)
+        path = data["path"]
+        shares, resolve = self._shares(vault), self._share_resolver(vault)
+        if not on:
+            shares.revoke(resolve, path)
+            return JSONResponse({"ok": True, "url": ""})
+        tok = shares.create(resolve, path, data.get("number"), user.username)
+        return JSONResponse({"ok": True, "url": self._share_url(request, tok)})
+
+    # 공개 링크 주소 맞히기 막기: 주소는 144비트 무작위라 추측은 사실상 불가능하지만, 틀린 주소를 계속 넣는 곳(IP)은 10분 동안 막는다.
+    # 전체 합계로 막지는 않는다(남이 일부러 틀려서 정상 링크까지 막히게 하는 일을 피하려고).
+    SHARE_MISS_WINDOW = 600.0
+    SHARE_MISS_PER_IP = 20
+
+    def _share_blocked(self, request: Request) -> bool:
+        now = time.monotonic()
+        ip = request.client.host if request.client else "?"
+        with self._glock:
+            for k in list(self._share_miss):
+                q = self._share_miss[k]
+                while q and now - q[0] > self.SHARE_MISS_WINDOW:
+                    q.popleft()
+                if not q:
+                    del self._share_miss[k]
+            mine = len(self._share_miss.get(ip, ()))
+        return mine >= self.SHARE_MISS_PER_IP
+
+    def _share_missed(self, request: Request) -> None:
+        ip = request.client.host if request.client else "?"
+        with self._glock:
+            self._share_miss.setdefault(ip, deque(maxlen=self.SHARE_MISS_PER_IP)).append(time.monotonic())
+
+    def _shares_box(self, request: Request, user, notice: str) -> str:
+        vault = self.r.vault_for(user)
+        resolve = self._share_resolver(vault)
+        csrf = f'<input type="hidden" name="csrf" value="{_csrf(request.cookies.get(COOKIE, ""))}">'
+        rows = []
+        for tok, e in sorted(self._shares(vault).load().items(), key=lambda kv: str(kv[1].get("created", "")), reverse=True):
+            path = resolve(e)
+            name = path.rsplit("/", 1)[-1].removesuffix(".md") if path else "(지워진 노트)"
+            link = f'<a href="{note_url(vault, path)}">{html.escape(name)}</a>' if path else html.escape(name)
+            rows.append(f'<li class="shl"><div>{link}<div class="tiny">{html.escape(_day(str(e.get("created") or "")))} 만듦'
+                        f' · <code>{html.escape(self._share_url(request, tok))}</code></div></div>'
+                        f'<form method="post" action="/notes/share/off">{csrf}<input type="hidden" name="token" value="{tok}">'
+                        '<button class="gh">끄기</button></form></li>')
+        body = (f'<ul class="shlist">{"".join(rows)}</ul>' if rows else '<p class="tiny">켜 둔 공개 링크가 없어요.</p>')
+        return (f'<section class="setbox" id="shares"><h2>공개 링크</h2>{notice}'
+                '<p class="lead">로그인 없이 읽을 수 있게 열어 둔 노트예요. 끄면 그 주소로는 바로 열리지 않아요. '
+                '노트 화면의 내보내기 메뉴에서 만들 수 있어요.</p>' + body + '</section>')
+
+    async def share_off(self, request: Request) -> Response:
+        """설정 화면에서 공개 링크 끄기(폼)."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes/settings")
+        form = await request.form()
+        if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
+            return RedirectResponse("/notes/settings?at=shares&err=" + quote("요청이 만료됐어요. 다시 해 주세요.") + "#shares",
+                                    status_code=303)
+        ok = self._shares(self.r.vault_for(user)).revoke_token(str(form.get("token", "")))
+        msg = "공개 링크를 껐어요." if ok else "이미 꺼진 링크예요."
+        return RedirectResponse(f"/notes/settings?at=shares&ok={quote(msg)}#shares", status_code=303)
+
+    def _shared(self, token: str):
+        """토큰 → (공간 볼트, 노트 경로). 없으면 None. 공간마다 따로 두므로 차례로 찾는다."""
+        for name in self.r.spaces.names():
+            try:
+                vault = self.r.spaces.vault(name)
+            except NoteError:
+                continue
+            e = Shares(vault.root).get(token)
+            if e is not None:
+                path = self._share_resolver(vault)(e)
+                return (name, vault, path) if path else None
+        return None
+
+    @staticmethod
+    def _public_headers(extra: str = "") -> dict[str, str]:
+        return {"X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                "X-Robots-Tag": "noindex, nofollow", "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'" + extra}
+
+    async def public_note(self, request: Request) -> Response:
+        """공개 링크로 여는 노트(로그인 없음, 읽기만). 다른 노트로 가는 링크·끼워 넣은 노트는 열지 않는다."""
+        token = request.path_params["token"]
+        if self._share_blocked(request):
+            return HTMLResponse("잠시 뒤에 다시 열어 주세요.", status_code=429,
+                                headers={**self._public_headers(), "Retry-After": "600"})
+        hit = self._shared(token)
+        if not hit:
+            self._share_missed(request)
+            page = ('<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="robots" content="noindex">'
+                    '<meta name="viewport" content="width=device-width,initial-scale=1"><title>없는 링크</title>'
+                    f'<style>{CSS}</style></head><body><main><div class="inner"><p class="empty">'
+                    '링크가 꺼졌거나 노트가 지워졌어요.</p></div></main></body></html>')
+            return HTMLResponse(page, status_code=404, headers=self._public_headers())
+        space, vault, path = hit
+        data = vault.read(path)
+
+        def embed(target_: str, heading: str, size: str, depth: int) -> str | None:
+            name = target_.rsplit("/", 1)[-1]
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            if ext in IMAGE_EXT and self._attachment(vault, target_):
+                w = re.match(r"(\d{1,4})(?:x\d{1,4})?$", size)
+                return (f'<img class="emb-img" src="/share/{token}/file?name={quote(target_)}" alt="{html.escape(name)}" '
+                        f'loading="lazy"{f' width="{w.group(1)}"' if w else ""}>')
+            return None
+
+        kind = self._link_kind(SimpleNamespace(space=space), vault)
+        titles = vault.index.titles()
+        rendered = md_render(data["body"], embed)
+
+        def link(m: re.Match) -> str:
+            href, label = m.group(1), m.group(2)
+            t = re.match(r"/notes/open\?title=([^\"#]+)", href)
+            title = unquote(html.unescape(t.group(1))) if t else ""
+            hit = titles.get(title.strip().lower()) if t else None
+            if t and ((hit and hit.split("/", 1)[0] in SEALED_FOLDERS) or kind(title) == "secret"):
+                return f'<span class="lk-secret">{I_LOCK}비공개</span>'
+            return f"<span>{label}</span>"
+
+        rendered = re.sub(r'<a href="(/[^"]*)"[^>]*>(.*?)</a>', link, rendered, flags=re.DOTALL)
+        rendered = rendered.replace('<a href="http', '<a rel="noopener noreferrer nofollow" href="http')
+        when = _day(data["properties"].get("updated") or data["properties"].get("created") or "")
+        page = (f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="robots" content="noindex">'
+                f'<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+                f'<title>{html.escape(data["title"])}</title><style>{CSS}</style></head><body>'
+                f'<main><div class="inner"><h1 class="title">{html.escape(data["title"])}</h1>'
+                f'<div class="meta">' + (f"<span>{when} 수정</span>" if when else "") + '<span>공개 링크로 공유된 노트</span></div>'
+                f'<article class="body">{rendered}</article>'
+                f'<p class="tiny" style="color:var(--mut);margin-top:40px">NeuroNote</p></div></main></body></html>')
+        return HTMLResponse(page, headers=self._public_headers())
+
+    async def public_file(self, request: Request) -> Response:
+        """공개 노트에 끼운 그림. 그 노트 본문에 있는 그림만 준다."""
+        token = request.path_params["token"]
+        if self._share_blocked(request):
+            return Response("too many requests", status_code=429, headers={"Retry-After": "600"})
+        hit = self._shared(token)
+        name = request.query_params.get("name", "")
+        if not hit:
+            self._share_missed(request)
+            return Response("not found", status_code=404)
+        _, vault, path = hit
+        body = vault.read(path)["body"]
+        allowed = {m.group(1).strip().lstrip("/").lower() for m in _EMBED_RE.finditer(body)}
+        if name.strip().lstrip("/").lower() not in allowed:
+            return Response("not found", status_code=404)
+        f = self._attachment(vault, name)
+        if not f:
+            return Response("not found", status_code=404)
+        with f.open("rb") as fh:
+            mt = magic_mime(fh.read(16))
+        if not mt:
+            return Response("not an image", status_code=415)
+        return FileResponse(f, media_type=mt, headers={
+            "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox", "Referrer-Policy": "no-referrer",
+            "Cross-Origin-Resource-Policy": "same-origin", "X-Robots-Tag": "noindex"})
 
     # --- 본문 편집(WYSIWYG) ---
     @staticmethod
@@ -2181,6 +2448,7 @@ class Viewer:
 <label class="tgl"><input type="checkbox" id="opt-khint" checked><span class="sw" aria-hidden="true"></span>
 <span><b>단축키 힌트 보기</b><small>Ctrl·Alt·Ctrl+Alt를 누르고 있으면 화면의 버튼 옆에 단축키를 띄워요. 꺼도 단축키는 그대로 써요.</small></span></label>
 <table class="ktable"><thead><tr><th>기능</th><th>단축키</th></tr></thead><tbody>{rows}</tbody></table></section>
+{self._shares_box(request, user, notice if qp.get("at") == "shares" else "")}
 <section class="setbox"><h2>휴지통</h2><p class="tiny">지운 노트·일정은 {TRASH_DAYS}일 동안 남아 되돌릴 수 있어요.</p>
 <a class="gh" href="/notes/trash">휴지통 열기</a></section></div>"""
         return self._shell(request, user, "설정", main, tab="settings")
@@ -2383,6 +2651,11 @@ class Viewer:
         server.custom_route("/notes/hl", methods=["POST"], include_in_schema=False)(self.hl)
         server.custom_route("/notes/edit", methods=["GET"], include_in_schema=False)(self.edit)
         server.custom_route("/notes/edit", methods=["POST"], include_in_schema=False)(self.edit_save)
+        server.custom_route("/notes/export", methods=["GET"], include_in_schema=False)(self.export)
+        server.custom_route("/notes/share", methods=["POST"], include_in_schema=False)(self.share)
+        server.custom_route("/notes/share/off", methods=["POST"], include_in_schema=False)(self.share_off)
+        server.custom_route("/share/{token}", methods=["GET"], include_in_schema=False)(self.public_note)
+        server.custom_route("/share/{token}/file", methods=["GET"], include_in_schema=False)(self.public_file)
         server.custom_route("/notes/static/{name}", methods=["GET"], include_in_schema=False)(self.static_file)
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
         server.custom_route("/notes/again", methods=["GET", "POST"], include_in_schema=False)(self.again)
@@ -2649,7 +2922,53 @@ VIEWER_JS = r"""'use strict';
     });
   }
   document.addEventListener('click', ev => {  // 열린 ⋯ 메뉴는 바깥을 누르면 닫는다
-    document.querySelectorAll('details.mv[open]').forEach(d => { if (!d.contains(ev.target)) d.open = false; }); });
+    document.querySelectorAll('details.mv[open],details.expx[open]').forEach(d => { if (!d.contains(ev.target)) d.open = false; }); });
+
+  // 노트 내보내기: 내용 복사, 공개 링크 켜기·끄기. 복사는 받아 오는 동안에도 클릭 권한이 유지되게 ClipboardItem(약속)을 먼저 쓴다.
+  function copyFrom(promise) {
+    if (navigator.clipboard && window.ClipboardItem) {
+      const item = new ClipboardItem({'text/plain': promise.then(t => new Blob([t], {type: 'text/plain'}))});
+      return navigator.clipboard.write([item]).catch(() => promise.then(t => navigator.clipboard.writeText(t)));
+    }
+    return promise.then(t => {
+      if (navigator.clipboard) return navigator.clipboard.writeText(t);
+      const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy'); ta.remove(); if (!ok) throw new Error('copy');
+    });
+  }
+  document.querySelectorAll('details.expx').forEach(box => {
+    const msg = box.querySelector('.msg'), url = box.querySelector('.url');
+    const on = box.querySelector('.sh-on'), off = box.querySelector('.sh-off'), cp = box.querySelector('.sh-copy');
+    const say = t => { msg.textContent = t; };
+    box.querySelector('.ex-copy').addEventListener('click', ev => {
+      const src = ev.currentTarget.dataset.src;
+      const text = fetch(src, {credentials: 'same-origin'}).then(r => { if (!r.ok) throw new Error(); return r.text(); });
+      copyFrom(text).then(() => say('내용을 복사했어요.'), () => say('복사하지 못했어요.'));
+    });
+    function show(u) {
+      url.value = u; url.hidden = !u; on.hidden = !!u; off.hidden = cp.hidden = !u;
+      box.querySelector('.off').hidden = !!u;
+    }
+    function call(flag) {
+      return fetch('/notes/share', {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json', 'X-CSRF': box.dataset.csrf},
+        body: JSON.stringify({path: box.dataset.path, on: flag})})
+        .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || '실패'); return j; }));
+    }
+    on.addEventListener('click', () => {
+      const req = call(true);
+      req.then(j => show(j.url), e => say(e.message));
+      copyFrom(req.then(j => j.url)).then(() => say('링크를 만들고 복사했어요.'),
+        () => req.then(() => say('링크를 만들었어요. 링크 복사를 눌러 주세요.'), () => {}));
+    });
+    cp.addEventListener('click', () => copyFrom(Promise.resolve(url.value))
+      .then(() => say('링크를 복사했어요.'), () => { url.select(); say('복사하지 못했어요. 주소를 직접 복사해 주세요.'); }));
+    off.addEventListener('click', () => {
+      if (!confirm('공개 링크를 끌까요? 이 주소로는 더 이상 열리지 않아요.')) return;
+      call(false).then(() => { show(''); say('링크를 껐어요.'); }, e => say(e.message));
+    });
+    url.addEventListener('focus', () => url.select());
+  });
 })();
 """
 
