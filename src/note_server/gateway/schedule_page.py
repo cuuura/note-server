@@ -100,6 +100,9 @@ I_GEAR = _ICO.format('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0
                      'a1.7 1.7 0 0 0-1.5 1z"/>')
 
 
+NEW_GRAY = "#8a948f"
+
+
 def settings_forms(vault, sid: str) -> str:
     """회원 설정 화면에 넣는 일정 설정(거주 국가·프로젝트 고르기·업무 구분). 값은 공간(볼트)에 저장돼 모든 기기에 같다."""
     e = html.escape
@@ -114,19 +117,23 @@ def settings_forms(vault, sid: str) -> str:
                '<button class="pri" name="action" value="country">저장</button></div>'
                '<p class="tiny">이 나라의 공휴일·대체공휴일·선거일이 달력에 자동으로 보이고, 에이전트가 날짜를 정할 때도 참고해요. '
                '회원마다 따로 정해요.</p></form>')
+    dice = '<button type="button" class="gh cdice" hidden title="다른 추천 색" aria-label="다른 추천 색">🎲</button>'
     rows = "".join(
         f'<div class="crow"><input type="hidden" name="old" value="{e(c["name"])}">'
         f'<input name="name" value="{e(c["name"])}" maxlength="30" aria-label="이름">'
-        f'<input type="color" name="color" value="{e(c.get("color") or "#8a948f")}" aria-label="색">'
+        f'<input type="color" name="color" value="{e(c.get("color") or "#8a948f")}" aria-label="색">{dice}'
         f'<label class="chk"><input type="checkbox" name="del" value="{e(c["name"])}"> 빼기</label></div>'
         for c in vault.sched.categories())
-    rows += ('<div class="crow"><input type="hidden" name="old" value="">'
+    # 새 줄: 색은 회색으로 두면 저장할 때 서버가 추천 색을 넣는다(JS가 꺼진 경우). JS가 있으면 이름을 쓰는 대로 추천 색이 들어간다.
+    rows += ('<div class="crow" data-auto="1"><input type="hidden" name="old" value="">'
              '<input name="name" value="" maxlength="30" placeholder="새 구분 이름">'
-             '<input type="color" name="color" value="#8a948f" aria-label="색"></div>')
-    cats = (f'<form {act}><h3>업무 구분</h3>{csrf}{rows}'
-            '<div class="row"><button class="pri" name="action" value="categories">저장</button></div>'
+             f'<input type="color" name="color" value="{NEW_GRAY}" aria-label="색">{dice}</div>')
+    cats = (f'<form {act} data-cats><h3>업무 구분</h3>{csrf}<div class="crows">{rows}</div>'
+            '<div class="row"><button type="button" class="gh cadd" hidden>+ 구분 추가</button>'
+            '<button class="pri" name="action" value="categories">저장</button></div>'
             '<p class="tiny">이름을 바꾸면 그 구분을 쓰던 일정도 함께 바뀌어요. 다른 구분과 같은 이름으로 바꾸면 합쳐져요. '
-            '끝나지 않은 일정이 쓰는 구분은 뺄 수 없어요. 30개까지.</p></form>')
+            '끝나지 않은 일정이 쓰는 구분은 뺄 수 없어요. 30개까지. '
+            '새 구분은 이름을 쓰면 지금 테마에서 잘 보이고 다른 구분과 겹치지 않는 색이 추천돼요. 🎲를 누르면 다른 추천 색으로 바뀌어요.</p></form>')
     on = vault.sched.project_by_customer
     projview = (f'<form {act}><h3>프로젝트 고르기</h3>{csrf}'
                 f'<label class="tgl"><input type="checkbox" name="by_customer" value="1"{" checked" if on else ""}>'
@@ -697,7 +704,10 @@ class SchedulePage:
             if name.lower() in seen:
                 continue  # 같은 이름으로 바꾸면 합친다
             seen.add(name.lower())
-            items.append({"name": name, "color": str(color)})
+            color = str(color).strip()
+            if not old and color.lower() == NEW_GRAY:
+                color = ""  # 새 줄의 색을 고르지 않았으면 서버가 추천 색을 넣는다
+            items.append({"name": name, "color": color})
         r = vault.set_categories(Agent(user.username, "full"), items, rename)
         return f"구분 {len(r['categories'])}개 저장" + (f", 일정 {r['renamed_tasks']}건 이름 변경" if r["renamed_tasks"] else "")
 

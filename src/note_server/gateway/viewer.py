@@ -34,6 +34,7 @@ from starlette.responses import (
 )
 
 from ..core.checks import rule_label
+from ..core.colors import SUGGEST_JS
 from ..core.errors import NoteError, Problems
 from ..core.numbers import title_key
 from ..core.schema import (
@@ -550,6 +551,44 @@ if (document.querySelector('form.cform')) {  // 칸 밖에 떨어뜨려도 파�
   });
 })();
 """.replace("__LANGS__", json.dumps([list(x) for x in CODE_LANGS], ensure_ascii=False))
+
+# 설정 > 업무 구분: 줄 늘리기, 새 줄은 이름을 쓰는 대로 추천 색, 🎲로 다음 후보.
+# 추천은 지금 테마(밝음/어두움) 배경에서 잘 보이고, 화면의 다른 줄(저장 안 한 줄 포함) 색과 겹치지 않는 것만 고른다.
+# 색을 직접 고른 줄(🎲 포함)은 이름을 바꿔도 다시 건드리지 않는다.
+CATS_JS = r"""
+(function () {
+  const form = document.querySelector('form[data-cats]');
+  if (!form || !window.suggestColors) return;
+  const box = form.querySelector('.crows'), add = form.querySelector('.cadd'), MAX = 30;
+  const theme = () => matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  const rows = () => Array.from(box.querySelectorAll('.crow'));
+  const live = r => { const d = r.querySelector('input[name=del]'); return !(d && d.checked); };
+  const others = r => rows().filter(x => x !== r && live(x)).map(x => x.querySelector('input[type=color]').value);
+  const nameOf = r => r.querySelector('input[name=name]').value;
+  const cands = r => window.suggestColors(nameOf(r), others(r), theme(), 8);
+  function autoPaint(r) { if (r.dataset.auto === '1' && nameOf(r).trim()) r.querySelector('input[type=color]').value = cands(r)[0]; }
+  function wire(r) {
+    const color = r.querySelector('input[type=color]'), dice = r.querySelector('.cdice');
+    r.querySelector('input[name=name]').addEventListener('input', () => autoPaint(r));
+    color.addEventListener('input', () => { r.dataset.auto = '0'; });
+    if (dice) { dice.hidden = false;
+      dice.addEventListener('click', () => {
+        // 누를 때마다 지금 조건(테마·다른 줄 색)으로 후보를 다시 뽑아, 지금 색 다음 후보로 넘어간다.
+        const c = cands(r), i = c.indexOf(color.value.toLowerCase());
+        color.value = c[(i + 1) % c.length]; r.dataset.auto = '0'; }); }
+  }
+  rows().forEach(wire);
+  const blank = rows().find(r => r.dataset.auto === '1');
+  if (!blank) return;
+  const tpl = blank.cloneNode(true);
+  const fit = () => { add.hidden = rows().length >= MAX; };
+  add.addEventListener('click', () => {
+    const r = tpl.cloneNode(true); r.querySelector('input[name=name]').value = '';
+    box.appendChild(r); wire(r); fit(); r.querySelector('input[name=name]').focus(); });
+  fit();
+})();
+"""
+APP_JS += SUGGEST_JS + CATS_JS
 
 # 네트워크 우선. 실패(오프라인)할 때만 기기 사본을 보여 준다. 로그인 화면으로 돌려보내진 응답은 저장하지 않는다.
 SW_JS = """'use strict';
@@ -1151,7 +1190,7 @@ padding:8px 12px 3px!important;position:sticky;top:-4px;background:var(--card)}.
 .tform .fbar{margin-top:20px}.tform .sec{margin:22px 0 10px}
 .sched-set .card{margin:0 0 16px;padding:16px 18px;box-shadow:none}.sched-set h3{margin:0 0 10px}.sched-set .row{justify-content:flex-start;gap:8px}
 .sched-set select{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--card);color:inherit;font:inherit}
-.crow{display:flex;gap:8px;align-items:center;margin:0 0 8px}.crow input[type=color]{width:46px;padding:2px}
+.crow{display:flex;gap:8px;align-items:center;margin:0 0 8px}.crow .cdice{padding:4px 8px;min-width:0}.crow input[type=color]{width:46px;padding:2px}
 @media (max-width:760px){.tform .frow{grid-template-columns:1fr}.tform .frow>label{padding:0}.sfilter input[type=search]{flex:1}}
 .cb{margin:14px 0;border-radius:8px;overflow:hidden;background:var(--code-bg)}
 .cb .cbh{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;border-bottom:1px solid #ffffff14}

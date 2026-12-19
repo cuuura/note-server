@@ -16,6 +16,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .colors import suggest as suggest_color
+
 MAX_CATEGORIES = 30
 DEFAULT_CATEGORIES = [
     {"name": "업무", "color": "#2f5d50"},
@@ -136,7 +138,7 @@ class ScheduleSettings:
         return next((c.get("color") or "" for c in self.categories() if c["name"] == name), "")
 
     def set_categories(self, items: list[dict[str, str]]) -> list[dict[str, str]]:
-        """구분 목록을 통째로 바꾼다. 이름 중복·형식을 검사한다."""
+        """구분 목록을 통째로 바꾼다. 이름 중복·형식을 검사한다. 색이 빈 구분은 추천 색을 넣는다."""
         out, seen = [], set()
         for it in items:
             name = str(it.get("name") or "").strip()
@@ -150,9 +152,14 @@ class ScheduleSettings:
             if name.lower() in seen:
                 raise ValueError(f"같은 구분이 두 번 있습니다: {name}")
             seen.add(name.lower())
-            out.append({"name": name, "color": color or "#8a948f"})
+            out.append({"name": name, "color": color})
         if len(out) > MAX_CATEGORIES:
             raise ValueError(f"구분은 {MAX_CATEGORIES}개까지입니다.")
+        # 색을 비운 구분은 이름에 맞춘 추천 색(두 테마 모두에서 보이고, 다른 구분 색과 겹치지 않게).
+        # 여러 개가 비었으면 목록 순서대로 앞에서 정한 색도 피한다.
+        for c in out:
+            if not c["color"]:
+                c["color"] = suggest_color(c["name"], [x["color"] for x in out if x["color"]], "both")
         d = self.load()
         d["categories"] = out
         self.save(d)

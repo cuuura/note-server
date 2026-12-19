@@ -403,7 +403,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
     @tool
     def set_categories(categories: list[dict[str, str]], rename: dict[str, str] | None = None) -> dict:
         """업무 구분 목록을 통째로 바꾼다. 사용자가 구분을 추가·바꾸라고 할 때만 쓴다.
-        categories: [{"name": "점검", "color": "#2f5d50"}, ...] (30개까지, 색은 #RRGGBB, 비우면 회색).
+        categories: [{"name": "점검", "color": "#2f5d50"}, ...] (30개까지, 색은 #RRGGBB. 새 구분은 색을 비워 두면 이름에 맞춰 다른 구분과 겹치지 않는 잘 보이는 색을 넣는다).
         rename: {"옛 이름": "새 이름"} — 그 구분을 쓰던 일정도 새 이름으로 바꾼다(두 구분 합치기도 이것으로).
         끝나지 않은 일정이 쓰는 구분은 목록에서 뺄 수 없다(먼저 rename으로 옮긴다)."""
         a, vault, _ = ctx("draft")
