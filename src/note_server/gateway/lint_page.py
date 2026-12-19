@@ -13,16 +13,18 @@ from pathlib import PurePosixPath
 from urllib.parse import quote
 
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import RedirectResponse, Response
 
+from ..core.checks import IGNORABLE_RULES, RULES, rule_label
 from ..linter import load_report
 from .links import note_url
-from .review import ReviewApp
+from .review import COOKIE, ReviewApp, _csrf
 
 # (키, 제목, 설명) — 화면에 놓는 순서
 SECTIONS = [
     ("broken_frontmatter", "깨진 프론트매터", "속성(---) 부분을 읽을 수 없는 노트예요. 검사·정리에서 빠져 있어요."),
-    ("violations", "규칙 위반", "저장 규칙에 맞지 않는 노트예요. 직접 고친 노트에서 주로 생겨요."),
+    ("violations", "규칙 위반", ("저장 규칙에 맞지 않는 노트예요. 옵시디언에서 직접 고친 노트에서 주로 생겨요. "
+                                "줄마다 앞의 이름표가 걸린 규칙이에요. 고치기 싫은 규칙은 아래 '저장 규칙 설정'에서 무시할 수 있어요.")),
     ("ghost_candidates", "만들 후보", "아직 없는 노트인데 3곳 이상에서 가리키고 있어요."),
     ("duplicates", "중복 의심", "제목이나 별칭이 겹치는 노트예요. 합치거나 이름을 나눠 주세요."),
     ("orphans", "고아 노트", "어디로도 연결되지 않고, 가리키는 노트도 없어요."),
@@ -77,8 +79,8 @@ def _rows(key: str, sec, vault) -> list[str]:
     if key == "broken_frontmatter":
         return [row(_note(r, vault), html.escape(f"{r} · {e}")) for r, e in sec.items()]
     if key == "violations":
-        return [row(_note(r, vault), "<br>".join(html.escape(m) for m in msgs), f'<span class="pill">{len(msgs)}</span>')
-                for r, msgs in sec.items()]
+        return [row(_note(r, vault), "".join(_violation(m) for m in items), f'<span class="pill">{len(items)}</span>')
+                for r, items in sec.items()]
     if key == "ghost_candidates":
         items = sorted(sec.items(), key=lambda kv: (-len(kv[1]), kv[0]))
         return [row(html.escape(name), "가리키는 노트: " + ", ".join(_note(r, vault) for r in refs[:12])
@@ -97,6 +99,61 @@ def _rows(key: str, sec, vault) -> list[str]:
         return [row(_note(r, vault), "링크할 개념: " + ", ".join(_named(t, vault) for t in ts))
                 for r, ts in sec.get("candidates", {}).items()]
     return []
+
+
+def _violation(v) -> str:
+    """위반 한 줄: [규칙 이름] 무엇이 틀렸는지 + 고치는 법. 예전 보고(글만 있는 것)도 읽는다."""
+    if isinstance(v, str):
+        return f'<div class="rv">{html.escape(v)}</div>'
+    out = f'<span class="rtag">{html.escape(v.get("rule") or rule_label(v.get("code", "")))}</span>{html.escape(v.get("message", ""))}'
+    if v.get("fix"):
+        out += f'<span class="rfix">고치는 법: {html.escape(v["fix"])}</span>'
+    return f'<div class="rv">{out}</div>'
+
+
+def _code(v) -> str:
+    return v.get("code", "") if isinstance(v, dict) else ""
+
+
+def _without_ignored(violations: dict, ignored: frozenset[str]) -> dict:
+    """설정에서 방금 무시한 규칙은 린터가 다시 돌기 전에도 화면에서 뺀다."""
+    if not ignored:
+        return violations
+    out = {}
+    for rel, items in violations.items():
+        keep = [v for v in items if _code(v) not in ignored]
+        if keep:
+            out[rel] = keep
+    return out
+
+
+def _rules_box(violations: dict, ignored: frozenset[str], csrf: str, can_edit: bool) -> str:
+    """규칙마다 걸린 노트 수와 '무시하고 저장' 설정."""
+    counts: dict[str, int] = {}
+    for items in violations.values():
+        for c in {_code(v) for v in items}:
+            counts[c] = counts.get(c, 0) + 1
+    rows = []
+    for code in IGNORABLE_RULES:
+        label, what = RULES[code]
+        n = counts.get(code, 0)
+        cnt = f' <em class="pill">{n}개 노트</em>' if n else ""
+        dis = "" if can_edit else " disabled"
+        rows.append(f'<label class="ck"><input type="checkbox" name="ignore" value="{code}"'
+                    f'{" checked" if code in ignored else ""}{dis}><div>{html.escape(label)}{cnt}'
+                    f'<span>{html.escape(what)}</span></div></label>')
+    fixed = ", ".join(RULES[c][0] for c in RULES if c not in IGNORABLE_RULES and c not in ("sensitive_content", "known_secret"))
+    btn = ('<button class="go">설정 저장</button>' if can_edit
+           else '<p class="tiny">검토자 계정만 바꿀 수 있어요.</p>')
+    return (f'<details class="lsec" id="rules"{" open" if ignored else ""}><summary><span>저장 규칙 설정</span>'
+            f'<span class="n">무시 {len(ignored)}</span></summary>'
+            '<form method="post" action="/notes/lint/rules" class="form rules">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            '<p class="desc">체크한 규칙은 어긋나도 그냥 저장해요(AI 저장·웹 편집 모두). 점검의 규칙 위반에도 안 떠요. '
+            '이 공간 전체에 적용돼요.</p>' + "".join(rows)
+            + f'<p class="desc">늘 지키는 규칙(화면·일정이 깨져서 끌 수 없어요): {html.escape(fixed)}. '
+            '민감 정보는 서버 설정(NOTE_REJECT_SENSITIVE)을 따르고, 기본은 막지 않아요.</p>'
+            f'{btn}</form></details>')
 
 
 MAX_ROWS = 200
@@ -118,7 +175,9 @@ class LintPage:
                     '</div></div>')
             return self.r.ui(request, user, "볼트 점검", main, tab="lint")
 
-        rep, now = data["report"], time.time()
+        rep, now = dict(data["report"]), time.time()
+        ignored = vault.profile.ignored_rules()
+        rep["violations"] = _without_ignored(rep.get("violations") or {}, ignored)
         al = rep.get("autolink") or {"mode": "report", "candidates": {}}
         sections = []
         for key, label, desc in SECTIONS:
@@ -152,9 +211,39 @@ class LintPage:
                 f'<p class="note">마지막 점검 {when} ({_ago(checked, now)})'
                 + (f' · 결과가 바뀐 지 {_ago(changed, now)}' if changed != checked else "")
                 + ' · 린터가 10분마다 다시 봐요.</p>')
-        main = (f'<div class="inner lint">{head}{stats}{chips}{"".join(blocks)}'
+        flash = ""
+        if request.query_params.get("ok"):
+            flash = f'<p class="flash">{html.escape(request.query_params["ok"])}</p>'
+        if request.query_params.get("err"):
+            flash = f'<p class="flash err">{html.escape(request.query_params["err"])}</p>'
+        rules = _rules_box(data["report"].get("violations") or {}, ignored,
+                           _csrf(request.cookies.get(COOKIE, "")), self._can_edit(user))
+        main = (f'<div class="inner lint">{head}{flash}{stats}{chips}{"".join(blocks)}{rules}'
                 '<p class="foot">고칠 노트를 눌러 열거나, 에이전트에게 "점검 결과의 규칙 위반을 고쳐 줘"처럼 말해 주세요.</p></div>')
         return self.r.ui(request, user, "볼트 점검", main, tab="lint")
 
+    @staticmethod
+    def _can_edit(user) -> bool:
+        return bool(user.reviewer or user.admin)
+
+    async def rules(self, request: Request) -> Response:
+        """저장 규칙 무시 설정(공간 전체)."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes")
+        form = await request.form()
+        if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
+            return RedirectResponse("/notes/lint?err=" + quote("요청이 만료됐어요. 다시 시도해 주세요.") + "#rules", 303)
+        if not self._can_edit(user):
+            return RedirectResponse("/notes/lint?err=" + quote("검토자 계정만 바꿀 수 있어요.") + "#rules", 303)
+        try:
+            ign = self.r.vault_for(user).profile.set_ignore([c for c in form.getlist("ignore")])
+        except (ValueError, OSError) as e:
+            return RedirectResponse("/notes/lint?err=" + quote(str(e)) + "#rules", 303)
+        msg = (f"저장 규칙 설정을 저장했어요. 무시: {', '.join(rule_label(c) for c in IGNORABLE_RULES if c in ign)}"
+               if ign else "저장 규칙 설정을 저장했어요. 모든 규칙을 지켜요.")
+        return RedirectResponse("/notes/lint?ok=" + quote(msg) + "#rules", 303)
+
     def mount(self, server) -> None:
         server.custom_route("/notes/lint", methods=["GET"], include_in_schema=False)(self.index)
+        server.custom_route("/notes/lint/rules", methods=["POST"], include_in_schema=False)(self.rules)

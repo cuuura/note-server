@@ -1,4 +1,5 @@
 import re
+import time
 
 import pytest
 
@@ -72,6 +73,43 @@ def test_web_edit_flow(vault, full, tmp_path):
     for name in ("toastui-editor.js", "toastui-editor.css", "note-edit.js"):
         assert c.get(f"/notes/static/{name}").status_code == 200
     assert c.get("/notes/static/..%2Fviewer.py").status_code == 404
+
+
+def test_web_edit_force_and_lint_rules(vault, full, tmp_path):
+    """웹 편집: 규칙에 걸리면 어떤 규칙인지 알려 주고, '무시하고 저장'(force)이면 저장한다.
+    볼트 점검의 '저장 규칙 설정'에서 규칙을 끄면 저장 때도 막지 않는다."""
+    from note_server.linter import LintOptions, run
+
+    r = _howto(vault, full)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/notes/edit", params={"path": r["path"]})
+    csrf = re.search(r'data-csrf="([^"]+)"', page.text).group(1)
+    note = vault.read(r["path"])
+    body = re.sub(r"## 절차\n\n[\s\S]*?(?=\n## |\Z)", "", note["body"])
+    payload = {"path": r["path"], "version": note["version"], "base": note["body"], "body": body}
+    res = c.post("/notes/edit", json=payload, headers={"X-CSRF": csrf})
+    assert res.status_code == 422
+    d = res.json()
+    assert d["can_force"] and d["problems"][0]["rule"] == "필수 섹션 없음" and "[필수 섹션 없음]" in d["error"]
+    res = c.post("/notes/edit", json={**payload, "force": True}, headers={"X-CSRF": csrf})
+    assert res.status_code == 200 and "## 절차" not in vault.read(r["path"])["body"]
+
+    run(vault, LintOptions(), now=time.time() + 3600)
+    lint = c.get("/notes/lint").text
+    assert "필수 섹션 없음" in lint and "고치는 법:" in lint and "저장 규칙 설정" in lint
+    lcsrf = re.search(r'name="csrf" value="([^"]+)"[^>]*>\s*<p class="desc">체크한', lint)
+    assert lcsrf
+    bad = c.post("/notes/lint/rules", data={"ignore": ["missing_section"]}, follow_redirects=False)
+    assert bad.headers["location"].startswith("/notes/lint?err=")  # CSRF 없음
+    res = c.post("/notes/lint/rules", data={"csrf": lcsrf.group(1), "ignore": ["missing_section"]},
+                 follow_redirects=False)
+    assert res.status_code == 303 and "ok=" in res.headers["location"]
+    assert vault.profile.ignored_rules() == {"missing_section"}
+    lint = c.get("/notes/lint").text  # 린터가 다시 돌기 전에도 화면에서 빠진다
+    assert "rtag\">필수 섹션 없음" not in lint
+    r2 = vault.create(full, type="howto", title="섹션 빠진 절차", properties=HOWTO_PROPS, sections={"절차": "1. 끝"})
+    assert r2["ok"]
 
 
 def test_web_edit_blocks_inbox(vault, full, tmp_path):

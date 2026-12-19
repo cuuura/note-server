@@ -30,6 +30,33 @@ _BAD_CHARS = re.compile(r'[\\/:*?"<>|#^\[\]]')
 # 폴더 이름 -> 그 폴더에 있는 노트 제목(소문자) 집합을 돌려주는 함수
 FolderTitles = Callable[[str], set[str]]
 
+# 저장 규칙(오류 code) -> (화면 이름, 무엇을 보는지). 볼트 점검 화면과 무시 설정에 쓴다.
+RULES: dict[str, tuple[str, str]] = {
+    "unknown_type": ("알 수 없는 종류", "type 속성이 정해진 노트 종류가 아님"),
+    "unknown_property": ("정해지지 않은 속성", "프론트매터에 규정에 없는 속성이 있음"),
+    "missing_property": ("필수 속성 없음", "종류마다 꼭 있어야 하는 속성(hubs·project 등)이 빠짐"),
+    "bad_status": ("상태 값 오류", "status가 draft·verified·outdated 등이 아님"),
+    "bad_property": ("속성 값 오류", "state·priority 같은 속성 값이 정해진 형식이 아님"),
+    "bad_date": ("날짜 형식 오류", "date·due·end를 날짜로 읽을 수 없음"),
+    "bad_link": ("링크 형식 오류", "링크여야 하는 속성이 [[노트 이름]] 형식이 아님"),
+    "missing_link_target": ("없는 노트를 가리킴", "hubs·project·customer가 가리키는 노트가 없음"),
+    "link_not_allowed": ("링크 금지 자리", "날짜나 일부 속성 값을 [[링크]]로 씀"),
+    "missing_section": ("필수 섹션 없음", "종류마다 꼭 있어야 하는 '## 섹션'이 없거나 비어 있음"),
+    "duplicate_section": ("섹션 이름 중복", "같은 이름의 '## 섹션'이 여럿"),
+    "repeated_link": ("링크 중복", "속성에 넣은 링크를 본문에 다시 씀"),
+    "sensitive_content": ("민감 정보", "IP·계정·비밀번호로 보이는 값이 있음"),
+    "known_secret": ("비밀 노트 값", "비밀 노트에 등록된 값이 그대로 들어 있음"),
+}
+# 공간 설정에서 '무시하고 저장'으로 돌릴 수 있는 규칙. 나머지는 화면·일정이 깨지므로 늘 지킨다.
+IGNORABLE_RULES = (
+    "unknown_property", "missing_property", "missing_section", "duplicate_section",
+    "repeated_link", "link_not_allowed", "missing_link_target", "bad_link",
+)
+
+
+def rule_label(code: str) -> str:
+    return RULES.get(code, (code, ""))[0]
+
 
 def check_title(title: str, *, dated: bool) -> list[NoteError]:
     errs = []

@@ -55,7 +55,25 @@
   ed.on('change', () => { dirty = post(ed.getMarkdown()) !== base; form.classList.toggle('dirty', dirty); });
   window.addEventListener('beforeunload', e => { if (dirty && !busy) { e.preventDefault(); e.returnValue = ''; } });
   function say(text, err) { msg.textContent = text; msg.className = 'flash' + (err ? ' err' : ''); msg.hidden = !text; }
-  async function save() {
+  // 저장 규칙에 걸리면: 걸린 규칙과 고치는 법을 보이고 '무시하고 저장' 버튼을 준다.
+  function sayProblems(d) {
+    say('저장 규칙에 맞지 않아 저장하지 않았어요.', true);
+    const ul = document.createElement('ul'); ul.className = 'nprob';
+    for (const p of d.problems) {
+      const li = document.createElement('li');
+      const tag = document.createElement('b'); tag.textContent = p.rule; li.append(tag, ' ' + p.message);
+      if (p.fix) { const f = document.createElement('small'); f.textContent = '고치는 법: ' + p.fix; li.append(f); }
+      ul.append(li);
+    }
+    const act = document.createElement('div'); act.className = 'nprob-act';
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'gh'; b.textContent = '무시하고 저장';
+    b.addEventListener('click', () => save(true));
+    const tip = document.createElement('small');
+    tip.textContent = '늘 무시하려면 볼트 점검 화면의 ‘저장 규칙 설정’에서 규칙을 끄세요.';
+    act.append(b, tip);
+    msg.append(ul, act);
+  }
+  async function save(force) {
     if (busy) return;
     const body = post(ed.getMarkdown());
     if (body === base) { say('바뀐 내용이 없어요.'); return; }
@@ -63,10 +81,12 @@
     try {
       const r = await fetch('/notes/edit', {method: 'POST', credentials: 'same-origin',
         headers: {'Content-Type': 'application/json', 'X-CSRF': form.dataset.csrf},
-        body: JSON.stringify({path: form.dataset.path, version: form.dataset.version, base: base, body: body})});
+        body: JSON.stringify({path: form.dataset.path, version: form.dataset.version, base: base, body: body,
+                              force: force === true})});
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.ok) { dirty = false; location.href = d.url; return; }
-      say(d.error || ('저장하지 못했어요 (' + r.status + ')'), true);
+      if (r.status === 422 && d.can_force && d.problems) sayProblems(d);
+      else say(d.error || ('저장하지 못했어요 (' + r.status + ')'), true);
     } catch (e) { say('서버에 닿지 못했어요. 연결을 확인하고 다시 눌러 주세요.', true); }
     busy = false; form.classList.remove('busy');
   }

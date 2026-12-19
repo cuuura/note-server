@@ -321,11 +321,16 @@ class Vault:
             self._hashes = (m, frozenset(x.strip() for x in p.read_text(encoding="utf-8").splitlines() if x.strip()))
         return self._hashes[1]
 
-    def _validate(self, note: Note) -> None:
+    def problems(self, note: Note) -> list[NoteError]:
+        """저장할 때 막히는 문제. 공간 설정에서 무시한 규칙과 받기로 한 민감 정보는 뺀다.
+        린터의 '규칙 위반'도 이것을 쓴다(저장 때와 점검 결과가 같게)."""
         known = self._known_hashes()
         # 입력 처리기가 비밀이 아니라고 뺀 값(제외 목록)은 형식 검사에서도 통과시킨다
         allow = self.mask_allow | {x[6:] for x in known if x.startswith("allow:")}
         errs = check_note(note, folder_titles=self._folder_titles, mask_allow=frozenset(allow))
+        ignored = self.profile.ignored_rules()
+        if ignored:
+            errs = [e for e in errs if e.code not in ignored]
         if not self.reject_sensitive:
             errs = [e for e in errs if e.code != "sensitive_content"]
         if known and self.reject_sensitive:
@@ -339,6 +344,10 @@ class Vault:
                     "비밀 노트에 등록된 값(IP·계정·비밀번호·고유식별정보·핵심 로직)이 들어 있습니다. 값은 알려 주지 않습니다.",
                     fix="사용자가 준 원문을 그대로 옮기지 말고 수집함의 가려진 사본([[비밀 노트|<IP-1>]] 링크)을 쓰세요.",
                 ))
+        return errs
+
+    def _validate(self, note: Note) -> None:
+        errs = self.problems(note)
         if errs:
             raise Problems(errs)
 
@@ -840,12 +849,14 @@ class Vault:
                     note.properties[k] = v
             return self._save_edit(rel, full, note, agent, "set_properties")
 
-    def edit_body(self, agent: Agent, *, path: str, base_hash: str, base: str, body: str) -> dict[str, Any]:
+    def edit_body(self, agent: Agent, *, path: str, base_hash: str, base: str, body: str,
+                  force: bool = False) -> dict[str, Any]:
         """사람이 웹 편집기로 본문을 고친다. 속성은 그대로 두고 updated만 새로 적는다.
 
         base는 편집기가 노트를 불러온 직후 낸 본문, body는 저장할 본문이다. 둘의 차이만 원래 본문에 얹으므로
         편집기가 제 방식으로 바꿔 쓴 표기(글머리 기호, 표 구분선, 역슬래시)는 손대지 않은 줄에서 그대로 남는다.
-        사람 화면 전용(full 등급): 검증된 노트도 고칠 수 있다. 원래 있던 형식 문제는 막지 않고 새로 생긴 것만 막는다."""
+        사람 화면 전용(full 등급): 검증된 노트도 고칠 수 있다. 원래 있던 형식 문제는 막지 않고 새로 생긴 것만 막는다.
+        force면 새로 생긴 문제도 막지 않는다(사람이 '무시하고 저장'을 누른 경우). 속성은 못 고치므로 깨질 일은 없다."""
         agent.require("full")
         if len(body) > 2_000_000 or len(base) > 2_000_000:
             raise NoteError("too_large", "노트가 너무 큽니다.")
@@ -878,7 +889,7 @@ class Vault:
                 return []
 
             before = {(e.code, e.message) for e in problems(old)}
-            new = [e for e in problems(note) if (e.code, e.message) not in before]
+            new = [] if force else [e for e in problems(note) if (e.code, e.message) not in before]
             if new:
                 raise Problems(new)
             version = self._write(rel, full, note.render(), agent, f"웹 편집: {rel}")

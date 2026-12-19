@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..core.checks import check_note
+from ..core.checks import rule_label
 from ..core.index import SKIP_DIRS
 from ..core.note import Note, body_links, close_tables, link_targets, version_hash
 from ..core.schema import CONCEPTS, HUBS, INBOX, META, PRIVATE
@@ -218,16 +218,23 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
                 res.normalized.append(d.rel)
 
     # --- 점검 ---
-    def folder_titles(folder: str) -> set[str]:
-        return {x.title.lower() for x in docs if x.folder == folder}
-
+    # 저장 때와 같은 검사(vault.problems): 공간 설정에서 무시한 규칙, 받기로 한 민감 정보는 빠진다.
+    # 항목마다 어떤 규칙인지(code·rule)와 고치는 법(fix)을 남겨 화면에 보인다.
+    vault.index.sync()  # 가리키는 노트가 있는지는 색인으로 본다
     violations = {}
     for d in docs:
         if d.folder in SKIP_FOLDERS or not d.note or not d.props.get("type"):
             continue
-        errs = check_note(d.note, folder_titles=folder_titles, mask_allow=vault.mask_allow)
+        errs = vault.problems(d.note)
         if errs:
-            violations[d.rel] = sorted({e.message for e in errs})
+            seen, items = set(), []
+            for e in errs:
+                if (e.code, e.message) in seen:
+                    continue
+                seen.add((e.code, e.message))
+                items.append({"code": e.code, "rule": rule_label(e.code), "message": e.message,
+                              **({"fix": e.fix} if e.fix else {})})
+            violations[d.rel] = items
 
     orphans = [
         d.rel for d in docs

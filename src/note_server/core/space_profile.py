@@ -12,6 +12,9 @@
 - ai_find: 로컬 AI 검사를 할지(끄면 규칙 검출과 비밀 노트 사전만 쓴다).
 - logic_judge: 수집물이 핵심 로직인지 AI가 자동 판단할지(끄면 사람이 '핵심 로직'이라고 적거나 고를 때만).
 
+저장 규칙
+- ignore: 무시할 저장 규칙(core.checks.IGNORABLE_RULES 중). 어긋나도 저장하고 볼트 점검에도 안 띄운다.
+
 작성 요령
 - preset: work(업무용, 기본) 또는 personal(개인·일상용). 서버가 가진 틀이다.
 - extra: 이 회원만의 안내. get_guidelines 결과의 규정 끝에 붙는다.
@@ -51,6 +54,7 @@ class GuidePolicy:
 class Profile:
     filter: FilterPolicy = field(default_factory=FilterPolicy)
     guide: GuidePolicy = field(default_factory=GuidePolicy)
+    ignore_rules: frozenset[str] = frozenset()
 
 
 def _clean_text(s: object) -> str:
@@ -90,11 +94,40 @@ class SpaceProfile:
         off = frozenset(k for k in (f.get("off_kinds") or []) if k in OPTIONAL_KINDS)
         allow = frozenset(str(v) for v in (f.get("allow") or []) if str(v).strip())
         preset = g.get("preset") if g.get("preset") in PRESETS else "work"
+        from .checks import IGNORABLE_RULES
+
+        r = d.get("rules") if isinstance(d.get("rules"), dict) else {}
+        ignore = frozenset(c for c in (r.get("ignore") or []) if c in IGNORABLE_RULES)
         return Profile(
             FilterPolicy(off, allow, str(f.get("ai_extra") or ""),
                          f.get("logic_judge", True) is not False, f.get("ai_find", True) is not False),
             GuidePolicy(preset, str(g.get("extra") or "")),
+            ignore,
         )
+
+    def ignored_rules(self) -> frozenset[str]:
+        """저장할 때마다 부르므로 파일이 바뀐 때만 다시 읽는다."""
+        try:
+            m = self.path.stat().st_mtime_ns
+        except OSError:
+            return frozenset()
+        cached = getattr(self, "_ign", None)
+        if cached and cached[0] == m:
+            return cached[1]
+        v = self.load().ignore_rules
+        self._ign = (m, v)
+        return v
+
+    def set_ignore(self, codes: list[str]) -> frozenset[str]:
+        from .checks import IGNORABLE_RULES
+
+        bad = [c for c in codes if c not in IGNORABLE_RULES]
+        if bad:
+            raise ValueError(f"무시할 수 없는 규칙입니다: {', '.join(bad)}")
+        d = self._raw()
+        d["rules"] = {"ignore": sorted(set(codes))}
+        self._save(d)
+        return self.load().ignore_rules
 
     def _save(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

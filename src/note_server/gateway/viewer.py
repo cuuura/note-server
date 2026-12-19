@@ -33,6 +33,7 @@ from starlette.responses import (
     Response,
 )
 
+from ..core.checks import rule_label
 from ..core.errors import NoteError, Problems
 from ..core.numbers import title_key
 from ..core.schema import (
@@ -871,6 +872,12 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .lsec.clean summary{color:var(--mut);font-weight:400}.lsec .desc{font-size:13px;color:var(--mut);margin:0 16px 10px}
 .lsec .card.li{margin:0 12px 8px;padding:10px 14px}.lsec .card.li .tiny{line-height:1.6;word-break:break-all}
 .lsec>.none{margin:0 16px 12px}
+.lsec .rtag{display:inline-block;font-size:11px;padding:0 7px;margin-right:6px;border-radius:99px;background:#fde7e4;color:#9f1f13;font-weight:500;word-break:keep-all}
+.lsec .rv{margin:0 0 4px}.lsec .rfix{display:block;color:var(--mut)}
+.lsec form.rules{padding:0 16px 14px}.lsec form.rules .desc{margin:0 0 10px}.lsec form.rules .ck .pill{font-size:11px;margin-left:4px;font-style:normal;background:#fde7e4;color:#9f1f13}
+.lsec form.rules .ck{display:flex;gap:8px;align-items:flex-start;margin:0 0 10px;font-size:14px;cursor:pointer}
+.lsec form.rules .ck input{margin-top:4px;accent-color:var(--acc)}.lsec form.rules .ck span{font-size:12px;color:var(--mut);display:block}
+.lsec form.rules .go{width:auto;padding:10px 20px;margin-top:6px}
 .lintline{font-size:13px;margin:-8px 0 16px}.lintline a{color:var(--mut)}.lintline.warn a{color:#c0392b;font-weight:500}
 @media (prefers-color-scheme:dark){.lsec.warn{border-color:#5a2a22}.lsec.warn summary .n{background:#3a1d19;color:#f4a596}}
 .gfilt{position:relative;margin-left:auto}.gsort+.gfilt{margin-left:0}
@@ -944,6 +951,9 @@ max-height:70vh;overflow-y:auto;z-index:30;box-shadow:0 8px 32px rgba(0,0,0,.25)
 .nedit-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px}.nedit-head .sp{flex:1}
 .nedit-head .tiny{color:var(--mut);font-size:12px}
 #nedit-form.busy .pri{opacity:.6;pointer-events:none}#nedit-form .dot{display:none;color:var(--draft-fg)}#nedit-form.dirty .dot{display:inline}
+#nedit-msg .nprob{margin:8px 0 0;padding-left:18px;font-weight:400}#nedit-msg .nprob li{margin:0 0 6px}
+#nedit-msg .nprob b{font-size:12px;margin-right:4px}#nedit-msg .nprob small{display:block;opacity:.8}
+#nedit-msg .nprob-act{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}#nedit-msg .nprob-act small{opacity:.8}
 #nedit{background:var(--card);border-radius:10px;position:relative;z-index:0}#nedit .toastui-editor-defaultUI{border-color:var(--line);border-radius:10px}
 #nedit .toastui-editor-contents{font-size:15px;font-family:inherit}
 #nedit .ne-chip{display:inline-block;padding:0 6px;border-radius:6px;background:var(--soft);color:var(--acc);font-size:.92em;white-space:nowrap}
@@ -1654,8 +1664,11 @@ class Viewer:
         data = load_report(vault)
         if not data:
             return ""
+        from .lint_page import _without_ignored
+
         rep = data["report"]
-        warn = len(rep.get("broken_frontmatter") or {}) + len(rep.get("violations") or {})
+        viol = _without_ignored(rep.get("violations") or {}, vault.profile.ignored_rules())
+        warn = len(rep.get("broken_frontmatter") or {}) + len(viol)
         total = warn + sum(len(rep.get(k) or {}) for k in
                            ("ghost_candidates", "duplicates", "orphans", "big_hubs", "too_common"))
         if not total:
@@ -2126,7 +2139,7 @@ class Viewer:
                 '<p class="tiny nedit-hint" style="margin:0 0 10px;color:var(--mut)">본문만 고쳐요(속성은 그대로). '
                 '[[링크]]·가린 자리는 한 덩어리로 보이고 그대로 저장돼요. Ctrl+S로 저장. 아래 Markdown 탭에서 원문으로도 고칠 수 있어요.'
                 + (' 검증된 노트라 고친 기록이 남아요.' if verified else "") + '</p>'
-                '<p id="nedit-msg" class="flash" hidden></p>'
+                '<div id="nedit-msg" class="flash" hidden></div>'
                 f'<textarea id="nedit-src" hidden>{html.escape(data["body"])}</textarea>'
                 '<div id="nedit"></div></form></div>'
                 '<link rel="stylesheet" href="/notes/static/toastui-editor.css">'
@@ -2147,16 +2160,21 @@ class Viewer:
         try:
             d = json.loads(await request.body())
             path, version, base, body = (str(d["path"]), str(d["version"]), str(d["base"]), str(d["body"]))
+            force = d.get("force") is True
         except (ValueError, KeyError, TypeError):
             return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
         if not self._editable(path):
             return JSONResponse({"error": "이 노트는 웹에서 고칠 수 없어요."}, status_code=403)
         vault = self.r.vault_for(user)
         try:
-            r = vault.edit_body(Agent(user.username, "full"), path=path, base_hash=version, base=base, body=body)
+            r = vault.edit_body(Agent(user.username, "full"), path=path, base_hash=version, base=base, body=body,
+                                force=force)
         except Problems as p:
-            msgs = " / ".join(e.message for e in p.items[:5])
-            return JSONResponse({"error": f"저장하지 않았어요: {msgs}"}, status_code=422)
+            msgs = " / ".join(f"[{rule_label(e.code)}] {e.message}" for e in p.items[:5])
+            return JSONResponse({"error": f"저장 규칙에 맞지 않아 저장하지 않았어요: {msgs}",
+                                 "problems": [{"code": e.code, "rule": rule_label(e.code), "message": e.message,
+                                               **({"fix": e.fix} if e.fix else {})} for e in p.items],
+                                 "can_force": True}, status_code=422)
         except NoteError as e:
             if e.code == "conflict":
                 return JSONResponse({"error": "편집을 연 뒤에 이 노트가 바뀌었어요(AI나 다른 기기). 고친 내용을 복사해 두고 "

@@ -107,7 +107,43 @@ def test_report_findings(vault, full, vault_dir):
     assert "10-notes/깨진 노트.md" in rep["broken_frontmatter"]
     assert rep["ghost_candidates"]["없는 노트"] == [f"10-notes/참조 {i}.md" for i in range(3)]
     assert ["10-notes/DB 이관절차.md", "10-notes/DB-이관 절차.md"] in rep["duplicates"]
-    assert "reference 노트에는 'hubs' 속성이 필요합니다." in rep["violations"]["10-notes/외딴 메모.md"]
+    items = rep["violations"]["10-notes/외딴 메모.md"]
+    hit = next(v for v in items if v["message"] == "reference 노트에는 'hubs' 속성이 필요합니다.")
+    assert hit["code"] == "missing_property" and hit["rule"] == "필수 속성 없음"
+    assert any(v["code"] == "missing_section" and v.get("fix") for v in items)
+
+
+def test_ignored_rules_drop_from_report_and_allow_save(vault, full, vault_dir):
+    """공간 설정에서 무시한 규칙은 점검에 안 뜨고, 그 규칙만 어긋난 노트는 저장된다."""
+    (vault_dir / "10-notes").mkdir(exist_ok=True)
+    (vault_dir / "10-notes" / "메모.md").write_text("---\ntype: reference\nstatus: draft\n---\n\n그냥 글\n", encoding="utf-8")
+    vault.index.sync()
+    codes = {v["code"] for v in run(vault, LintOptions(), now=LATER).report["violations"]["10-notes/메모.md"]}
+    assert {"missing_property", "missing_section"} <= codes
+
+    vault.profile.set_ignore(["missing_property", "missing_section"])
+    rep = run(vault, LintOptions(), now=LATER).report
+    assert "10-notes/메모.md" not in rep["violations"]
+    r = vault.create(full, type="howto", title="속성 없는 절차", properties={}, sections={"절차": "1. 끝"})
+    assert r["ok"]
+
+    import pytest
+
+    with pytest.raises(ValueError):
+        vault.profile.set_ignore(["unknown_type"])
+
+
+def test_sensitive_not_reported_when_saves_accept_it(vault, full, vault_dir):
+    """저장 때 민감 정보를 받는 설정이면(기본) 점검에서도 '저장 규칙 위반'으로 띄우지 않는다."""
+    vault.create(full, type="howto", title="접속 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    p = vault_dir / "10-notes" / "접속 절차.md"
+    p.write_text(p.read_text(encoding="utf-8") + "\n접속 10.1.2.3 비밀번호: Abcd1234!\n", encoding="utf-8")
+    vault.index.sync()
+    vault.reject_sensitive = False
+    assert "10-notes/접속 절차.md" not in run(vault, LintOptions(), now=LATER).report["violations"]
+    vault.reject_sensitive = True
+    items = run(vault, LintOptions(), now=LATER).report["violations"]["10-notes/접속 절차.md"]
+    assert [v["rule"] for v in items] == ["민감 정보"]
 
 
 def test_big_hub_and_too_common(vault, full, vault_dir):
