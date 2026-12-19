@@ -218,3 +218,20 @@ def test_share_expiry(vault, full, tmp_path):
     assert tok not in c.get("/notes/settings").text
     j3 = c.post("/notes/share", json={"path": r["path"], "on": True, "days": 7}, headers=h).json()
     assert j3["url"] != j["url"]  # 만료된 뒤 다시 켜면 새 주소
+
+
+def test_sensitive_warning_on_note_and_lint(vault, full, vault_dir, tmp_path):
+    """민감 정보는 막지 않고(기본) 노트 화면과 볼트 점검에 경고로 보인다. 값 자체는 경고에 안 나온다."""
+    from note_server.linter import LintOptions, run
+
+    vault.reject_sensitive = False
+    secs = {**HOWTO_SECTIONS, "절차": "접속 10.1.2.3 비밀번호: Abcd1234!"}
+    r = vault.create(full, type="howto", title="접속 절차", properties=HOWTO_PROPS, sections=secs)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/notes/view", params={"path": r["path"]}, follow_redirects=True).text
+    assert "민감 정보로 보이는 값이 있어요: " in page and "IP 주소 1곳" in page and "비밀번호 1곳" in page
+    run(vault, LintOptions(), now=time.time() + 3600)
+    lint = c.get("/notes/lint").text
+    assert 'id="sensitive"' in lint and "lsec caution" in lint and "IP 주소 1곳" in lint
+    assert "Abcd1234!" not in lint

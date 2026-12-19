@@ -15,7 +15,7 @@ from urllib.parse import quote
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
-from ..core.checks import IGNORABLE_RULES, RULES, rule_label
+from ..core.checks import IGNORABLE_RULES, RULES, rule_label, sensitive_summary
 from ..linter import load_report
 from .links import note_url
 from .review import COOKIE, ReviewApp, _csrf
@@ -25,6 +25,9 @@ SECTIONS = [
     ("broken_frontmatter", "깨진 프론트매터", "속성(---) 부분을 읽을 수 없는 노트예요. 검사·정리에서 빠져 있어요."),
     ("violations", "규칙 위반", ("저장 규칙에 맞지 않는 노트예요. 옵시디언에서 직접 고친 노트에서 주로 생겨요. "
                                 "줄마다 앞의 이름표가 걸린 규칙이에요. 고치기 싫은 규칙은 아래 '저장 규칙 설정'에서 무시할 수 있어요.")),
+    ("sensitive", "민감 정보 경고", ("IP·계정·비밀번호 같은 값이 보이는 노트예요. 저장은 막지 않았지만 AI 앱도 이 값을 읽을 수 있어요. "
+                                    "필요하면 값을 비밀 노트로 옮기고 링크로 바꾸세요(수집으로 넣으면 자동으로 가려요). "
+                                    "비밀이 아닌 값이면 그대로 두셔도 돼요.")),
     ("ghost_candidates", "만들 후보", "아직 없는 노트인데 3곳 이상에서 가리키고 있어요."),
     ("duplicates", "중복 의심", "제목이나 별칭이 겹치는 노트예요. 합치거나 이름을 나눠 주세요."),
     ("orphans", "고아 노트", "어디로도 연결되지 않고, 가리키는 노트도 없어요."),
@@ -33,6 +36,7 @@ SECTIONS = [
     ("autolink", "자동 링크 후보", ""),
 ]
 WARN = {"broken_frontmatter", "violations"}
+CAUTION = {"sensitive"}  # 막지 않는 경고(노란색)
 
 
 def _title(rel: str) -> str:
@@ -81,6 +85,9 @@ def _rows(key: str, sec, vault) -> list[str]:
     if key == "violations":
         return [row(_note(r, vault), "".join(_violation(m) for m in items), f'<span class="pill">{len(items)}</span>')
                 for r, items in sec.items()]
+    if key == "sensitive":
+        return [row(_note(r, vault), html.escape(sensitive_summary(kinds)),
+                    f'<span class="pill caution">{sum(kinds.values())}곳</span>') for r, kinds in sec.items()]
     if key == "ghost_candidates":
         items = sorted(sec.items(), key=lambda kv: (-len(kv[1]), kv[0]))
         return [row(html.escape(name), "가리키는 노트: " + ", ".join(_note(r, vault) for r in refs[:12])
@@ -152,7 +159,7 @@ def _rules_box(violations: dict, ignored: frozenset[str], csrf: str, can_edit: b
             '<p class="desc">체크한 규칙은 어긋나도 그냥 저장해요(AI 저장·웹 편집 모두). 점검의 규칙 위반에도 안 떠요. '
             '이 공간 전체에 적용돼요.</p>' + "".join(rows)
             + f'<p class="desc">늘 지키는 규칙(화면·일정이 깨져서 끌 수 없어요): {html.escape(fixed)}. '
-            '민감 정보는 서버 설정(NOTE_REJECT_SENSITIVE)을 따르고, 기본은 막지 않아요.</p>'
+            '민감 정보는 막지 않고 위의 \'민감 정보 경고\'로만 보여요(서버 설정 NOTE_REJECT_SENSITIVE=true면 막아요).</p>'
             f'{btn}</form></details>')
 
 
@@ -200,7 +207,8 @@ class LintPage:
             rows = _rows(key, sec, vault)
             more = f'<p class="none">외 {len(rows) - MAX_ROWS}건</p>' if len(rows) > MAX_ROWS else ""
             body = "".join(rows[:MAX_ROWS]) + more if rows else '<p class="none">없어요 ✓</p>'
-            cls = "lsec" + (" warn" if key in WARN and n else "") + ("" if n else " clean")
+            cls = ("lsec" + (" warn" if key in WARN and n else "") + (" caution" if key in CAUTION and n else "")
+                   + ("" if n else " clean"))
             blocks.append(f'<details class="{cls}" id="{key}"{" open" if n and key != "autolink" else ""}>'
                           f'<summary><span>{html.escape(label)}</span><span class="n">{n}</span></summary>'
                           + (f'<p class="desc">{html.escape(desc)}</p>' if desc else "") + f"{body}</details>")

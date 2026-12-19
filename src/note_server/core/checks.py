@@ -54,6 +54,18 @@ IGNORABLE_RULES = (
 )
 
 
+# 민감 정보 종류(masking.detect의 kind) -> 화면 이름
+SENSITIVE_KO = {
+    "ip": "IP 주소", "account": "계정·로그인 ID", "password": "비밀번호", "private_key": "개인 키",
+    "connection_string": "접속 문자열", "resident_number": "주민등록번호", "phone": "전화번호", "email": "이메일",
+}
+
+
+def sensitive_summary(kinds: dict[str, int]) -> str:
+    """{'ip': 2, 'password': 1} -> 'IP 주소 2곳, 비밀번호 1곳'"""
+    return ", ".join(f"{SENSITIVE_KO.get(k, k)} {n}곳" for k, n in sorted(kinds.items(), key=lambda kv: -kv[1]))
+
+
 def rule_label(code: str) -> str:
     return RULES.get(code, (code, ""))[0]
 

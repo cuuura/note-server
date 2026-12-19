@@ -140,10 +140,13 @@ def test_sensitive_not_reported_when_saves_accept_it(vault, full, vault_dir):
     p.write_text(p.read_text(encoding="utf-8") + "\n접속 10.1.2.3 비밀번호: Abcd1234!\n", encoding="utf-8")
     vault.index.sync()
     vault.reject_sensitive = False
-    assert "10-notes/접속 절차.md" not in run(vault, LintOptions(), now=LATER).report["violations"]
+    rep = run(vault, LintOptions(), now=LATER).report
+    assert "10-notes/접속 절차.md" not in rep["violations"]
+    assert rep["sensitive"]["10-notes/접속 절차.md"] == {"ip": 1, "password": 1}  # 막지 않고 경고로
     vault.reject_sensitive = True
     items = run(vault, LintOptions(), now=LATER).report["violations"]["10-notes/접속 절차.md"]
     assert [v["rule"] for v in items] == ["민감 정보"]
+    assert run(vault, LintOptions(), now=LATER).report["sensitive"] == {}
 
 
 def test_big_hub_and_too_common(vault, full, vault_dir):

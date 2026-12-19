@@ -33,7 +33,7 @@ from starlette.responses import (
     Response,
 )
 
-from ..core.checks import rule_label
+from ..core.checks import rule_label, sensitive_summary
 from ..core.colors import SUGGEST_JS
 from ..core.errors import NoteError, Problems
 from ..core.numbers import title_key
@@ -912,6 +912,9 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .lsec .card.li{margin:0 12px 8px;padding:10px 14px}.lsec .card.li .tiny{line-height:1.6;word-break:break-all}
 .lsec>.none{margin:0 16px 12px}
 .lsec .rtag{display:inline-block;font-size:11px;padding:0 7px;margin-right:6px;border-radius:99px;background:#fde7e4;color:#9f1f13;font-weight:500;word-break:keep-all}
+.lsec.caution{border-color:#f0d58a}.lsec.caution summary .n,.pill.caution{background:#fdf0d5;color:#8a5a00}
+.sensw{font-size:13px;padding:8px 12px;border-radius:10px;background:#fdf0d5;color:#8a5a00;margin:0 0 14px}.sensw a{color:inherit;text-decoration:underline}
+@media (prefers-color-scheme:dark){.lsec.caution{border-color:#5a4a1c}.lsec.caution summary .n,.pill.caution,.sensw{background:#3a3016;color:#f0cf7a}}
 .lsec .rv{margin:0 0 4px}.lsec .rfix{display:block;color:var(--mut)}
 .lsec form.rules{padding:0 16px 14px}.lsec form.rules .desc{margin:0 0 10px}.lsec form.rules .ck .pill{font-size:11px;margin-left:4px;font-style:normal;background:#fde7e4;color:#9f1f13}
 .lsec form.rules .ck{display:flex;gap:8px;align-items:flex-start;margin:0 0 10px;font-size:14px;cursor:pointer}
@@ -1709,7 +1712,7 @@ class Viewer:
         viol = _without_ignored(rep.get("violations") or {}, vault.profile.ignored_rules())
         warn = len(rep.get("broken_frontmatter") or {}) + len(viol)
         total = warn + sum(len(rep.get(k) or {}) for k in
-                           ("ghost_candidates", "duplicates", "orphans", "big_hubs", "too_common"))
+                           ("sensitive", "ghost_candidates", "duplicates", "orphans", "big_hubs", "too_common"))
         if not total:
             return '<p class="lintline"><a href="/notes/lint">볼트 점검: 살펴볼 항목 없음 ✓</a></p>'
         msg = f"고쳐야 할 노트 {warn}건 · " if warn else ""
@@ -1843,8 +1846,15 @@ class Viewer:
                 + f'<a class="gh delx" href="/notes/delete?{nq}">삭제</a>')
         no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
                    if data.get("number") else "")
+        sens = ""
+        if not vault.reject_sensitive and not path.startswith(PRIVATE + "/"):
+            kinds = vault.sensitive_kinds(data["body"])
+            if kinds:
+                sens = (f'<p class="sensw" role="note">⚠ 민감 정보로 보이는 값이 있어요: {html.escape(sensitive_summary(kinds))}. '
+                        'AI 앱도 이 값을 읽을 수 있어요. 비밀이 아니면 그대로 두셔도 돼요. '
+                        '<a href="/notes/lint#sensitive">점검 화면</a></p>')
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
-                f'<h1 class="title">{no_html}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>'
+                f'<h1 class="title">{no_html}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{sens}'
                 + (f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
                    if props else "")
                 + f'<article class="body">{rendered}</article></div>')

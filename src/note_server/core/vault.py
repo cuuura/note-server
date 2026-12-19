@@ -321,13 +321,25 @@ class Vault:
             self._hashes = (m, frozenset(x.strip() for x in p.read_text(encoding="utf-8").splitlines() if x.strip()))
         return self._hashes[1]
 
+    def _check_allow(self) -> frozenset[str]:
+        known = self._known_hashes()
+        return frozenset(self.mask_allow | {x[6:] for x in known if x.startswith("allow:")})
+
+    def sensitive_kinds(self, text: str) -> dict[str, int]:
+        """민감 정보로 보이는 값의 종류별 개수(값은 돌려주지 않는다). 저장은 막지 않을 때 경고로 보인다."""
+        from ..masking import detect
+
+        out: dict[str, int] = {}
+        for f in detect(text, allow=self._check_allow()):
+            out[f.kind] = out.get(f.kind, 0) + 1
+        return out
+
     def problems(self, note: Note) -> list[NoteError]:
         """저장할 때 막히는 문제. 공간 설정에서 무시한 규칙과 받기로 한 민감 정보는 뺀다.
         린터의 '규칙 위반'도 이것을 쓴다(저장 때와 점검 결과가 같게)."""
         known = self._known_hashes()
         # 입력 처리기가 비밀이 아니라고 뺀 값(제외 목록)은 형식 검사에서도 통과시킨다
-        allow = self.mask_allow | {x[6:] for x in known if x.startswith("allow:")}
-        errs = check_note(note, folder_titles=self._folder_titles, mask_allow=frozenset(allow))
+        errs = check_note(note, folder_titles=self._folder_titles, mask_allow=self._check_allow())
         ignored = self.profile.ignored_rules()
         if ignored:
             errs = [e for e in errs if e.code not in ignored]

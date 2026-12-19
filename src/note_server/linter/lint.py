@@ -236,6 +236,16 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
                               **({"fix": e.fix} if e.fix else {})})
             violations[d.rel] = items
 
+    # 민감 정보: 저장 때 막지 않는 설정(기본)이면 위반 대신 경고로 따로 보인다. 값은 남기지 않고 종류·개수만.
+    sensitive = {}
+    if not vault.reject_sensitive:
+        for d in docs:
+            if d.folder in {PRIVATE, META} or not d.note:
+                continue
+            kinds = vault.sensitive_kinds(d.text)
+            if kinds:
+                sensitive[d.rel] = kinds
+
     orphans = [
         d.rel for d in docs
         if d.note and d.folder not in SKIP_FOLDERS | {HUBS}
@@ -263,6 +273,7 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
     res.report = {
         "broken_frontmatter": {d.rel: d.error for d in docs if d.error},
         "violations": violations,
+        "sensitive": sensitive,
         "ghost_candidates": {k: sorted(v) for k, v in ghosts.items() if len(v) >= opts.ghost_min},
         "ghosts": {k: len(v) for k, v in ghosts.items()},
         "orphans": orphans,
