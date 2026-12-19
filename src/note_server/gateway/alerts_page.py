@@ -17,6 +17,7 @@ import time
 from datetime import datetime
 from urllib.parse import quote
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
@@ -36,6 +37,19 @@ def device_label(ua: str) -> str:
     br = next((n for k, n in (("Edg/", "Edge"), ("SamsungBrowser", "삼성 인터넷"), ("Firefox", "Firefox"),
                                ("Chrome", "Chrome"), ("Safari", "Safari")) if k in ua), "브라우저")
     return f"{os_} · {br}"
+
+
+def _code_ko(code: int) -> str:
+    """푸시 서버 응답을 사람 말로."""
+    if 200 <= code < 300:
+        return "전달됨"
+    if code in (404, 410):
+        return "구독이 끝나 해제함(다시 켜 주세요)"
+    if code == 0:
+        return "푸시 서버에 연결 못 함"
+    if code in (401, 403):
+        return f"푸시 서버가 거절({code})"
+    return f"실패({code})"
 
 
 def _when(ts: float, now: float, tz=None) -> str:
@@ -98,7 +112,9 @@ class AlertsPage:
             f'<input type="hidden" name="sub" value="{s.id}"><button class="gh" name="action" value="unsub">해제</button>'
             '</form></div>' for s in mine)
         test = (f'<form method="post" action="/alerts" class="acts"><input type="hidden" name="csrf" value="{csrf}">'
-                '<button class="gh" name="action" value="test">등록한 기기로 시험 알림</button></form>') if mine else ""
+                '<button class="gh" name="action" value="test" data-busy="시험 알림 보내는 중이에요">등록한 기기로 시험 알림</button>'
+                '</form><p class="tiny">‘전달됨’인데 휴대폰에 안 뜨면: 휴대폰 설정에서 Chrome(또는 설치한 앱)의 알림이 '
+                '켜져 있는지, 방해 금지 모드가 아닌지 확인해 주세요.</p>') if mine else ""
         return (f'<div id="pushbox" class="card" data-csrf="{csrf}" data-key="{self.store.public_key()}">'
                 '<div class="row"><b>이 기기</b><span id="pushstate" class="tiny">확인 중…</span></div>'
                 '<p id="pushhint" class="sm" hidden></p>'
@@ -133,7 +149,8 @@ class AlertsPage:
             if not self.r._check_csrf(sid, form):
                 notice = '<p class="flash err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
             else:
-                msg, go = self._act(user, form)
+                # 푸시 발송·볼트 쓰기는 기기마다 최대 20초 걸릴 수 있어 이벤트 루프를 막지 않게 따로 돌린다
+                msg, go = await run_in_threadpool(self._act, user, form)
                 if go:
                     return RedirectResponse(go, status_code=303)
                 if not msg.startswith("!"):
@@ -174,7 +191,10 @@ class AlertsPage:
                 + '><summary>알림 받을 기기</summary>' + self._devices(user, csrf, now) + '</details>'
                 + '<details class="lsec asec"><summary>알림 설정</summary>' + self._quiet(user, csrf) + '</details>'
                 + sec("이전 기록", old, unread_=False)
-                + '</div><script src="/notes/push.js" defer></script>')
+                + '</div><div class="busy" id="pushbusy" hidden role="status" aria-live="polite"><div class="bx">'
+                '<span class="spin" aria-hidden="true"></span><b class="bt">처리 중이에요</b>'
+                '<p class="bm">잠시만 기다려 주세요.</p></div></div>'
+                '<script src="/notes/push.js" defer></script>')
         return self.r.ui(request, user, "알림", main, tab="alerts")
 
     def _act(self, user, form) -> tuple[str, str]:
@@ -201,9 +221,10 @@ class AlertsPage:
             return ("기기 해제" if n else "!이미 해제된 기기입니다."), ""
         if action == "test":
             r = send_test_message(self.store, space, user.username)
+            each = ", ".join(f"{label}: {_code_ko(code)}" for label, code in r.details)
             if not r.ok:
-                return f"!시험 알림을 보내지 못했습니다(실패 {r.failed}, 끝난 구독 {r.gone}).", ""
-            return f"시험 알림을 보냈습니다({r.ok}대)", ""
+                return f"!시험 알림을 보내지 못했습니다 — {each or '등록한 기기 없음'}", ""
+            return f"시험 알림을 보냈습니다 — {each}", ""
         try:
             aid = int(str(form.get("id", "")))
         except ValueError:

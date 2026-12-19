@@ -37,7 +37,7 @@ def test_encrypt_roundtrip_and_vapid(tmp_path):
     sid = store.subscribe("main", "me", sub, "아이폰 · Safari")
     fake = FakePush()
     r = store.broadcast("main", {"title": "t", "body": "본문", "task": "50-schedule/A.md"}, post=fake)
-    assert r.ok == 1 and r.status == "sent"
+    assert r.ok == 1 and r.status == "sent" and r.details == [("아이폰 · Safari", 201)]
     url, body, headers = fake.sent[0]
     msg = json.loads(decrypt(body, key, sub["keys"]["auth"]))
     assert msg["body"] == "본문" and store.verify(msg["token"])["p"] == "50-schedule/A.md"
@@ -149,6 +149,7 @@ def test_manifest_and_sw(vault, tmp_path):
     assert sw.headers["service-worker-allowed"] == "/" and "showNotification" in sw.text
     assert c.get("/notes/icon-192.png").headers["content-type"] == "image/png"
     assert c.get("/notes/push.js").status_code == 200
+    assert "renotify" in sw.text  # 같은 tag(시험 알림 등)가 떠 있어도 다시 울린다
 
 
 def test_mcp_snooze(vault, full, tmp_path):

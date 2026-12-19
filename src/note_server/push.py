@@ -18,7 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
 from typing import Any
@@ -100,6 +100,7 @@ class SendResult:
     ok: int = 0
     failed: int = 0
     gone: int = 0
+    details: list[tuple[str, int]] = field(default_factory=list)  # (기기 이름, 상태 코드). 0은 연결 실패
 
     @property
     def status(self) -> str:
@@ -254,6 +255,7 @@ class PushStore:
             if message.get("task"):
                 msg["token"] = self.sign({"s": space, "u": s.username, "p": message["task"]})
             code = self.send(s, msg, urgency=urgency, post=post)
+            res.details.append((s.label or "기기", code))
             if 200 <= code < 300:
                 res.ok += 1
             elif code in (404, 410):
@@ -365,4 +367,4 @@ def snooze_until(choice: str, now: datetime, morning: dtime = dtime(9, 0)) -> da
 def send_test_message(store: PushStore, space: str, username: str | None = None, post=http_post) -> SendResult:
     only = store.subs(space, username) if username else None
     return store.broadcast(space, {"title": "✅ 알림 시험", "body": "이 기기로 일정 알림이 옵니다.", "url": "/alerts",
-                                   "tag": "test"}, urgency="high", post=post, only=only)
+                                   "tag": "test", "renotify": True}, urgency="high", post=post, only=only)

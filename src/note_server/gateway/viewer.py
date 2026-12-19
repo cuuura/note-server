@@ -616,6 +616,8 @@ self.addEventListener('push', e => {
   try { d = e.data ? e.data.json() : {}; } catch (_) { d = {title: '알림', body: e.data ? e.data.text() : ''}; }
   const opts = {body: d.body || '', tag: d.tag || undefined, icon: '/notes/icon-192.png', badge: '/notes/badge-96.png',
     data: {url: d.url || '/alerts', token: d.token || ''}};
+  // 같은 tag 알림이 이미 떠 있으면 조용히 바뀌기만 한다(시험 알림을 두 번째 누르면 반응이 없어 보임) → 다시 울리게
+  if (d.tag) opts.renotify = true;
   if (d.token) opts.actions = [{action: 'done', title: '완료'}, {action: 'later', title: '1시간 뒤'}];
   e.waitUntil(self.registration.showNotification(d.title || '알림', opts)
     .catch(() => { delete opts.actions; return self.registration.showNotification(d.title || '알림', opts); }));
@@ -3079,6 +3081,20 @@ VIEWER_JS = r"""'use strict';
 # 알림함의 '이 기기에서 알림 받기'. 아이폰은 홈 화면에 추가한 웹앱에서만 된다.
 PUSH_JS = r"""'use strict';
 (function () {
+  // 로딩 가림막: 알림 켜기·끄기·시험 알림·기기 해제 등 서버를 기다리는 동안 덮어 두 번 누르지 않게 한다
+  const busy = document.getElementById('pushbusy');
+  function mask(t, m) {
+    if (!busy) return;
+    busy.querySelector('.bt').textContent = t || '처리 중이에요';
+    busy.querySelector('.bm').textContent = m || '잠시만 기다려 주세요.';
+    busy.hidden = false;
+  }
+  function unmask() { if (busy) busy.hidden = true; }
+  window.addEventListener('pageshow', unmask);  // 뒤로 가기로 돌아왔을 때 남아 있지 않게
+  document.querySelectorAll('.alerts form').forEach(f => f.addEventListener('submit', e => {
+    const b = e.submitter;
+    mask(b && b.dataset.busy, b && b.value === 'test' ? '등록한 기기마다 푸시 서버로 보내고 있어요.' : '');
+  }));
   const box = document.getElementById('pushbox');
   if (!box) return;
   const st = document.getElementById('pushstate'), hint = document.getElementById('pushhint');
@@ -3120,26 +3136,32 @@ PUSH_JS = r"""'use strict';
   }
   on.addEventListener('click', async () => {
     on.disabled = true;
+    let ok = false;
     try {
       const perm = await Notification.requestPermission();
       if (perm !== 'granted') { await refresh(); return; }
+      mask('알림 켜는 중이에요', '이 기기를 푸시 서버에 등록하고 있어요. 휴대폰은 몇 초 걸릴 수 있어요.');
       const r = await reg();
       let sub = await r.pushManager.getSubscription();
       if (!sub) sub = await r.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: keyBytes(key)});
       await post('/push/subscribe', {subscription: sub.toJSON()});
+      ok = true;
       location.reload();
     } catch (e) { say('켜지 못했어요', String(e && e.message || e)); }
-    finally { on.disabled = false; }
+    finally { on.disabled = false; if (!ok) unmask(); }
   });
   off.addEventListener('click', async () => {
     off.disabled = true;
+    let ok = false;
+    mask('알림 끄는 중이에요');
     try {
       const r = await reg();
       const sub = await r.pushManager.getSubscription();
       if (sub) { await post('/push/unsubscribe', {endpoint: sub.endpoint}); await sub.unsubscribe(); }
+      ok = true;
       location.reload();
     } catch (e) { say('끄지 못했어요', String(e && e.message || e)); }
-    finally { off.disabled = false; }
+    finally { off.disabled = false; if (!ok) unmask(); }
   });
   refresh().catch(e => say('확인하지 못했어요', String(e && e.message || e)));
 })();
