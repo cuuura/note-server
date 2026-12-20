@@ -876,6 +876,7 @@ class IntakeApp(SecretWorkshop):
             Route("/collect/secret/new", self.ws_new, methods=["POST"]),
             Route("/collect/secret/edit", self.ws_edit, methods=["GET"]),
             Route("/collect/secret/save", self.ws_save, methods=["POST"]),
+            Route("/collect/secret/ai", self.ws_ai, methods=["POST"]),
             Route("/collect/secret/action", self.ws_action, methods=["POST"]),
             Route("/collect/secret.js", self.ws_script, methods=["GET"]),
         ])
@@ -955,6 +956,7 @@ class IntakeRouter:
             Route("/collect/secret/new", r("ws_new"), methods=["POST"]),
             Route("/collect/secret/edit", r("ws_edit"), methods=["GET"]),
             Route("/collect/secret/save", r("ws_save"), methods=["POST"]),
+            Route("/collect/secret/ai", r("ws_ai"), methods=["POST"]),
             Route("/collect/secret/action", r("ws_action"), methods=["POST"]),
             Route("/collect/secret.js", r("ws_script"), methods=["GET"]),
         ])

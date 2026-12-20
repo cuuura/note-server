@@ -339,3 +339,47 @@ class LocalChecker:
                 if isinstance(n, int) and start <= n < start + len(batch):
                     out[n] = str(it.get("reason", ""))[:100]
         return out
+
+    def edit(self, instruction: str, body: str, values: list[tuple[str, str]]) -> list[dict]:
+        """비밀 노트 편집 목록(EDIT_PROMPT). 본문과 값은 집 안 로컬 AI에게만 간다."""
+        lines = "\n".join(f"{i}| {ln}" for i, ln in enumerate(body.splitlines(), 1)) or "(비어 있음)"
+        vals = ("지금 마스킹 사전(kind: value):\n" + "\n".join(f"- {k}: {v}" for k, v in values) + "\n") if values else ""
+        prompt = EDIT_PROMPT.format(values=vals, lines=lines, instruction=instruction.strip()[:2000])
+        return self._chat(prompt, EDIT_SCHEMA)
+
+
+EDIT_PROMPT = """너는 집 안 PC에서만 도는 비밀 노트 편집 도우미다. 사람의 지시대로 아래 비밀 노트를 고치는 '편집 목록'을 만들어라.
+글 전체를 다시 쓰지 말고, 바꿀 곳만 편집 항목으로 낸다. 지시와 상관없는 줄·값은 절대 건드리지 마라.
+편집 항목(op):
+- replace: line 번호의 줄을 text로 바꾼다.
+- insert_after: line 번호의 줄 다음에 text를 넣는다(맨 앞에 넣으려면 line 0). 여러 줄이면 text에 줄바꿈을 넣는다.
+- delete: line 번호의 줄을 지운다.
+- add_value: 마스킹 사전에 값을 더한다(kind, value, label). 새 비밀번호·IP·계정 등.
+- remove_value: 마스킹 사전에서 값을 뺀다(value). 바뀐 비밀번호의 예전 값 등. 예전 값은 서버가 '옛 값'으로 계속 가린다.
+- note: 무엇을 고쳤는지 한 줄 요약(text). 항목 하나만.
+kind는 ip, account, password, id, key, conn 중 하나.
+값은 글자 그대로 옮겨라. 지시에 없는 값을 지어내지 마라. 할 수 없는 지시면 note 하나만 내고 이유를 적어라.
+{values}
+노트 본문(줄 번호| 내용):
+{lines}
+
+지시:
+{instruction}
+"""
+
+EDIT_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["replace", "insert_after", "delete", "add_value", "remove_value", "note"]},
+            "line": {"type": "integer"},
+            "text": {"type": "string"},
+            "kind": {"type": "string"},
+            "value": {"type": "string"},
+            "label": {"type": "string"},
+        },
+        "required": ["op"]}}},
+    "required": ["items"],
+}
+EDIT_LIMIT = 12000  # 문맥 8192 토큰 안에 지시·본문·답이 다 들어가게(한국어 기준 대략)

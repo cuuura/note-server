@@ -203,3 +203,81 @@ def test_llm_url_must_be_private():
             check_local_url(bad)
     with pytest.raises(ValueError):
         LocalChecker("http://8.8.8.8:11434", "m")
+
+
+class _EditAI:
+    """편집 지시에 정해진 편집 목록을 주는 가짜 로컬 모델."""
+
+    def __init__(self, items, down=False):
+        self.items, self.down, self.seen = items, down, []
+
+    def __call__(self, req, timeout=None):
+        from .test_migrate import _Resp
+
+        if self.down:
+            raise OSError("connection refused")
+        body = json.loads(req.data)
+        self.seen.append(body["messages"][0]["content"])
+        return _Resp({"message": {"content": json.dumps({"items": self.items})}})
+
+
+def test_apply_edits_unit():
+    from note_server.intake.workshop import apply_edits
+
+    r = apply_edits("a\nb\nc", [("password", "old1"), ("ip", "10.0.0.1")], [
+        {"op": "replace", "line": 2, "text": "B"}, {"op": "delete", "line": 3}, {"op": "insert_after", "line": 0,
+                                                                              "text": "top"},
+        {"op": "add_value", "kind": "password", "value": "new1", "label": "새 비번"},
+        {"op": "remove_value", "value": "old1"}, {"op": "replace", "line": 99, "text": "x"},
+        {"op": "note", "text": "비번 교체"}])
+    assert r["body"] == "top\na\nB" and r["summary"] == "비번 교체" and r["skipped"] == 1 and r["gone"] == 1
+    assert ("password", "new1") in r["values"] and ("password", "old1") not in r["values"]
+    assert r["new"] == [("password", "new1", "새 비번")]
+
+
+def test_ai_edit_proposal_then_apply(vault, tmp_path):
+    from note_server.masking.llm import LocalChecker
+
+    app, _ = _app(vault, tmp_path)
+    fake = _EditAI([{"op": "add_value", "kind": "password", "value": "Zz9!new", "label": "WAS 관리자 비밀번호"},
+                    {"op": "insert_after", "line": 1, "text": "- 비밀번호 교체 2026-12-20"},
+                    {"op": "note", "text": "비밀번호를 추가했어요"}])
+    app.checker = LocalChecker("http://pc:11434", "m", opener=fake)
+    c = _client(app)
+    page, ver, csrf = _edit(c)
+    assert "로컬 AI에게 시키기" in page.text
+    p = tmp_path / "private" / f"{NOTE}.md"
+    before = p.read_text(encoding="utf-8")
+    r = c.post("/collect/secret/ai", content=json.dumps({"title": NOTE, "version": ver,
+                                                        "instruction": "관리자 비밀번호 Zz9!new 추가해 줘"}),
+               headers={"X-CSRF": csrf, "Content-Type": "application/json"})
+    d = r.json()
+    assert r.status_code == 200 and d["changed"] and d["summary"] == "비밀번호를 추가했어요", d
+    assert "비밀번호 교체" in d["diff"] and ["password", "Zz9!new"] in d["values"]
+    assert p.read_text(encoding="utf-8") == before  # 제안만, 아직 저장 안 함
+    assert "10.20.3.15" in fake.seen[0]  # 값은 로컬 AI에만 간다
+    # 반영 = 제안 그대로 저장
+    r = _save(c, csrf, title=NOTE, version=ver, body=d["body"], values=d["values"], new=d["added"], via="ai")
+    assert r.json()["ok"] and "ok=ai" in r.json()["url"]
+    text = p.read_text(encoding="utf-8")
+    assert "Zz9!new" in text and "- 비밀번호 교체 2026-12-20" in text
+    log = (tmp_path / "private" / ".changes.jsonl").read_text(encoding="utf-8")
+    assert "로컬 AI 제안 반영" in log and "Zz9!new" not in log
+
+
+def test_ai_edit_down_or_missing(vault, tmp_path):
+    from note_server.masking.llm import LocalChecker
+
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    page, ver, csrf = _edit(c)
+    assert "로컬 AI에게 시키기" not in page.text  # 로컬 AI가 없으면 칸도 없다
+
+    def ask():
+        return c.post("/collect/secret/ai", content=json.dumps({"title": NOTE, "version": ver, "instruction": "정리"}),
+                      headers={"X-CSRF": csrf, "Content-Type": "application/json"})
+
+    assert ask().status_code == 503
+    app.checker = LocalChecker("http://pc:11434", "m", opener=_EditAI([], down=True))
+    r = ask()
+    assert r.status_code == 503 and "바깥 AI로는 보내지 않았어요" in r.json()["error"]

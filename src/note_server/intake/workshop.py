@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import difflib
 import hmac
 import html
 import json
@@ -30,7 +31,8 @@ from starlette.responses import (
 from ..core.errors import NoteError
 from ..core.note import version_hash
 from ..core.schema import META, PRIVATE
-from ..masking.mask import DICT_KINDS
+from ..masking.llm import EDIT_LIMIT, CheckFailed, interactive
+from ..masking.mask import DICT_KINDS, norm
 from ..masking.private import EXCLUDE, OLD, RESERVED, UNSORTED, _vals
 
 KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키·인증서",
@@ -64,8 +66,75 @@ font-size:14px;width:100%;box-sizing:border-box}.ws-vals td.k{width:8.5em}.ws-va
 #ws-form.busy .pri{opacity:.6;pointer-events:none}#ws-form .wsdot{display:none;color:var(--draft-fg);font-size:16px;vertical-align:middle}#ws-form.dirty .wsdot{display:inline}
 #sedit{background:var(--card);border-radius:10px}#sedit .toastui-editor-defaultUI{border-color:var(--line);border-radius:10px}
 .ws-hint{font-size:12px;color:var(--mut);margin:4px 0 10px}
+.ws-diff{font:13px/1.5 ui-monospace,monospace;border:1px solid var(--line);border-radius:8px;padding:6px 0;
+background:var(--card);overflow-x:auto;white-space:pre}.ws-diff div{padding:0 10px}.ws-diff .add{background:var(--ok-bg)}
+.ws-diff .del{background:#fde7e4;color:#9f1f13}.ws-diff .hunk{color:var(--mut)}.ws-ai-warn{color:#9f1f13;font-size:13px;margin:4px 0}
+#ws-ai textarea{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:8px;
+background:var(--card);color:inherit;font:inherit;font-size:14px}.ws-ai-sum{font-weight:600;margin:10px 0 4px}
 .ws-blur{filter:blur(4px)}.ws-blur:hover,.ws-blur:focus{filter:none}#ws-decl{padding:10px;border:1px solid var(--line);border-radius:10px}#ws-decl[hidden]{display:none}
 </style>"""
+
+
+def apply_edits(body: str, values: list[tuple[str, str]], items: list[dict]) -> dict:
+    """로컬 AI의 편집 목록을 본문·값에 얹는다. 잘못된 항목(없는 줄·종류)은 버리고 알린다.
+
+    돌려줌: body, values, new(새 값의 (종류, 값, 설명)), summary, skipped, gone(사라지는 값 수).
+    """
+    lines = body.splitlines()
+    n = len(lines)
+    repl: dict[int, str] = {}
+    dels: set[int] = set()
+    ins: dict[int, list[str]] = {}
+    vals = list(values)
+    new: list[tuple[str, str, str]] = []
+    summary, skipped = "", 0
+    for it in items:
+        op = it.get("op")
+        line = it.get("line")
+        text = str(it.get("text", ""))
+        if op == "note":
+            summary = summary or text.strip()[:300]
+        elif op in ("replace", "delete") and isinstance(line, int) and 1 <= line <= n:
+            if op == "delete":
+                dels.add(line)
+            else:
+                repl[line] = text.rstrip("\n")
+        elif op == "insert_after" and isinstance(line, int) and 0 <= line <= n:
+            ins.setdefault(line, []).extend(text.rstrip("\n").split("\n"))
+        elif op == "add_value" and it.get("kind") in DICT_KINDS and str(it.get("value", "")).strip():
+            v = str(it["value"]).strip()
+            if all(norm(v) != norm(x) for _, x in vals):
+                vals.append((it["kind"], v))
+                new.append((it["kind"], v, str(it.get("label", "")).strip()[:60]))
+        elif op == "remove_value" and str(it.get("value", "")).strip():
+            v = norm(str(it["value"]))
+            before = len(vals)
+            vals = [(k, x) for k, x in vals if norm(x) != v]
+            skipped += before == len(vals)
+        else:
+            skipped += 1
+    out = list(ins.get(0, []))
+    for i, ln in enumerate(lines, 1):
+        if i not in dels:
+            out.append(repl.get(i, ln))
+        out.extend(ins.get(i, []))
+    new_body = "\n".join(out)
+    kept = {norm(x) for _, x in vals}
+    gone = [x for _, x in values if norm(x) not in kept]
+    return {"body": new_body, "values": vals, "new": new, "summary": summary, "skipped": skipped, "gone": len(gone)}
+
+
+def diff_html(old: str, new: str) -> str:
+    rows = []
+    for ln in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=1):
+        if ln.startswith(("---", "+++")):
+            continue
+        cls = "add" if ln.startswith("+") else "del" if ln.startswith("-") else "hunk" if ln.startswith("@@") else ""
+        if cls == "hunk":
+            rows.append('<div class="hunk">…</div>')
+        else:
+            rows.append(f'<div class="{cls}"><b>{"+" if cls == "add" else "−" if cls == "del" else " "}</b> {_esc(ln[1:])}</div>')
+    return "".join(rows) or '<div class="hunk">본문은 그대로예요.</div>'
 
 
 class SecretWorkshop:
@@ -175,6 +244,7 @@ class SecretWorkshop:
                "merged": "합쳤어요. 볼트의 링크도 이 노트로 고쳤어요.",
                "restored": "그 버전으로 되돌렸어요. 그사이 생긴 값은 옛 값으로 남아 계속 가려져요.",
                "saved": "저장했어요.",
+               "ai": "로컬 AI 제안을 반영했어요. 잘못됐으면 아래 '이전 버전'에서 되돌릴 수 있어요.",
                "declassified": "비밀에서 뺐어요. 제외 목록에 이유와 함께 남았어요."}.get(request.query_params.get("ok", ""), "")
         rows = []
         if not logic:
@@ -252,7 +322,20 @@ class SecretWorkshop:
                 ' · Ctrl+S로 저장 · 이 화면은 기기에 사본을 남기지 않아요.</p>'
                 f'{flash}<div id="ws-msg" class="flash" hidden></div>{vals}'
                 '<section class="ws-sec"><h2>본문</h2>'
-                f'<textarea id="sedit-src" hidden>{_esc(body)}</textarea><div id="sedit"></div></section></form>'
+                f'<textarea id="sedit-src" hidden>{_esc(body)}</textarea><div id="sedit"></div></section>'
+                + ('<section class="ws-sec" id="ws-ai"><h2>로컬 AI에게 시키기</h2>'
+                   '<p class="ws-hint">집 안 PC의 로컬 AI에게만 보내요. 바깥 AI로는 가지 않아요. AI는 고칠 곳만 제안하고, '
+                   '\'반영\'을 눌러야 저장돼요.</p>'
+                   '<textarea id="ws-ai-q" rows="3" maxlength="2000" placeholder="예: 운영 WAS 관리자 비밀번호가 바뀌었어, 새 값은 … / '
+                   '접속 정보를 표로 정리해 줘 / 이 SQL에 단계별 주석 달아 줘"></textarea>'
+                   '<div class="ws-row" style="margin-top:6px"><button type="button" class="gh" id="ws-ai-go">제안 받기</button>'
+                   '<span class="ws-hint" id="ws-ai-st" style="margin:0"></span></div>'
+                   '<div id="ws-ai-out" hidden><p class="ws-ai-sum"></p><ul class="ws-ai-warn"></ul>'
+                   '<p class="ws-ai-add"></p><div class="ws-diff"></div>'
+                   '<div class="ws-row" style="margin-top:8px"><button type="button" class="pri" id="ws-ai-ok">반영</button>'
+                   '<button type="button" class="gh" id="ws-ai-no">버리기</button></div></div></section>'
+                   if self.checker is not None else "")
+                + '</form>'
                 '<form id="ws-decl-f" method="post" action="/collect/secret/action"></form>'
                 f'{manage}'
                 + (f'<section class="ws-sec"><h2>이전 버전</h2><ul class="ws-log">{ver_items}</ul></section>' if ver_items else "")
@@ -292,6 +375,7 @@ class SecretWorkshop:
             values = d.get("values")
             vals = None if values is None else [(str(k), str(v)) for k, v, *_ in values]
             new_lines = [(str(k), str(v), str(lb)) for k, v, lb in d.get("new", [])]
+            via_ai = d.get("via") == "ai"
         except (ValueError, KeyError, TypeError):
             return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
         if title == EXCLUDE:
@@ -300,15 +384,70 @@ class SecretWorkshop:
             if body is None:
                 body = self.private.load(title)[1]
             r = await run_in_threadpool(self.private.save, user.username, title, values=vals, body=body,
-                                        expect=version, new_lines=new_lines)
+                                        expect=version, new_lines=new_lines,
+                                        action="로컬 AI 제안 반영" if via_ai else "편집")
         except NoteError as e:
             code = {"conflict": 409, "not_found": 404}.get(e.code, 400)
             if e.code == "conflict":
                 return JSONResponse({"error": e.message + " 고친 내용을 복사해 두고 새로 고침해서 다시 고쳐 주세요."},
                                     status_code=409)
             return JSONResponse({"error": e.message}, status_code=code)
-        return JSONResponse({"ok": True, "url": _q(title) + "&ok=saved", "version": r["version"]},
+        return JSONResponse({"ok": True, "url": _q(title) + ("&ok=ai" if via_ai else "&ok=saved"), "version": r["version"]},
                             headers={"Cache-Control": "no-store"})
+
+    # --- 로컬 AI에게 시키기(제안만 받는다. 반영은 사람이 저장으로) ---
+    async def ws_ai(self, request: Request) -> Response:
+        from .app import _csrf, _sid
+        user = self._ws_user(request)
+        if not user:
+            return JSONResponse({"error": "로그인이 풀렸어요."}, status_code=401)
+        sid = _sid(self.accounts, request)
+        if not hmac.compare_digest(request.headers.get("X-CSRF", ""), _csrf(sid)):
+            return JSONResponse({"error": "요청이 만료됐어요. 새로 고침해 주세요."}, status_code=403)
+        try:
+            d = json.loads(await request.body())
+            title, version, instruction = str(d["title"]), str(d["version"]), str(d["instruction"]).strip()
+        except (ValueError, KeyError, TypeError):
+            return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
+        if not instruction:
+            return JSONResponse({"error": "무엇을 고칠지 적어 주세요."}, status_code=400)
+        if self.checker is None:
+            return JSONResponse({"error": "로컬 AI가 설정되지 않았어요(NOTE_LLM_URL). 바깥 AI로는 보내지 않아요."},
+                                status_code=503)
+        try:
+            props, body, ver = self.private.load(title)
+        except NoteError as e:
+            return JSONResponse({"error": e.message}, status_code=404)
+        if ver != version:
+            return JSONResponse({"error": "편집을 연 뒤에 이 비밀 노트가 바뀌었어요. 새로 고침해 주세요."}, status_code=409)
+        logic = props.get("type") == "logic"
+        values = [] if logic else [(k, v) for k in DICT_KINDS for v in _vals(props, k)]
+        if len(body) + sum(len(v) for _, v in values) > EDIT_LIMIT:
+            return JSONResponse({"error": "노트가 길어서 로컬 AI가 한 번에 볼 수 없어요. 직접 고치거나 노트를 나눠 주세요."},
+                                status_code=413)
+
+        def run() -> list[dict]:
+            with interactive():
+                return self.checker.edit(instruction, body, values)
+
+        try:
+            items = await run_in_threadpool(run)
+        except CheckFailed:
+            return JSONResponse({"error": "로컬 AI가 응답하지 않아요(PC가 꺼져 있을 수 있어요). 바깥 AI로는 보내지 않았어요."},
+                                status_code=503)
+        r = apply_edits(body, values, items)
+        warn = []
+        if r["gone"]:
+            warn.append(f"값 {r['gone']}개가 사전에서 빠져요(옛 값으로 남아 계속 가려져요).")
+        if r["skipped"]:
+            warn.append(f"로컬 AI가 낸 편집 {r['skipped']}개는 맞지 않아 버렸어요.")
+        changed = r["body"] != body or r["values"] != values
+        return JSONResponse({
+            "ok": True, "changed": changed, "summary": r["summary"], "warn": warn,
+            "diff": diff_html(body, r["body"]),
+            "added": [[k, v, lb] for k, v, lb in r["new"]], "gone": r["gone"],
+            "body": r["body"], "values": None if logic else [[k, v] for k, v in r["values"]],
+        }, headers={"Cache-Control": "no-store"})
 
     # --- 이름 바꾸기·합치기·지우기·되돌리기 ---
     async def ws_action(self, request: Request) -> Response:
@@ -509,6 +648,55 @@ WORKSHOP_JS = r"""'use strict';
     busy = false; form.classList.remove('busy');
   }
   form.addEventListener('submit', e => { e.preventDefault(); save(); });
+  // 로컬 AI에게 시키기: 제안(본문·값)을 받아 차이를 보이고, '반영'을 누르면 그대로 저장한다
+  const aiGo = document.getElementById('ws-ai-go');
+  if (aiGo) {
+    const q = document.getElementById('ws-ai-q'), st = document.getElementById('ws-ai-st');
+    const out = document.getElementById('ws-ai-out');
+    let prop = null, t0 = 0, tick = null;
+    aiGo.addEventListener('click', async () => {
+      if (busy) return;
+      if (dirty) { st.textContent = '직접 고친 내용을 먼저 저장하거나 새로 고침해서 버려 주세요.'; return; }
+      if (!q.value.trim()) { st.textContent = '무엇을 고칠지 적어 주세요.'; q.focus(); return; }
+      busy = true; aiGo.disabled = true; out.hidden = true; prop = null; t0 = Date.now();
+      st.textContent = '로컬 AI가 생각하는 중…';
+      tick = setInterval(() => { st.textContent = '로컬 AI가 생각하는 중… ' + Math.floor((Date.now() - t0) / 1000) + '초'; }, 1000);
+      try {
+        const r = await fetch('/collect/secret/ai', {method: 'POST', credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json', 'X-CSRF': form.dataset.csrf},
+          body: JSON.stringify({title: form.dataset.title, version: form.dataset.version, instruction: q.value})});
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) { st.textContent = d.error || ('제안을 받지 못했어요 (' + r.status + ')'); }
+        else if (!d.changed) { st.textContent = (d.summary ? d.summary + ' · ' : '') + '바꿀 곳이 없다고 해요.'; }
+        else {
+          st.textContent = ''; prop = d;
+          out.querySelector('.ws-ai-sum').textContent = d.summary || '로컬 AI 제안';
+          const w = out.querySelector('.ws-ai-warn'); w.textContent = '';
+          d.warn.forEach(x => { const li = document.createElement('li'); li.textContent = x; w.append(li); });
+          const add = out.querySelector('.ws-ai-add');
+          add.textContent = d.added.length ? '새 값: ' + d.added.map(a => (a[2] || a[0]) + ' ' + '●'.repeat(Math.min(a[1].length, 8))).join(', ') : '';
+          out.querySelector('.ws-diff').innerHTML = d.diff;  // 서버가 이스케이프한 차이
+          out.hidden = false;
+        }
+      } catch (e) { st.textContent = '서버에 닿지 못했어요.'; }
+      clearInterval(tick); busy = false; aiGo.disabled = false;
+    });
+    document.getElementById('ws-ai-no').addEventListener('click', () => { out.hidden = true; prop = null; });
+    document.getElementById('ws-ai-ok').addEventListener('click', async () => {
+      if (!prop || busy) return;
+      busy = true; form.classList.add('busy');
+      try {
+        const r = await fetch('/collect/secret/save', {method: 'POST', credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json', 'X-CSRF': form.dataset.csrf},
+          body: JSON.stringify({title: form.dataset.title, version: form.dataset.version, body: prop.body,
+                                values: prop.values, new: prop.added, via: 'ai'})});
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.ok) { dirty = false; location.href = d.url; return; }
+        st.textContent = d.error || ('반영하지 못했어요 (' + r.status + ')');
+      } catch (e) { st.textContent = '서버에 닿지 못했어요.'; }
+      busy = false; form.classList.remove('busy');
+    });
+  }
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   });

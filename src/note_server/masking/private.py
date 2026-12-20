@@ -391,7 +391,7 @@ class PrivateStore:
         return t
 
     def save(self, user: str, title: str, *, values: list[tuple[str, str]] | None, body: str, expect: str,
-             new_lines: list[tuple[str, str, str]] = ()) -> dict:
+             new_lines: list[tuple[str, str, str]] = (), action: str = "편집") -> dict:
         """사람이 고친 비밀 노트를 저장한다.
 
         values: 지금 값 목록 [(종류, 값)]. None이면 속성은 그대로(핵심 로직). 빠진 값은 old_<종류>로 옮겨 계속 가린다.
@@ -455,7 +455,7 @@ class PrivateStore:
                 parts.append(f"값 {removed}개를 옛 값으로")
             if norm(old_body) != norm(body):
                 parts.append("본문 수정")
-            self.log(user, title, "편집", ", ".join(parts) or "변경 없음")
+            self.log(user, title, action, ", ".join(parts) or "변경 없음")
             return {"title": title, "version": self.version(title), "added": added, "removed": removed}
 
     def create(self, user: str, title: str, kind: str = "secret") -> str:
