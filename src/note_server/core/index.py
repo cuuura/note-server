@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS meta (
     hubs TEXT, tags TEXT, created TEXT, updated TEXT,
     sealed INTEGER NOT NULL DEFAULT 0,
     summary TEXT,
-    number INTEGER
+    number INTEGER,
+    area TEXT
 );
 CREATE INDEX IF NOT EXISTS meta_number ON meta(number);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
@@ -90,7 +91,7 @@ class Index:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(db_path, check_same_thread=False)
         cols = [r[1] for r in self._db.execute("PRAGMA table_info(meta)")]
-        if cols and "number" not in cols:
+        if cols and "area" not in cols:
             # 색인은 캐시라 모양이 바뀌면 지우고 다시 만든다
             self._db.executescript("DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS fts;")
         self._db.executescript(_SCHEMA)
@@ -158,14 +159,16 @@ class Index:
         customer = ",".join(link_targets(pr.get("customer"))) or None
         project = ",".join(link_targets(pr.get("project"))) or None
         hubs = ",".join(link_targets(pr.get("hubs"))) or None
+        # 영역: 영역 노트는 상위 영역(parent), 다른 노트는 직접 단 area. 물려받는 영역은 core.areas가 계산한다.
+        area = (link_targets(pr.get("parent" if pr.get("type") == "area" else "area")) or [None])[0]
         self._db.execute(
-            "INSERT INTO meta VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)",
+            "INSERT INTO meta VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
             (
                 rel, st.st_mtime_ns, st.st_size, title,
                 pr.get("type"), pr.get("status"), customer, project, hubs,
                 ",".join(_as_list(pr.get("tags"))) or None,
                 str(pr.get("created") or "") or None, str(pr.get("updated") or "") or None,
-                _summary(note), _int(pr.get("number")),
+                _summary(note), _int(pr.get("number")), area,
             ),
         )
         props_text = json.dumps(
@@ -240,6 +243,8 @@ class Index:
                 pr = {}
             src: list[str] = []
             for k, v in pr.items():
+                if k in ("area", "parent"):
+                    continue  # 영역은 분류다. 그래프에 잇지 않는다(모든 노트가 '업무'에 몰리지 않게)
                 (src if k == "source" else links).extend(link_targets(v))  # 출처(원본)는 따로
             out.append({"path": path, "title": title, "type": ty, "status": st, "summary": sm or "", "links": links,
                         "src": src, "customer": link_targets(pr.get("customer")),
@@ -275,6 +280,12 @@ class Index:
             return [(t, [c for c in (cu or "").split(",") if c])
                     for t, cu in self._db.execute(q, (folder.rstrip("/") + "/%",))]
 
+    def area_rows(self) -> list[tuple[str, str, str | None, str | None, str | None, str | None]]:
+        """(경로, 제목, 종류, 직접 단 영역(영역 노트는 상위), 고객사, 프로젝트). 영역 계산용(비밀 노트 제외)."""
+        with self._lock:
+            return list(self._db.execute(
+                "SELECT path, title, type, area, customer, project FROM meta WHERE sealed=0"))
+
     def list(self, *, type: str | None = None, folder: str | None = None) -> list[dict]:
         q = "SELECT path, title, type, status, number FROM meta WHERE sealed=0"
         args: list[Any] = []
@@ -301,7 +312,9 @@ class Index:
         status: str | None = None,
         updated_after: str | None = None,
         limit: int = 10,
+        paths: set[str] | None = None,
     ) -> list[Hit]:
+        """paths를 주면 그 경로들 안에서만 찾는다(영역 필터)."""
         from .numbers import number_ref
 
         where = ["m.sealed=0"]
@@ -342,6 +355,8 @@ class Index:
             rows = self._db.execute(sql, args).fetchall()
         hits = []
         for path, title, ty, st, summary, aliases, props, body, number in rows:
+            if paths is not None and path not in paths:
+                continue
             score, matched = 0.0, set()
             for t in terms:
                 tl = t.lower()

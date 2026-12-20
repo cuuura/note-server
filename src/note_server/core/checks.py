@@ -11,6 +11,8 @@ from .note import Note, body_links, link_targets
 from .schedule import day_of, parse_remind, parse_when
 from .schema import (
     ALL_PROPS,
+    AREA_KINDS,
+    AREA_STATES,
     DATE_PROPS,
     DUE_BASES,
     MAX_TASK_LINKS,
@@ -249,6 +251,19 @@ def check_note(
         errs.append(NoteError("bad_property", f"state는 {', '.join(PROJECT_STATES)} 중 하나입니다."))
     if ntype == "task":
         errs.extend(_check_task(pr))
+    if ntype == "project" and pr.get("customer") in (None, "", []) and pr.get("area") in (None, "", []):
+        errs.append(NoteError(
+            "missing_property", "project 노트에는 customer(고객사 일) 또는 area(자사·개인 일) 중 하나가 필요합니다.",
+            fix="고객사 사업이면 customer, 회사 자체 사업이나 개인 프로젝트면 area에 영역 이름을 넣으세요.",
+            details={"property": "customer"},
+        ))
+    if ntype == "area":
+        if pr.get("kind") not in (None, "", *AREA_KINDS):
+            errs.append(NoteError("bad_property", f"영역의 kind는 {', '.join(AREA_KINDS)} 중 하나입니다.",
+                                  details={"property": "kind"}))
+        if pr.get("state") not in (None, "", *AREA_STATES):
+            errs.append(NoteError("bad_property", f"영역의 state는 {', '.join(AREA_STATES)} 중 하나입니다.",
+                                  details={"property": "state"}))
 
     # 링크 속성
     for prop, folder in spec.link_props.items():

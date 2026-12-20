@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from .vault import Vault
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-FOLDERS = ("00-inbox", "10-notes", "15-concepts", "20-projects", "25-customers", "30-hubs", "40-logs",
+FOLDERS = ("00-inbox", "05-areas", "10-notes", "15-concepts", "20-projects", "25-customers", "30-hubs", "40-logs",
            "50-schedule", "80-private", "90-meta")
 GITIGNORE = ".note-server.lock\n.tmp-*\n.obsidian/workspace*.json\n"
 

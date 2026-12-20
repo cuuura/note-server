@@ -27,6 +27,8 @@ from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
 from .risky import risky_commands
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
+from .areas import AreaSettings, AreaView
+from .areas import build as build_areas
 from .schedule_settings import ScheduleSettings, holidays_between
 from .space_profile import SpaceProfile
 from .schedule import (
@@ -79,7 +81,7 @@ def _parse(data: bytes, rel: str) -> Note:
         raise NoteError("broken_note", f"노트 형식이 깨져 읽을 수 없습니다: {rel}", details={"reason": str(e)[:200]}) from e
 
 
-TASK_EXTRA = ("priority", "category", "related", "links", "internal_due", "condition", "done_check", "due_basis",
+TASK_EXTRA = ("area", "priority", "category", "related", "links", "internal_due", "condition", "done_check", "due_basis",
               "estimated", "project", "customer")
 
 
@@ -143,11 +145,289 @@ class Vault:
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
         self.profile = SpaceProfile(self.root)  # 공간 설정: 필터 정책·작성 요령
         self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 노트 번호
+        self.area_settings = AreaSettings(self.root)  # 영역 설정: 기본 소속
+        self._areas: tuple[Any, AreaView | None] = (None, None)
         self._refs: tuple[Any, dict[str, str], dict[str, str]] = (None, {}, {})
         self._refs_lock = threading.Lock()
         self.index.sync()
         self._last_sync = time.monotonic()
         self.fill_numbers()
+
+    # --- 영역 ---
+    def areas(self) -> AreaView:
+        """영역 나무와 노트별 영역. 색인·설정이 바뀌었을 때만 다시 계산한다."""
+        key = (self.index.version(), self.area_settings.mtime())
+        cached = self._areas
+        if cached[0] == key and cached[1] is not None:
+            return cached[1]
+        view = build_areas(self.index, self.root, self.area_settings.default)
+        self._areas = (key, view)
+        return view
+
+    def _resolve_area(self, value: Any) -> str:
+        """area 값(링크 또는 이름)을 영역 노트 이름으로. 없는 영역이면 오류."""
+        view = self.areas()
+        name = (link_targets(value) or [str(value or "").strip()])[0]
+        node = view.node(name)
+        if node is None:
+            raise NoteError("unknown_area", f"없는 영역입니다: {name}",
+                            fix="get_guidelines의 vault.areas나 list_areas에 있는 이름을 쓰세요. "
+                                "새 영역은 사용자가 만들라고 할 때만 create_area로 만듭니다.")
+        return node.name
+
+    def _area_for_new(self, type: str, props: dict[str, Any], agent: Agent, filled: dict[str, Any]) -> None:
+        """새 노트의 영역을 정한다. 직접 준 값 > 프로젝트·고객사(물려받음, 파일에 안 씀) > 기본값(파일에 씀).
+        AI(full 아닌 등급)는 지난(past) 영역에 새로 쓸 수 없다."""
+        view = self.areas()
+        if not view.nodes:
+            return  # 영역을 아직 안 쓰는 볼트(첫 정리 전)
+        if type == "area":
+            return
+        if props.get("area") not in (None, "", []):
+            name = self._resolve_area(props["area"])
+            props["area"] = f"[[{name}]]"
+            how = "area"
+        else:
+            name, how = None, ""
+            for key in ("project", "customer"):
+                for t in link_targets(props.get(key)):
+                    p = self.index.path_of(t)
+                    a = view.area_of(p) if p else None
+                    if a:
+                        name, how = a, key
+                        break
+                if name:
+                    break
+            if not name:
+                work = view.node("업무")
+                if type == "hub" and work is not None:
+                    name = work.name
+                else:
+                    name = view.default_org()
+                if not name:
+                    return
+                props["area"] = f"[[{name}]]"
+                how = "default"
+        if agent.grade != "full" and view.is_past(name):
+            raise NoteError("past_area", f"'{view.path_of(name)}'은 지난 소속이라 새 노트를 쓸 수 없습니다.",
+                            fix="지금 소속이나 다른 영역을 area로 주세요(get_guidelines의 vault.areas).")
+        filled["area"] = view.path_of(name)
+        if how == "default":
+            filled["area_guessed"] = True
+            filled["area_note"] = ("영역을 정할 단서가 없어 기본값을 넣었습니다. 사용자에게 '영역 추정'으로 알리고, "
+                                   "틀렸다면 set_properties(area=...)로 고치세요.")
+        elif how in ("project", "customer"):
+            filled["area_from"] = how
+
+    def _check_new_area(self, title: str, props: dict[str, Any], agent: Agent, filled: dict[str, Any]) -> None:
+        view = self.areas()
+        from .schema import AREA_ROOTS
+
+        if title in AREA_ROOTS:
+            if props.get("parent") not in (None, "", []):
+                raise NoteError("bad_property", f"'{title}'은 최상위 영역이라 parent가 없습니다.")
+        else:
+            if props.get("parent") in (None, "", []):
+                raise NoteError("missing_property", "영역에는 parent(상위 영역)가 필요합니다.",
+                                fix=f"최상위는 {', '.join(AREA_ROOTS)}뿐입니다. 예: 회사는 parent '업무', 취미는 '개인'.")
+            parent = self._resolve_area(props["parent"])
+            props["parent"] = f"[[{parent}]]"
+            filled["area"] = view.path_of(parent) + "/" + title
+        props.setdefault("kind", "topic")
+        props.setdefault("state", "active")
+
+    AREAS_VERSION = 1
+
+    def _system_props(self, rel: str, set_: dict[str, Any], drop: tuple[str, ...], message: str) -> bool:
+        """서버 규칙에 따른 속성 변경(검증된 노트도). 잠금 안에서 부른다. 바뀌었으면 True."""
+        _, full = self._resolve(rel)
+        try:
+            note = _parse(full.read_bytes(), rel)
+        except (NoteError, OSError):
+            return False
+        before = note.render()
+        for k in drop:
+            note.properties.pop(k, None)
+        note.properties.update(set_)
+        text = note.render()
+        if text == before:
+            return False
+        self._write(rel, full, text, Agent("note-server", "full"), message)
+        return True
+
+    def ensure_areas(self) -> dict[str, Any]:
+        """영역을 처음 쓰는 볼트를 한 번 정리한다(설정 파일에 표시해 두고 다시 하지 않는다).
+        - 최상위 영역 '업무'·'개인' 노트를 만든다.
+        - 영역이 없는(직접 달지도, 물려받지도 않은) 노트에 영역을 적는다: 일정 구분이 '개인'이면 개인, 나머지는 업무.
+        - 일정 구분 '업무'·'개인'은 영역으로 옮겼으니 일정에서 빼고 구분 목록에서도 지운다."""
+        from .schema import AREA_ROOTS, AREAS
+
+        if int(self.area_settings.load().get("version") or 0) >= self.AREAS_VERSION:
+            return {"ok": True, "done": False}
+        me = Agent("note-server", "full")
+        made, tagged, untagged = [], 0, 0
+        with self._write_lock():
+            self.index.sync()
+            titles = self.index.titles()
+            for root in AREA_ROOTS:
+                if root.lower() in titles:
+                    continue
+                summary = "회사·단체 일과 업무 지식" if root == "업무" else "개인 생활·취미·공부"
+                self._create_locked(me, "area", root, {"kind": "topic", "state": "active", "summary": summary},
+                                    {}, "", message="영역 만들기")
+                made.append(root)
+            view = self.areas()
+            work = view.node("업무")
+            personal = view.node("개인")
+            # 물려주는 쪽(고객사·허브 등)을 먼저 정하고, 프로젝트, 그다음 나머지. 무리마다 영역을 다시 계산한다.
+            order = {"customer": 0, "hub": 0, "project": 1}
+            todo = sorted(self.index.list(), key=lambda m: (order.get(m["type"] or "", 2), m["path"]))
+            group = -1
+            for m in todo:
+                rel, ty = m["path"], m["type"]
+                g = order.get(ty or "", 2)
+                if g != group:
+                    group, view = g, self.areas()
+                if not ty or ty in ("area", "inbox") or rel.startswith((INBOX + "/", AREAS + "/")):
+                    continue
+                _, full = self._resolve(rel)
+                try:
+                    pr = _parse(full.read_bytes(), rel).properties
+                except (NoteError, OSError):
+                    continue
+                cat = str(pr.get("category") or "") if ty == "task" else ""
+                set_: dict[str, Any] = {}
+                if cat == "개인" and personal is not None:
+                    set_["area"] = f"[[{personal.name}]]"
+                elif view.area_of(rel) is None and work is not None:
+                    set_["area"] = f"[[{work.name}]]"
+                drop = ("category",) if cat in ("업무", "개인") else ()
+                if set_ or drop:
+                    if self._system_props(rel, set_, drop, f"영역 정리: {rel}"):
+                        tagged += bool(set_)
+                        untagged += bool(drop)
+            cats = self.sched.categories()
+            keep = [c for c in cats if c["name"] not in ("업무", "개인")]
+            if len(keep) != len(cats):
+                self.sched.set_categories(keep)
+        self.area_settings.set(version=self.AREAS_VERSION)
+        return {"ok": True, "done": True, "made": made, "area_set": tagged, "category_removed": untagged}
+
+    # --- 영역 관리(사람 화면) ---
+    def set_default_area(self, name: str) -> str:
+        """AI가 영역을 못 정한 업무 노트를 넣을 기본 소속. '업무'나 그 아래 지금 영역만."""
+        view = self.areas()
+        n = self._resolve_area(name)
+        if view.root_of(n) != "업무" or view.is_past(n):
+            raise NoteError("bad_request", "기본 소속은 '업무'나 그 아래의 지금(active) 영역이어야 합니다.")
+        self.area_settings.set(default=n)
+        return view.path_of(n)
+
+    def set_note_area(self, who: str, ref: str, area: str | None) -> dict[str, Any]:
+        """사람이 노트의 영역을 직접 정한다(검증된 노트도 바로). area가 비면 직접 단 값을 지운다(물려받거나 비게 된다)."""
+        with self._write_lock():
+            self.index.sync()
+            rel = self.locate(ref)
+            self._writable(rel)
+            if area:
+                name = self._resolve_area(area)
+                if rel.startswith("05-areas/"):
+                    raise NoteError("bad_request", "영역 노트는 상위 영역(parent)을 바꿉니다.")
+                changed = self._system_props_as(rel, {"area": f"[[{name}]]"}, (), who, f"영역 지정: {rel} → {name}")
+            else:
+                changed = self._system_props_as(rel, {}, ("area",), who, f"영역 지움: {rel}")
+        view = self.areas()
+        return {"ok": True, "path": rel, "changed": changed, "area": view.path_of(view.area_of(rel))}
+
+    def set_area_state(self, who: str, name: str, state: str) -> dict[str, Any]:
+        """소속을 지난(past) 소속으로 닫거나 다시 지금(active)으로. 노트는 그대로 둔다(2026-12-20 사용자 결정)."""
+        from .schema import AREA_ROOTS, AREA_STATES
+
+        if state not in AREA_STATES:
+            raise NoteError("bad_request", f"state는 {', '.join(AREA_STATES)} 중 하나입니다.")
+        n = self._resolve_area(name)
+        if n in AREA_ROOTS:
+            raise NoteError("bad_request", "최상위 영역은 닫을 수 없습니다.")
+        view = self.areas()
+        with self._write_lock():
+            changed = self._system_props_as(view.node(n).path, {"state": state}, (), who, f"영역 상태: {n} → {state}")
+        if state == "past" and self.area_settings.default.lower() == n.lower():
+            self.area_settings.set(default="")
+        return {"ok": True, "area": view.path_of(n), "state": state, "changed": changed}
+
+    def convert_to_area(self, who: str, ref: str, parent: str, kind: str = "org") -> dict[str, Any]:
+        """고객사 노트를 영역(소속) 노트로 바꾼다. 예: 자기 회사를 고객사로 적어 둔 경우.
+        그 고객사를 가리키던 노트는 customer에서 빼고, 직접 단 영역이 없으면 이 영역을 단다. 번호는 그대로."""
+        from .schema import AREA_KINDS, AREAS, CUSTOMERS
+
+        if kind not in AREA_KINDS:
+            raise NoteError("bad_request", f"kind는 {', '.join(AREA_KINDS)} 중 하나입니다.")
+        me = Agent(who, "full")
+        with self._write_lock():
+            self.index.sync()
+            rel = self.locate(ref)
+            if not rel.startswith(CUSTOMERS + "/"):
+                raise NoteError("bad_request", "고객사 노트만 영역으로 바꿀 수 있습니다.")
+            title = PurePosixPath(rel).stem
+            par = self._resolve_area(parent)
+            if par.lower() == title.lower():
+                raise NoteError("bad_request", "자기 자신 아래로 둘 수 없습니다.")
+            new_rel, new_full = self._resolve(f"{AREAS}/{title}.md")
+            if new_full.exists():
+                raise NoteError("duplicate", f"같은 이름의 영역이 있습니다: {new_rel}")
+            _, full = self._resolve(rel)
+            note = _parse(full.read_bytes(), rel)
+            pr = note.properties
+            pr["type"] = "area"
+            pr.pop("area", None)
+            pr.pop("customer", None)
+            pr["parent"] = f"[[{par}]]"
+            pr["kind"] = kind
+            pr["state"] = "active"
+            note.lead = "\n".join(ln for ln in note.lead.splitlines() if ln.strip() != EMBEDS.get("customer")).strip()
+            self._write(new_rel, new_full, note.render(), me, f"고객사 → 영역: {rel} → {new_rel}")
+            full.unlink()
+            self.index.update(rel)
+            self._git_untrack(rel, who, f"고객사 → 영역: {rel} 옮김")
+            moved = 0
+            for m in self.index.list():
+                if m["path"] == new_rel:
+                    continue
+                _, f2 = self._resolve(m["path"])
+                try:
+                    p2 = _parse(f2.read_bytes(), m["path"]).properties
+                except (NoteError, OSError):
+                    continue
+                custs = link_targets(p2.get("customer"))
+                if not any(c.lower() == title.lower() for c in custs):
+                    continue
+                rest = [f"[[{c}]]" for c in custs if c.lower() != title.lower()]
+                set_: dict[str, Any] = {}
+                drop: tuple[str, ...] = ()
+                if rest:
+                    set_["customer"] = rest[0] if len(rest) == 1 else rest
+                else:
+                    drop = ("customer",)
+                # 프로젝트에 딸린 노트는 프로젝트에서 물려받으니 그대로 둔다
+                if p2.get("area") in (None, "", []) and (p2.get("type") == "project"
+                                                        or not link_targets(p2.get("project"))):
+                    set_["area"] = f"[[{title}]]"
+                if self._system_props_as(m["path"], set_, drop, who, f"고객사 → 영역 반영: {m['path']}"):
+                    moved += 1
+        return {"ok": True, "path": new_rel, "area": self.areas().path_of(title), "notes_updated": moved}
+
+    def _system_props_as(self, rel: str, set_: dict[str, Any], drop: tuple[str, ...], who: str, message: str) -> bool:
+        _, full = self._resolve(rel)
+        note = _parse(full.read_bytes(), rel)
+        before = note.render()
+        for k in drop:
+            note.properties.pop(k, None)
+        note.properties.update(set_)
+        text = note.render()
+        if text == before:
+            return False
+        self._write(rel, full, text, Agent(who, "full"), message)
+        return True
 
     # --- 공통 ---
     def _check_category(self, value: Any) -> list[NoteError]:
@@ -619,6 +899,12 @@ class Vault:
             "properties": note.properties, "body": note.body,
             "sections": [s.name for s in note.sections], "backlinks": backlinks,
         }
+        view = self.areas()
+        a = view.area_of(rel)
+        if a:
+            out["area"] = view.path_of(a)
+            if view.source_of(rel) in ("project", "customer"):
+                out["area_from"] = view.source_of(rel)
         props = self.proposals.for_note(rel)
         if props:
             out["proposals"] = [p.summary() for p in props]
@@ -627,10 +913,21 @@ class Vault:
     def _backlinks(self, title: str) -> list[str]:
         return self.index.backlinks(title)
 
-    def search(self, query: str, **filters: Any) -> dict[str, Any]:
+    def search(self, query: str, area: str | None = None, **filters: Any) -> dict[str, Any]:
+        """area를 주면 그 영역과 하위 영역의 노트만."""
         self.maybe_sync()
+        view = self.areas()
+        if area:
+            filters["paths"] = view.paths_in(self._resolve_area(area))
         hits = self.index.search(query, **filters)
-        out: dict[str, Any] = {"ok": True, "count": len(hits), "results": [h.to_dict() for h in hits]}
+        results = []
+        for h in hits:
+            d = h.to_dict()
+            a = view.area_of(h.path)
+            if a:
+                d["area"] = view.path_of(a)
+            results.append(d)
+        out: dict[str, Any] = {"ok": True, "count": len(hits), "results": results}
         if len(hits) >= 2 and hits[0].score > 0 and hits[1].score >= hits[0].score * 0.8:
             out["ambiguous"] = True
             out["hint"] = "후보가 비슷합니다. 추측하지 말고 사용자에게 어느 것인지 물어보세요."
@@ -755,6 +1052,14 @@ class Vault:
                 if cust:
                     props["customer"] = cust
                     filled["customer"] = cust
+
+        try:
+            if type == "area":
+                self._check_new_area(title, props, agent, filled)
+            else:
+                self._area_for_new(type, props, agent, filled)
+        except NoteError as e:
+            errs.append(e)
 
         ordered: dict[str, Any] = {"type": type}
         ordered.update(props)
@@ -905,6 +1210,16 @@ class Vault:
                 properties.get("replaced_by") or note.properties.get("replaced_by")
             ):
                 raise NoteError("missing_property", "outdated로 바꿀 때는 replaced_by에 대체 노트 링크를 넣으세요.")
+            properties = dict(properties)
+            for key in ("area", "parent"):
+                if properties.get(key) not in (None, "", []):
+                    name = self._resolve_area(properties[key])
+                    if key == "area" and agent.grade != "full" and self.areas().is_past(name):
+                        raise NoteError("past_area", f"'{name}'은 지난 소속이라 노트를 옮겨 넣을 수 없습니다.")
+                    if key == "parent" and PurePosixPath(rel).stem.lower() in {
+                            n.name.lower() for n in self.areas().chain(name)}:
+                        raise NoteError("bad_property", "영역을 자기 자신이나 자기 하위 영역 아래로 옮길 수 없습니다.")
+                    properties[key] = f"[[{name}]]"
             for k, v in properties.items():
                 if v is None:
                     note.properties.pop(k, None)
@@ -1030,8 +1345,10 @@ class Vault:
                 raise NoteError("bad_request", f"일정에서 바꿀 수 없는 값입니다: {k}")
             if v is None:
                 continue
-            if k in ("project", "customer") and v != "":
+            if k in ("project", "customer", "area") and v != "":
                 v = v if str(v).startswith("[[") else f"[[{v}]]"
+            if k == "area" and v != "":
+                v = f"[[{self._resolve_area(v)}]]"
             if k == "related" and v not in ("", []):
                 items = v if isinstance(v, list) else [x for x in str(v).splitlines() if x.strip()]
                 v = [x if str(x).startswith("[[") else f"[[{str(x).strip()}]]" for x in items]
@@ -1054,6 +1371,10 @@ class Vault:
             if base_hash and base_hash != version_hash(full.read_bytes()):
                 raise NoteError("conflict", "그사이 다른 곳(에이전트 등)에서 이 일정이 바뀌었습니다.",
                                 fix="다시 열어 바뀐 내용을 확인한 뒤 고치세요.")
+            if ("area" in changes and agent.grade != "full" and note.properties.get("status") == "verified"
+                    and not _same(note.properties.get("area"), changes["area"])):
+                raise NoteError("verified_note", "검증된 일정의 영역은 AI가 바로 바꿀 수 없습니다.",
+                                fix="사용자에게 웹 화면에서 바꾸도록 알려 주세요(영역 변경은 사람이 확인).")
             if "category" in changes:
                 cat_errs = self._check_category(changes["category"])
                 if cat_errs:
@@ -1201,6 +1522,7 @@ class Vault:
         include_done: bool = False,
         category: str | None = None,
         priority: str | None = None,
+        area: str | None = None,
     ) -> dict[str, Any]:
         """기간에 걸친 일정. 기간을 안 주면 이번 주. range='overdue'면 기한이 지났는데 안 끝난 일.
         결과의 holidays는 기간 안 공휴일(공간의 거주 국가 기준)."""
@@ -1223,7 +1545,11 @@ class Vault:
         if hi < lo:
             raise NoteError("bad_date", "끝이 시작보다 앞섭니다.")
         items, overdue = [], []
+        view = self.areas()
+        in_area = view.paths_in(self._resolve_area(area)) if area else None
         for m in self.index.list(type="task"):
+            if in_area is not None and m["path"] not in in_area:
+                continue
             _, full = self._resolve(m["path"])
             try:
                 pr = _parse(full.read_bytes(), m["path"]).properties
@@ -1255,6 +1581,8 @@ class Vault:
                 **{k: link_targets(pr.get(k))[0] for k in ("customer", "project") if link_targets(pr.get(k))},
                 "status": pr.get("status"),
             }
+            if view.area_of(m["path"]):
+                row["area"] = view.path_of(view.area_of(m["path"]))
             due = day_of(pr.get("due"))
             late = st != "done" and due is not None and due < today
             if late:

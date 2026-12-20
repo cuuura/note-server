@@ -33,7 +33,7 @@ def test_tools_end_to_end(vault_dir, tmp_path):
             names = {t.name for t in (await c.list_tools()).tools}
             assert names == {"get_guidelines", "search", "read_note", "create_note", "append_section", "set_properties",
                              "create_task", "update_task", "list_schedule", "propose_edit", "list_categories", "set_categories",
-                             "delete_note", "list_trash", "restore_note"}
+                             "delete_note", "list_trash", "restore_note", "list_areas", "create_area"}
             g = _payload(await c.call_tool("get_guidelines", {"type": "howto"}))
             assert g["types"]["howto"]["required_sections"][0] == "사전 조건"
             early = _payload(await c.call_tool("create_note", {
@@ -42,7 +42,7 @@ def test_tools_end_to_end(vault_dir, tmp_path):
             assert "get_guidelines" in early["notice"]
             full = _payload(await c.call_tool("get_guidelines", {}))
             assert "작업별로 남는 노트" in full["rules"]
-            assert set(full["vault"]) == {"hubs", "customers", "projects"}
+            assert set(full["vault"]) == {"hubs", "customers", "projects", "areas", "default_area", "customers_by_area"}
             assert full["vault"]["hubs"]
             r = _payload(await c.call_tool("create_note", {
                 "type": "howto", "title": "DB 이관 절차", "properties": HOWTO_PROPS, "sections": HOWTO_SECTIONS,

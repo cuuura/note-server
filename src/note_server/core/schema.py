@@ -5,10 +5,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 # 폴더
 INBOX = "00-inbox"
+AREAS = "05-areas"
 NOTES = "10-notes"
 CONCEPTS = "15-concepts"
 PROJECTS = "20-projects"
@@ -59,8 +60,9 @@ TYPES: dict[str, TypeSpec] = {
         link_props=_COMMON_LINKS,
     ),
     "project": TypeSpec(
-        PROJECTS, ("customer", "state", "period"), ("범위", "대상 서버"),
-        description="프로젝트. 이름: 고객사 + 사업 (예: A사 차세대 시스템 구축)",
+        PROJECTS, ("state", "period"), ("범위", "대상 서버"),
+        description="프로젝트. 이름: 고객사 + 사업 (예: A사 차세대 시스템 구축). 고객사 일이면 customer, "
+        "자사·개인 일이면 customer 없이 area(영역)를 단다. 둘 중 하나는 꼭 있어야 한다.",
         link_props={"customer": CUSTOMERS},
     ),
     "log": TypeSpec(
@@ -83,7 +85,8 @@ TYPES: dict[str, TypeSpec] = {
             "일정·할 일. 약속처럼 때가 정해진 일정은 date(시작)와 end(끝), 기한이 있는 할 일은 due. "
             "둘 중 하나는 꼭 있어야 한다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM. "
             "state는 todo·doing·done·hold. 담당은 owner(본인은 \"나\"). 이름: 고객사 + 대상 + 할 일 명사형 (예: A사 정기 점검). "
-            "선택 값: priority(low·normal·high·urgent), category(업무 구분, list_categories의 이름), "
+            "선택 값: priority(low·normal·high·urgent), category(일의 구분: 회의·작업 등, list_categories의 이름), "
+            "area(영역: 개인/업무·소속. project·customer가 있으면 물려받으니 비운다), "
             "related(관련 노트 링크 목록), links(웹 주소 목록, 10개까지), internal_due(내부 취합 마감), "
             "condition(마감 조건), done_check(완료 확인 문구), due_basis(user·source·rule·unknown), estimated(추정 기한이면 true). "
             "number(업무 번호)와 completed(완료 시각)는 서버가 넣는다. "
@@ -110,6 +113,15 @@ TYPES: dict[str, TypeSpec] = {
         HUBS, (), (),
         description="기술 영역 허브. 사용자가 정한 영역만 만든다. 목록은 서버가 붙이는 Bases 뷰가 보여 준다.",
     ),
+    "area": TypeSpec(
+        AREAS, (), (),
+        description=(
+            "영역(개인/업무와 그 아래 소속·주제). 최상위는 '업무'와 '개인' 둘뿐이고, 나머지는 parent(상위 영역 링크)가 꼭 있다. "
+            "kind는 org(회사·단체 같은 소속)·topic(주제), state는 active(지금)·past(지난 소속). "
+            "영역은 사용자가 만들라고 할 때만 create_area로 만든다."
+        ),
+        link_props={"parent": AREAS},
+    ),
     "person": TypeSpec(
         CONCEPTS, (), (),
         description="업무 관계자. 이름은 실명, 전화번호·이메일은 쓰지 않는다. 회의록 참석자는 이 노트로 잇는다.",
@@ -117,9 +129,17 @@ TYPES: dict[str, TypeSpec] = {
     ),
 }
 
+# 모든 노트는 영역(area)을 가리킬 수 있다(영역 노트 자신은 parent).
+for _n, _s in list(TYPES.items()):
+    if _n != "area":
+        TYPES[_n] = replace(_s, link_props={**_s.link_props, "area": AREAS})
+
 STATUS_VALUES = ("draft", "verified", "outdated")
 PROJECT_STATES = ("active", "done", "hold")
 TASK_STATES = ("todo", "doing", "done", "hold")
+AREA_ROOTS = ("업무", "개인")  # 최상위 영역. 지우거나 옮길 수 없다
+AREA_KINDS = ("org", "topic")  # 소속(회사·단체)·주제
+AREA_STATES = ("active", "past")
 # 날짜 값을 담는 속성 (task). internal_due는 내부 취합 마감
 DATE_PROPS = ("date", "end", "due", "internal_due")
 TASK_PRIORITIES = ("low", "normal", "high", "urgent")  # 낮음·일반·중요·매우 중요
@@ -135,13 +155,13 @@ SERVER_PROPS = {"type", "status", "created", "updated", "author", "completed", "
 # 에이전트가 쓸 수 있는 속성 (종류와 무관)
 AGENT_PROPS = {
     "summary", "aliases", "tags", "hubs", "applies_to", "related", "source",
-    "project", "customer", "state", "period", "date", "end", "due", "owner", "remind", "credentials", "replaced_by",
+    "project", "customer", "area", "parent", "kind", "state", "period", "date", "end", "due", "owner", "remind", "credentials", "replaced_by",
     # 일정(task)
     "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated",
 }
 ALL_PROPS = SERVER_PROPS | AGENT_PROPS
 # 날짜·작성자·상태는 링크로 만들지 않는다
-NO_LINK_PROPS = {"summary", "date", "end", "due", "remind", "period", "state", "credentials", "tags", "aliases",
+NO_LINK_PROPS = {"kind", "summary", "date", "end", "due", "remind", "period", "state", "credentials", "tags", "aliases",
                  "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated",
                  "completed", "number"}
 

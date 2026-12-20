@@ -20,7 +20,7 @@ from typing import Any
 from ..core.checks import rule_label
 from ..core.index import SKIP_DIRS
 from ..core.note import Note, body_links, close_tables, link_targets, version_hash
-from ..core.schema import CONCEPTS, HUBS, INBOX, META, PRIVATE
+from ..core.schema import AREAS, CONCEPTS, HUBS, INBOX, META, PRIVATE
 from ..core.vault import Vault
 from .autolink import Term, link_first
 from .bases import ensure_bases
@@ -69,7 +69,9 @@ class Doc:
 
     def prop_links(self) -> list[str]:
         out = []
-        for v in self.props.values():
+        for k, v in self.props.items():
+            if k in ("area", "parent"):
+                continue  # 영역은 분류라 연결(외딴 노트 판단)로 치지 않는다
             out.extend(link_targets(v))
         return out
 
@@ -157,6 +159,7 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
     now = now if now is not None else time.time()
     res = LintResult()
     ensure_bases(vault, AUTHOR)
+    vault.ensure_areas()  # 영역을 처음 쓰는 볼트를 한 번 정리한다(이미 했으면 아무것도 안 함)
     docs = _load(vault)
 
     # --- 그래프 계산 (정규화 전 상태 기준) ---
@@ -248,7 +251,7 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
 
     orphans = [
         d.rel for d in docs
-        if d.note and d.folder not in SKIP_FOLDERS | {HUBS}
+        if d.note and d.folder not in SKIP_FOLDERS | {HUBS, AREAS}
         and not d.links() and not incoming.get(d.rel)
     ]
     dup_groups: dict[str, list[str]] = defaultdict(list)

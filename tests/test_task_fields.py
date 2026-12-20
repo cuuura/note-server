@@ -8,6 +8,14 @@ from note_server.core.schedule_settings import holidays_between
 from .test_review import PW, _client
 
 
+@pytest.fixture(autouse=True)
+def _old_categories(vault):
+    """이 파일의 시험은 예전 기본 구분(업무·회의·개인)을 쓴다. 새 기본값은 회의·작업·마감."""
+    vault.sched.set_categories([{"name": "업무", "color": "#2f5d50"}, {"name": "회의", "color": "#6f8fb8"},
+                                {"name": "개인", "color": "#c9a56a"}])
+    vault.area_settings.set(version=vault.AREAS_VERSION)  # 영역 첫 정리(구분 '업무'·'개인'을 영역으로 옮김)는 건너뛴다
+
+
 def test_holidays_kr_and_other_country():
     from datetime import date
 

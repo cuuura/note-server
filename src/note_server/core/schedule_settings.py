@@ -19,10 +19,11 @@ from typing import Any
 from .colors import suggest as suggest_color
 
 MAX_CATEGORIES = 30
+# 구분은 일의 성격이다. 개인/업무·소속은 영역(core.areas)으로 나눈다.
 DEFAULT_CATEGORIES = [
-    {"name": "업무", "color": "#2f5d50"},
     {"name": "회의", "color": "#6f8fb8"},
-    {"name": "개인", "color": "#c9a56a"},
+    {"name": "작업", "color": "#2f5d50"},
+    {"name": "마감", "color": "#c9a56a"},
 ]
 _COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 _BAD_NAME = re.compile(r'[\[\]|#^\\/:*?"<>,]')

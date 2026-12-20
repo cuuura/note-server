@@ -356,8 +356,13 @@ class SchedulePage:
         self._vault = raw
         cat = q.get("cat", "") if q.get("cat", "") in self._colors else ""
         text = q.get("q", "").strip()[:60]
-        flt = {k: v for k, v in (("category", cat), ("query", text)) if v}
-        fparams = {k: v for k, v in (("cat", cat), ("q", text)) if v}
+        raw.ensure_areas()
+        aview = raw.areas()
+        area = aview.node(q.get("area", "")).name if aview.node(q.get("area", "")) else ""
+        custs = [r["title"] for r in raw.index.list(folder=CUSTOMERS)]
+        cust = q.get("cust", "") if q.get("cust", "") in custs else ""
+        flt = {k: v for k, v in (("category", cat), ("query", text), ("area", area), ("customer", cust)) if v}
+        fparams = {k: v for k, v in (("cat", cat), ("q", text), ("area", area), ("cust", cust)) if v}
         fq = ("&amp;" + html.escape(urlencode(fparams))) if fparams else ""
         vault = _Filtered(raw, flt)
         back = "/schedule?" + urlencode({"view": view, "d": anchor.isoformat(), **fparams})
@@ -390,8 +395,15 @@ class SchedulePage:
                    f'<a class="today-btn" data-key="Ctrl+Alt+0" href="/schedule?view={view}{fq}">오늘</a></div>')
         opts = '<option value="">모든 구분</option>' + "".join(
             f'<option{" selected" if c["name"] == cat else ""}>{html.escape(c["name"])}</option>' for c in cats)
+        aopts = '<option value="">모든 영역</option>' + "".join(
+            f'<option value="{html.escape(x["name"])}"{" selected" if x["name"] == area else ""}>'
+            f'{"\u2003" * x["depth"]}{html.escape(x["name"])}</option>' for x in aview.tree())
+        copts = '<option value="">모든 고객사</option>' + "".join(
+            f'<option{" selected" if c == cust else ""}>{html.escape(c)}</option>' for c in sorted(custs))
         filt = (f'<form class="sfilter" method="get" action="/schedule"><input type="hidden" name="view" value="{view}">'
-                f'<input type="hidden" name="d" value="{anchor}"><select name="cat" aria-label="업무 구분">{opts}</select>'
+                f'<input type="hidden" name="d" value="{anchor}"><select name="area" aria-label="영역">{aopts}</select>'
+                + (f'<select name="cust" aria-label="고객사">{copts}</select>' if custs else "")
+                + f'<select name="cat" aria-label="구분">{opts}</select>'
                 f'<input type="search" name="q" value="{html.escape(text)}" placeholder="제목 검색" aria-label="제목 검색">'
                 f'<button class="gh ico">{I_SEARCH}검색</button>'
                 + (f'<a class="gh" href="/schedule?view={view}&amp;d={anchor}">필터 지우기</a>' if fparams else "")
@@ -503,6 +515,12 @@ class SchedulePage:
         links = "\n".join(links if isinstance(links, list) else [str(links)])
         cust = (link_targets(vals.get("customer")) or [""])[0]
         proj = (link_targets(vals.get("project")) or [""])[0]
+        vault.ensure_areas()
+        aview = vault.areas()
+        cur_area = (link_targets(vals.get("area")) or [str(vals.get("area") or "")])[0]
+        inherited = aview.path_of(aview.area_of(path)) if path and not cur_area else ""
+        areas = [("", "(프로젝트·고객사에서 물려받기)" if not inherited else f"(물려받음: {inherited})")] + [
+            (x["name"], "\u2003" * x["depth"] + x["name"]) for x in aview.tree() if x["state"] == "active" or x["name"] == cur_area]
         new = not path
         title = (row("제목", f'<input name="title" value="{v("title")}" required maxlength="200" '
                             'placeholder="고객사 + 대상 + 할 일 (예: A사 정기 점검)">') if new else "")
@@ -535,6 +553,8 @@ class SchedulePage:
                 + '<h3 class="sec">내용</h3>'
                 + row("상태", sel("state", list(STATE_KO.items()), str(vals.get("state") or "todo")))
                 + row("중요도", sel("priority", [(k, PRIORITY_KO[k]) for k in TASK_PRIORITIES], str(vals.get("priority") or "normal")))
+                + row("영역", sel("area", areas, cur_area),
+                      "개인/업무·소속. 비워 두면 프로젝트·고객사의 영역을 따르고, 둘 다 없으면 기본 소속에 들어가요.")
                 + row("구분", sel("category", cats, str(vals.get("category") or "")),
                       '<a href="/notes/settings#sched">구분 목록 고치기</a>')
                 + row("담당", f'<input name="owner" value="{v("owner")}" placeholder="본인은 나">')
@@ -562,7 +582,7 @@ class SchedulePage:
             related.append(g("related_add"))
         vals = {
             "title": g("title"), "state": g("state") or "todo", "priority": g("priority") or "normal",
-            "category": g("category"), "owner": g("owner"), "customer": g("customer"), "project": g("project"),
+            "category": g("category"), "area": g("area"), "owner": g("owner"), "customer": g("customer"), "project": g("project"),
             "date": self._join_when(g("date_d"), g("date_t")), "end": g("end_d"),
             "due": self._join_when(g("due_d"), g("due_t")), "internal_due": g("internal_due"),
             "condition": g("condition"), "done_check": g("done_check"), "due_basis": g("due_basis"),
@@ -634,8 +654,8 @@ class SchedulePage:
 
     def _save(self, user, vault, path: str, vals: dict, version: str) -> str:
         who = Agent(user.username, "full")
-        extra = {k: vals[k] for k in ("priority", "category", "internal_due", "condition", "done_check", "due_basis",
-                                      "project", "customer")}
+        extra = {k: vals.get(k, "") for k in ("priority", "category", "internal_due", "condition", "done_check",
+                                              "due_basis", "project", "customer", "area")}
         extra["estimated"] = True if vals["estimated"] else ""
         extra["links"] = vals["links"] or ""
         extra["related"] = vals["related"] or ""
@@ -654,7 +674,7 @@ class SchedulePage:
                 props[k] = vals[k]
         for k, val in extra.items():
             if val not in ("", None, []):
-                props[k] = f"[[{val}]]" if k in ("project", "customer") else val
+                props[k] = f"[[{val}]]" if k in ("project", "customer", "area") else val
         r = vault.create(who, type="task", title=vals["title"], properties=props,
                          sections={"내용": vals["details"] or vals["title"]})
         no = r["filled_by_server"].get("number")

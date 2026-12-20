@@ -2593,6 +2593,9 @@ class Viewer:
         elif qp.get("err"):
             notice = f'<p class="flash err">{html.escape(qp["err"][:200])}</p>'
         sched = settings_forms(self.r.vault_for(user), request.cookies.get(COOKIE, ""))
+        from .areas_page import area_forms
+
+        areas = area_forms(self.r.vault_for(user), request.cookies.get(COOKIE, ""))
         rows = "".join(f'<tr><td>{html.escape(w)}</td><td>{"".join(f"<kbd>{html.escape(k)}</kbd>" for k in keys)}</td></tr>'
                        for w, *keys in SHORTCUTS)
         e = html.escape
@@ -2615,8 +2618,10 @@ class Viewer:
         if qp.get("at") == "profile":
             notice = ""
         main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}
+<section class="setbox sched-set" id="areas"><h2>영역</h2><p class="lead">노트·일정을 개인/업무와 그 아래 소속·주제로 나눠요.</p>
+{notice if qp.get("at") == "areas" else ""}{areas}</section>
 <section class="setbox sched-set" id="sched"><h2>일정</h2><p class="lead">내 계정에 저장돼 모든 기기에 같이 적용돼요.</p>
-{notice}{sched}</section>
+{"" if qp.get("at") == "areas" else notice}{sched}</section>
 <section class="setbox"><h2>볼트 점검</h2><p class="lead">깨진 링크·빠진 속성처럼 노트에서 손볼 곳을 모아 보여 줘요.</p>
 {self._lint_line(self.r.vault_for(user))}<p><a class="gh" href="/notes/lint">점검 결과 보기</a></p></section>
 <section class="setbox"><h2>단축키</h2><p class="lead">이 기기(브라우저)에만 적용돼요.</p>

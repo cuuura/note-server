@@ -108,6 +108,9 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         review.mount(server)
         AlertsPage(review, push).mount(server)
         SchedulePage(review).mount(server)
+        from .areas_page import AreasPage
+
+        AreasPage(review).mount(server)
         LintPage(review).mount(server)
         from .admin_page import AdminPage
 
@@ -152,13 +155,23 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
             return guidelines(type)
         read_rules.add((space, a.name))
         vault.maybe_sync()
-        names = {
+        vault.ensure_areas()
+        names: dict[str, Any] = {
             "hubs": [r["title"] for r in vault.index.list(folder=HUBS)],
             "customers": [r["title"] for r in vault.index.list(folder=CUSTOMERS)],
             "projects": [r["title"] for r in vault.index.list(folder=PROJECTS)],
         }
+        names = {k: sorted(v)[:200] for k, v in names.items()}
+        view = vault.areas()
+        by_area: dict[str, list[str]] = {}
+        for r in vault.index.list(folder=CUSTOMERS):
+            by_area.setdefault(view.path_of(view.area_of(r["path"])) or "(영역 없음)", []).append(r["title"])
+        names["areas"] = [{k: x[k] for k in ("path", "kind", "state", "aliases", "summary") if x.get(k) not in (None, "", [])}
+                          for x in view.tree()]
+        names["default_area"] = view.path_of(view.default_org())
+        names["customers_by_area"] = {k: sorted(v)[:200] for k, v in sorted(by_area.items())}
         g = vault.profile.load().guide
-        return guidelines(None, {k: sorted(v)[:200] for k, v in names.items()}, g.preset, g.extra)
+        return guidelines(None, names, g.preset, g.extra)
 
     @tool
     def search(
@@ -170,15 +183,17 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         status: str | None = None,
         updated_after: str | None = None,
         limit: int = 10,
+        area: str | None = None,
     ) -> dict:
         """키워드로 노트를 찾는다. 공백으로 나눈 단어가 모두 들어간 노트를 점수순으로 돌려준다.
-        query를 "#12"로 주면 번호가 12인 노트를 찾는다. 결과마다 number(노트 번호)가 있다.
-        hub·customer·project는 노트 이름, updated_after는 YYYY-MM-DD. 결과는 제목과 한 줄 요약뿐이니
+        query를 "#12"로 주면 번호가 12인 노트를 찾는다. 결과마다 number(노트 번호)와 area(영역 경로)가 있다.
+        hub·customer·project는 노트 이름, updated_after는 YYYY-MM-DD. area는 영역 이름(예: 업무, 개인, 회사 이름):
+        그 영역과 하위 영역의 노트만 찾는다. 결과는 제목과 한 줄 요약뿐이니
         본문은 read_note로 읽는다. ambiguous가 true면 사용자에게 어느 것인지 묻는다."""
         _, vault, _ = ctx("read")
         return vault.search(
             query, type=type, hub=hub, customer=customer, project=project,
-            status=status, updated_after=updated_after, limit=limit,
+            status=status, updated_after=updated_after, limit=limit, area=area,
         )
 
     @tool
@@ -291,6 +306,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         done_check: str | None = None,
         due_basis: str | None = None,
         estimated: bool | None = None,
+        area: str | None = None,
     ) -> dict:
         """일정·할 일을 만든다(50-schedule). 약속·작업일은 date(시작, 여러 날이면 end까지), 기한이 있는 할 일은 due.
         둘 중 하나는 꼭 준다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM.
@@ -302,6 +318,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         이름만), related(관련 노트 이름 목록: 기존 노트), links(웹 주소 목록, 'https://…' 또는 '[이름](https://…)', 10개까지),
         internal_due(내부 취합 마감 날짜), condition(마감 조건), done_check(완료 확인 문구),
         due_basis(user=사용자 지정, source=원문 명시, rule=반복 규칙, unknown=출처 미확인), estimated(기한을 추정했으면 true).
+        area는 영역 이름(개인 일정이면 '개인'이나 그 아래 주제, 업무면 소속). project·customer가 있으면 비워 둔다(물려받음).
         업무 번호(number)는 서버가 붙인다."""
         props: dict[str, Any] = {"state": state}
         for k, v in (("date", date), ("end", end), ("due", due), ("owner", owner), ("remind", remind),
@@ -315,7 +332,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
             props["links"] = list(links)
         if related:
             props["related"] = [x if x.startswith("[[") else f"[[{x}]]" for x in related]
-        for k, v in (("project", project), ("customer", customer), ("source", source)):
+        for k, v in (("project", project), ("customer", customer), ("source", source), ("area", area)):
             if v:
                 props[k] = v if v.startswith("[[") else f"[[{v}]]"
         a, vault, _ = ctx("draft")
@@ -346,12 +363,13 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         estimated: bool | None = None,
         project: str | None = None,
         customer: str | None = None,
+        area: str | None = None,
     ) -> dict:
         """일정의 상태·날짜·담당을 바꾼다. "A사 점검 끝났어"면 list_schedule이나 search(type="task")로 찾아
         state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
         remind는 알림 시점(create_task 설명과 같음). 바뀐 내용은 일정 노트의 '진행 기록'에 남는다.
         priority·category·related·links·internal_due·condition·done_check·due_basis·estimated·project·customer는
-        create_task 설명과 같다. ""(목록은 [])를 주면 지운다. related·links는 목록 전체를 새 값으로 바꾼다.
+        create_task 설명과 같다(area는 영역 이름). ""(목록은 [])를 주면 지운다. related·links는 목록 전체를 새 값으로 바꾼다.
         snooze는 "1시간 뒤에 다시 알려줘" 같은 한 번짜리 다시 알림: '30m'·'2h'·'1d' 또는 'tomorrow'(내일 아침 9시).
         일정 날짜는 바꾸지 않는다(날짜를 미루려면 date·due). snooze만 줘도 된다.
         후보가 여럿이면 사용자에게 묻는다."""
@@ -361,7 +379,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         extra = {k: v for k, v in (("priority", priority), ("category", category), ("related", related),
                                    ("links", links), ("internal_due", internal_due), ("condition", condition),
                                    ("done_check", done_check), ("due_basis", due_basis), ("estimated", estimated),
-                                   ("project", project), ("customer", customer)) if v is not None}
+                                   ("project", project), ("customer", customer), ("area", area)) if v is not None}
         out: dict[str, Any] = {}
         if any(v is not None for v in (state, date, end, due, owner, remind)) or extra or memo.strip():
             out = vault.update_task(
@@ -393,17 +411,53 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         include_done: bool = False,
         category: str | None = None,
         priority: str | None = None,
+        area: str | None = None,
     ) -> dict:
         """기간으로 일정을 찾는다. range는 today·tomorrow·this_week·next_week·this_month·next_month·overdue
         (주는 월요일 시작), 아니면 start·end(YYYY-MM-DD)를 준다. 둘 다 없으면 이번 주.
         끝난(done) 일정은 include_done이나 state="done"일 때만 나온다. 결과의 today로 오늘 날짜를 안다.
-        기간 안에 기한이 지난 일이 있으면 overdue로 따로 준다. category(업무 구분)·priority로 거를 수 있다.
+        기간 안에 기한이 지난 일이 있으면 overdue로 따로 준다. category(일의 구분)·priority·customer로 거를 수 있고,
+        area(영역 이름: 개인, 업무, 회사 이름 등)를 주면 그 영역과 하위 영역의 일정만 준다. 결과마다 area(영역 경로)가 있다.
         holidays는 그 기간의 공휴일(사용자 거주 국가 기준)이다. 날짜를 정할 때 공휴일을 피한다."""
         _, vault, _ = ctx("read")
         return vault.schedule(
             range=range, start=start, end=end, state=state, customer=customer, project=project,
-            owner=owner, query=query, include_done=include_done, category=category, priority=priority,
+            owner=owner, query=query, include_done=include_done, category=category, priority=priority, area=area,
         )
+
+    @tool
+    def list_areas() -> dict:
+        """영역 나무: 최상위 '업무'·'개인'과 그 아래 소속(kind=org, 회사·단체)·주제(kind=topic).
+        path는 '업무/회사' 꼴, state는 active(지금)·past(지난 소속), notes는 그 영역에 바로 든 노트 수,
+        default_area는 AI가 영역을 못 정한 업무 노트를 넣는 기본 소속."""
+        _, vault, _ = ctx("read")
+        vault.maybe_sync()
+        vault.ensure_areas()
+        view = vault.areas()
+        return {"ok": True, "default_area": view.path_of(view.default_org()),
+                "areas": [{k: x[k] for k in ("name", "path", "kind", "state", "notes", "notes_with_children", "number",
+                                             "summary", "aliases")} for x in view.tree()]}
+
+    @tool
+    def create_area(name: str, parent: str, kind: str = "topic", summary: str = "",
+                    aliases: list[str] | None = None) -> dict:
+        """영역을 새로 만든다. 사용자가 만들라고 할 때만 쓴다(애매하면 보고에 '하위 영역 제안'으로 남긴다).
+        parent는 상위 영역 이름(최상위는 '업무'·'개인'), kind는 org(회사·단체 같은 소속) 또는 topic(주제),
+        summary는 한 줄 설명, aliases는 AI가 알아볼 다른 이름·약칭(예: 회사 영문명)."""
+        a, vault, space = ctx("draft")
+        props: dict[str, Any] = {"parent": parent if parent.startswith("[[") else f"[[{parent}]]", "kind": kind,
+                                 "state": "active"}
+        if summary.strip():
+            props["summary"] = summary.strip()
+        if aliases:
+            props["aliases"] = [str(x) for x in aliases if str(x).strip()]
+        try:
+            r = vault.create(a, type="area", title=name, properties=props, sections={})
+        except Problems as p:
+            r = p.to_dict()
+        except NoteError as e:
+            r = e.to_dict()
+        return nudge(a, space, r)
 
     @tool
     def list_categories() -> dict:
