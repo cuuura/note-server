@@ -35,7 +35,7 @@ from ..masking.private import EXCLUDE, OLD, RESERVED, UNSORTED, _vals
 
 KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키·인증서",
            "conn": "접속 문자열"}
-_ACTIONS = ("rename", "merge", "delete", "restore")
+_ACTIONS = ("rename", "merge", "delete", "restore", "declassify", "unexclude")
 
 
 def _q(title: str) -> str:
@@ -64,6 +64,7 @@ font-size:14px;width:100%;box-sizing:border-box}.ws-vals td.k{width:8.5em}.ws-va
 #ws-form.busy .pri{opacity:.6;pointer-events:none}#ws-form .wsdot{display:none;color:var(--draft-fg);font-size:16px;vertical-align:middle}#ws-form.dirty .wsdot{display:inline}
 #sedit{background:var(--card);border-radius:10px}#sedit .toastui-editor-defaultUI{border-color:var(--line);border-radius:10px}
 .ws-hint{font-size:12px;color:var(--mut);margin:4px 0 10px}
+.ws-blur{filter:blur(4px)}.ws-blur:hover,.ws-blur:focus{filter:none}#ws-decl{padding:10px;border:1px solid var(--line);border-radius:10px}#ws-decl[hidden]{display:none}
 </style>"""
 
 
@@ -97,6 +98,24 @@ class SecretWorkshop:
             cnt = "" if r["kind"] == "logic" else f" · 값 {r['count']}개"
             items.append(f'<li><a href="{_esc(_q(r["title"]))}"><span class="n">{_esc(r["title"])}</span>'
                          f'<small>{kind}{cnt} · {when}</small></a></li>')
+        exc = self.private.excluded_values()
+        notes = [r["title"] for r in rows if r["kind"] != "logic" and not r["reserved"]]
+        exc_html = ""
+        if exc and notes:
+            opts = "".join(f"<option>{_esc(n)}</option>" for n in notes)
+            kinds = "".join(f'<option value="{k}">{_esc(KIND_KO[k])}</option>' for k in DICT_KINDS)
+            exc_html = ('<section class="ws-sec"><details><summary><b>비밀 아님으로 뺀 값</b> '
+                        f'<small style="color:var(--mut)">{len(exc)}개 · 로컬 AI나 사람이 뺀 값</small></summary>'
+                        '<p class="ws-hint">잘못 빠졌으면 다시 비밀로 돌려요. 돌린 값은 사람이 확인한 값이라 AI가 다시 빼지 못해요.</p>'
+                        + "".join(
+                            f'<form class="ws-form" method="post" action="/collect/secret/action">'
+                            f'<input type="hidden" name="csrf" value="{_csrf(sid)}"><input type="hidden" name="op" value="unexclude">'
+                            f'<input type="hidden" name="t" value="{_esc(EXCLUDE)}"><input type="hidden" name="value" value="{_esc(v)}">'
+                            f'<span class="grow"><code class="ws-blur">{_esc(v)}</code> <small style="color:var(--mut)">{_esc(why)}</small></span>'
+                            f'<select name="kind" aria-label="종류">{kinds}</select><select name="into" aria-label="넣을 노트">{opts}</select>'
+                            '<button class="gh">다시 비밀로</button></form>'
+                            for v, why in exc[-100:][::-1])
+                        + '</details></section>')
         notice = ""
         if request.query_params.get("deleted"):
             notice = '<p class="flash">빈 비밀 노트를 지웠어요.</p>'
@@ -107,6 +126,7 @@ class SecretWorkshop:
                 f'<input type="search" name="q" value="{_esc(q)}" placeholder="비밀 노트 이름 검색" aria-label="검색">'
                 '<button class="gh">찾기</button></form>'
                 + (f'<ul class="ws-list">{"".join(items)}</ul>' if items else '<p class="empty">비밀 노트가 없어요.</p>')
+                + exc_html
                 + '<section class="ws-sec"><h2>새 비밀 노트</h2>'
                 f'<form class="ws-form" method="post" action="/collect/secret/new"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                 '<input name="title" placeholder="예: A사 운영 WAS (값은 넣지 마세요)" required maxlength="40">'
@@ -154,7 +174,8 @@ class SecretWorkshop:
         msg = {"renamed": "이름을 바꿨어요. 볼트의 링크도 새 이름으로 고쳤어요.",
                "merged": "합쳤어요. 볼트의 링크도 이 노트로 고쳤어요.",
                "restored": "그 버전으로 되돌렸어요. 그사이 생긴 값은 옛 값으로 남아 계속 가려져요.",
-               "saved": "저장했어요."}.get(request.query_params.get("ok", ""), "")
+               "saved": "저장했어요.",
+               "declassified": "비밀에서 뺐어요. 제외 목록에 이유와 함께 남았어요."}.get(request.query_params.get("ok", ""), "")
         rows = []
         if not logic:
             for k in DICT_KINDS:
@@ -173,7 +194,19 @@ class SecretWorkshop:
             '<div class="ws-row" style="margin-top:8px"><button type="button" class="gh" id="ws-add">+ 값 추가</button>'
             '<button type="button" class="gh" id="ws-showall">모두 보기</button></div>'
             f'{old_html}<p class="ws-hint">값을 지우거나 바꾸면 옛 값으로 남아 수집물에 나와도 계속 가려져요. '
-            '비밀에서 아예 빼는 기능은 따로 만들 예정이에요.</p></section>')
+            '비밀이 아닌 값(일반 단어·제품 이름)이면 \'비밀 해제\'로 아예 뺄 수 있어요(이유를 적어야 하고 기록이 남아요). '
+            '여기서 저장한 값은 사람이 확인한 값이라 로컬 AI가 비밀에서 빼지 못해요.</p>'
+            # 비밀 해제 칸: 값 표 바로 아래. 바깥 폼(ws-decl-f)으로 보낸다(편집 폼 안에 폼을 둘 수 없어서)
+            '<div id="ws-decl" class="ws-form" hidden>'
+            + "".join(f'<input type="hidden" form="ws-decl-f" name="{n}" value="{_esc(v)}">'
+                      for n, v in (("csrf", csrf), ("t", title), ("version", ver), ("op", "declassify")))
+            + '<input type="hidden" form="ws-decl-f" name="value"><b class="ws-decl-what"></b>'
+            '<input form="ws-decl-f" name="reason" required minlength="2" maxlength="200" '
+            'placeholder="비밀이 아닌 이유 (예: 제품 이름이라 가릴 필요 없음)" aria-label="비밀 해제 이유">'
+            '<button form="ws-decl-f" class="pri">비밀 해제</button><button type="button" class="gh ws-decl-no">취소</button>'
+            '<span class="ws-hint" style="margin:0;flex-basis:100%">해제하면 이 값은 수집물에서 더는 가려지지 않고, '
+            '다른 노트에 들어가도 링크로 바뀌지 않아요. 비밀 작업실 목록의 \'비밀 아님으로 뺀 값\'에서 되돌릴 수 있어요.</span>'
+            '</div></section>')
         others = [n for n in sorted(r["title"] for r in self.private.listing())
                   if n != title and n not in RESERVED
                   and (self.private.load(n)[0].get("type") == "logic") == logic]
@@ -220,6 +253,7 @@ class SecretWorkshop:
                 f'{flash}<div id="ws-msg" class="flash" hidden></div>{vals}'
                 '<section class="ws-sec"><h2>본문</h2>'
                 f'<textarea id="sedit-src" hidden>{_esc(body)}</textarea><div id="sedit"></div></section></form>'
+                '<form id="ws-decl-f" method="post" action="/collect/secret/action"></form>'
                 f'{manage}'
                 + (f'<section class="ws-sec"><h2>이전 버전</h2><ul class="ws-log">{ver_items}</ul></section>' if ver_items else "")
                 + (f'<section class="ws-sec"><h2>변경 기록</h2><ul class="ws-log">{log_items}</ul>'
@@ -235,7 +269,8 @@ class SecretWorkshop:
         return (f'<tr data-orig="{_esc(value)}"><td class="k"><select aria-label="종류">{opts}</select></td>'
                 f'<td><input type="password" value="{_esc(value)}" autocomplete="off" spellcheck="false" aria-label="값"></td>'
                 '<td class="b"><button type="button" class="gh ws-eye">보기</button> '
-                '<button type="button" class="gh ws-del">지우기</button></td></tr>')
+                '<button type="button" class="gh ws-del">지우기</button> '
+                '<button type="button" class="gh ws-decl" title="비밀이 아닌 값이면 사전에서 아예 뺍니다">비밀 해제</button></td></tr>')
 
     async def ws_script(self, request: Request) -> Response:
         return Response(WORKSHOP_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
@@ -288,7 +323,7 @@ class SecretWorkshop:
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
             return self._ws_page(f'<p class="flash err">요청이 만료됐어요. 다시 해 주세요.</p>{back}', sid, 400)
         op, ver = str(form.get("op", "")), str(form.get("version", ""))
-        if op not in _ACTIONS or title == EXCLUDE:
+        if op not in _ACTIONS or (title == EXCLUDE and op != "unexclude"):
             return self._ws_page(f'<p class="flash err">잘못된 요청이에요.</p>{back}', sid, 400)
         try:
             if op == "rename":
@@ -304,6 +339,15 @@ class SecretWorkshop:
             if op == "delete":
                 await run_in_threadpool(self.private.delete_empty, user.username, title, ver)
                 return RedirectResponse("/collect/secret?deleted=1", status_code=303)
+            if op == "declassify":
+                await run_in_threadpool(self.private.declassify, user.username, title, str(form.get("value", "")),
+                                        str(form.get("reason", "")))
+                return RedirectResponse(_q(title) + "&ok=declassified", status_code=303)
+            if op == "unexclude":
+                into = str(form.get("into", ""))
+                await run_in_threadpool(self.private.unexclude, user.username, str(form.get("value", "")), into,
+                                        str(form.get("kind", "")))
+                return RedirectResponse(_q(into) + "&ok=saved", status_code=303)
             await run_in_threadpool(self.private.restore_version, user.username, title, str(form.get("stamp", "")), ver)
             return RedirectResponse(_q(title) + "&ok=restored", status_code=303)
         except NoteError as e:
@@ -375,7 +419,17 @@ WORKSHOP_JS = r"""'use strict';
       if (tr.classList.contains('new')) { tr.remove(); mark(); return; }
       const gone = tr.classList.toggle('gone'); e.target.textContent = gone ? '되살리기' : '지우기'; mark(); });
     tr.querySelectorAll('input,select').forEach(x => x.addEventListener('input', mark));
+    const dc = tr.querySelector('.ws-decl');
+    if (dc) dc.addEventListener('click', () => {
+      const f = document.getElementById('ws-decl'); if (!f) return;
+      f.querySelector('input[name=value]').value = tr.dataset.orig;
+      f.scrollIntoView({block: 'nearest'});
+      f.querySelector('.ws-decl-what').textContent = tr.querySelector('select').selectedOptions[0].textContent + ' 값을 비밀에서 빼기';
+      f.hidden = false; f.querySelector('input[name=reason]').focus();
+    });
   }
+  const declNo = document.querySelector('.ws-decl-no');
+  if (declNo) declNo.addEventListener('click', () => { document.getElementById('ws-decl').hidden = true; });
   if (tbody) {
     tbody.querySelectorAll('tr').forEach(wire);
     document.getElementById('ws-add').addEventListener('click', () => {

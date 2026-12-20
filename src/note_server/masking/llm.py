@@ -18,11 +18,13 @@
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
-import re
+import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .mask import PLACEHOLDER
@@ -212,15 +214,45 @@ JUDGE_SCHEMA = {
 }
 
 
+def _public_addrs(host: str) -> list[str]:
+    """host가 가리키는 주소 중 집 밖(공인) 주소. 이름을 못 풀면 빈 목록(어차피 접속하지 못한다)."""
+    try:
+        addrs = {ipaddress.ip_address(host)}
+    except ValueError:
+        try:
+            addrs = {ipaddress.ip_address(ai[4][0].split("%")[0]) for ai in socket.getaddrinfo(host, None)}
+        except (OSError, ValueError, UnicodeError):
+            return []
+    return sorted(str(a) for a in addrs
+                  if not (a.is_private or a.is_loopback or a.is_link_local) or a.is_multicast or a.is_unspecified)
+
+
+def check_local_url(url: str) -> None:
+    """로컬 AI 주소는 집 안(사설망·루프백)이어야 한다. 비밀 노트 내용이 바깥 AI로 가지 않게 하는 마지막 울타리."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError(f"로컬 AI 주소(NOTE_LLM_URL)가 올바르지 않습니다: {url}")
+    bad = _public_addrs(u.hostname)
+    if bad:
+        raise ValueError(f"로컬 AI 주소(NOTE_LLM_URL)가 집 밖 주소({', '.join(bad)})를 가리킵니다. "
+                         "비밀 값이 바깥으로 나가지 않도록 사설망(192.168.x 등) 주소만 씁니다.")
+
+
+# 프록시 환경 변수(HTTP_PROXY 등)가 있어도 로컬 AI에는 직접 붙는다(프록시를 거쳐 바깥으로 나가지 않게).
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class LocalChecker:
     def __init__(self, url: str, model: str, timeout: float = 120.0, opener=None,
                  queue_wait: float | None = None, gate: Gate | None = None):
+        check_local_url(url)
         self.url = url.rstrip("/")
         self.model = model
         self.timeout = timeout
         self.queue_wait = timeout if queue_wait is None else queue_wait
         self.gate = gate or gate_for(self.url)
-        self._open = opener or urllib.request.urlopen
+        self._open = opener or _DIRECT.open
+        self._host = urllib.parse.urlsplit(self.url).hostname or ""
 
     def _chat(self, prompt: str, schema: dict) -> list:
         body = json.dumps({
@@ -229,6 +261,8 @@ class LocalChecker:
             "messages": [{"role": "user", "content": prompt}],
         }).encode()
         req = urllib.request.Request(self.url + "/api/chat", data=body, headers={"Content-Type": "application/json"})
+        if _public_addrs(self._host):  # 이름이 바뀌어 바깥을 가리키게 됐으면 보내지 않는다
+            raise CheckFailed("로컬 AI 주소가 집 밖 주소를 가리켜 보내지 않았습니다.")
         try:
             with (self.gate.slot(self.queue_wait, front=getattr(_local, "front", False)),
                   self._open(req, timeout=self.timeout) as r):

@@ -119,6 +119,7 @@ class Vault:
         sync_interval: float = 30.0,
         secret_hashes: Path | None = None,
         reject_sensitive: bool = False,
+        private_root: Path | None = None,
     ):
         self.root = root.resolve()
         self.index = Index(self.root, index_path)
@@ -130,6 +131,10 @@ class Vault:
         # 에이전트가 쓴 IP·계정·비밀번호를 거부할지. 기본은 받는다(2026-12-16 사용자 결정: 에이전트가 이미 본 값이라
         # 거부해도 막는 것이 없다). 수집(입력 처리기)의 마스킹은 그대로다.
         self.reject_sensitive = reject_sensitive
+        # 비밀 노트 폴더(읽기만). 저장할 때 이미 비밀로 분류된 값을 그 비밀 노트 링크로 바꾼다(2026-12-19 사용자 결정).
+        # MCP 도구는 이 폴더의 내용을 돌려주지 않는다.
+        self.private_root = private_root
+        self._secret_cache: tuple[tuple, list, frozenset] = ((), [], frozenset())
         self.sync_interval = sync_interval
         self._last_sync = 0.0
         self._mutex = threading.Lock()
@@ -363,8 +368,50 @@ class Vault:
         if errs:
             raise Problems(errs)
 
+    def _known_secrets(self) -> tuple[list, frozenset[str]]:
+        """비밀 노트의 값 목록(옛 값·예전 핵심 로직 포함)과 제외 값. 폴더가 바뀔 때만 다시 읽는다."""
+        root = self.private_root
+        if not root or not root.is_dir():
+            return [], frozenset()
+        from ..masking.private import PrivateStore
+
+        try:
+            sig = tuple(sorted((p.name, p.stat().st_mtime_ns) for p in root.rglob("*")
+                               if p.is_file() and (p.suffix == ".md" or p.name == ".old-logic.json")
+                               and ".versions" not in p.parts))
+        except OSError:
+            return [], frozenset()
+        if sig != self._secret_cache[0]:
+            store = PrivateStore(root)
+            try:
+                self._secret_cache = (sig, store.secrets(), frozenset(store.excluded()))
+            except (OSError, ValueError):
+                return [], frozenset()
+        return self._secret_cache[1], self._secret_cache[2]
+
+    def link_secrets(self, text: str) -> tuple[str, int]:
+        """본문(속성 아래)에 든 '이미 비밀로 분류된 값'을 비밀 노트 링크로 바꾼다. 새 값은 그대로 둔다."""
+        secrets, excluded = self._known_secrets()
+        if not secrets:
+            return text, 0
+        from ..masking.mask import link_known
+
+        head, body = "", text
+        if text.startswith("---\n"):
+            end = text.find("\n---", 4)
+            if end > 0:
+                cut = text.find("\n", end + 4)
+                cut = len(text) if cut < 0 else cut + 1
+                head, body = text[:cut], text[cut:]
+        body, n = link_known(body, secrets, excluded)
+        return head + body, n
+
     def _write(self, rel: str, full: Path, text: str, agent: Agent, message: str) -> str:
         text = self._numbered_text(rel, full, text)
+        if not rel.startswith(("80-private/", "90-meta/")):
+            text, n = self.link_secrets(text)
+            if n:
+                message += f" (비밀 값 {n}곳을 비밀 노트 링크로)"
         full.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=full.parent, prefix=".tmp-", suffix=".md")
         try:

@@ -43,6 +43,9 @@ OLD = "old_"  # 바꾸거나 지운 값: old_password 처럼 남겨 계속 가�
 VERSIONS = ".versions"  # 비밀 작업실에서 바꾸기 전 내용(되돌리기용). WebDAV는 점(.) 폴더를 내려보내지 않는다
 OLD_LOGIC = ".old-logic.json"  # 핵심 로직의 예전 본문. 수집물에 다시 나오면 지금 노트 링크로 가린다
 CHANGES = ".changes.jsonl"  # 비밀 작업실 변경 기록. 값은 적지 않는다
+KIND_LABEL = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키·인증서",
+              "conn": "접속 문자열"}
+LOCKED = ".locked"  # 사람이 작업실에서 확인한 값의 해시. 로컬 AI 재검사가 '비밀 아님'으로 빼지 못한다
 _BAD_TITLE = re.compile(r"[\[\]|#^\\/:*?\"<>\n\r\t]")
 
 
@@ -199,16 +202,19 @@ class PrivateStore:
                         return True
             return False
 
-    def exclude(self, value: str, reason: str, when: str) -> None:
-        """비밀이 아닌 값: 사전에서 빼고 제외 목록에 남긴다. 비밀번호였다면 노트 본문에 참고로 남긴다."""
+    def exclude(self, value: str, reason: str, when: str, *, human: bool = False) -> bool:
+        """비밀이 아닌 값: 사전에서 빼고 제외 목록에 남긴다. 비밀번호였다면 노트 본문에 참고로 남긴다.
+        사람이 확인한 값(잠금)은 AI가 빼지 못한다(False). 사람이 빼면(human) 옛 값까지 뺀다."""
         with self.lock:
+            if not human and value_hash(value) in self.locked():
+                return False
             n = norm(value)
             for p in self._files():
                 if p.stem == EXCLUDE:
                     continue
                 props, body = _split(p.read_text(encoding="utf-8"))
                 changed = False
-                for kind in DICT_KINDS:
+                for kind in [*DICT_KINDS, *((OLD + k for k in DICT_KINDS) if human else ())]:
                     cur = _vals(props, kind)
                     if any(norm(v) == n for v in cur):
                         props[kind] = [v for v in cur if norm(v) != n]
@@ -224,6 +230,7 @@ class PrivateStore:
                 props["values"] = cur + [value]
                 _atomic(self._path(EXCLUDE), _join(props, body.rstrip() + f"\n- {_code(value)} · {when} · {reason}"))
             self.export_hashes()
+            return True
 
     def add_logic(self, title: str, text: str, source: str, when: str) -> str:
         with self.lock:
@@ -260,6 +267,7 @@ class PrivateStore:
     def unreviewed(self) -> list[Secret]:
         p = self._reviewed_path()
         done = set(p.read_text().split()) if p.exists() else set()
+        done |= self.locked()
         return [s for s in self.secrets() if s.kind in ("ip", "account", "id", "password")
                 and value_hash(s.value) not in done]
 
@@ -437,6 +445,8 @@ class PrivateStore:
                 self._save_old_logic(data)
             self._snapshot(title)
             _atomic(self._path(title), _join(props, body))
+            if kind != "logic":
+                self.lock_values([v for k in DICT_KINDS for v in _vals(props, k)])
             self.export_hashes()
             parts = []
             if added:
@@ -560,6 +570,63 @@ class PrivateStore:
             r = self.save(user, title, values=values, body=body, expect=self.version(title))
             self.log(user, title, "되돌림", stamp)
             return r["version"]
+
+    # --- 잠금·비밀 해제·되살리기 ---
+    def locked(self) -> set[str]:
+        p = self.root / LOCKED
+        return set(p.read_text().split()) if p.exists() else set()
+
+    def lock_values(self, values: list[str], unlock: bool = False) -> None:
+        with self.lock:
+            cur = self.locked()
+            hs = {value_hash(v) for v in values}
+            new = (cur - hs) if unlock else (cur | hs)
+            if new != cur:
+                _atomic(self.root / LOCKED, "\n".join(sorted(new)) + "\n")
+
+    def excluded_values(self) -> list[tuple[str, str]]:
+        """제외 목록의 (값, 이유 줄). 작업실에서 다시 비밀로 되돌릴 때 쓴다."""
+        props, body = self._read(EXCLUDE)
+        out = []
+        for v in _vals(props, "values"):
+            line = next((ln for ln in body.splitlines() if _code(v) in ln), "")
+            out.append((v, line.split(" · ", 2)[-1] if line.count(" · ") >= 2 else ""))
+        return out
+
+    def declassify(self, user: str, title: str, value: str, reason: str) -> None:
+        """사람이 값을 비밀에서 뺀다(이유 필수). 제외 목록에 남고 다시는 사전에 들어오지 않는다."""
+        reason = re.sub(r"\s+", " ", reason or "").strip()[:200]
+        if len(reason) < 2:
+            raise NoteError("reason", "비밀에서 빼는 이유를 적어 주세요.")
+        with self.lock:
+            props, _, _ = self.load(title)
+            n = norm(value)
+            if not any(norm(v) == n for k in DICT_KINDS for v in [*_vals(props, k), *_vals(props, OLD + k)]):
+                raise NoteError("not_found", "이 노트에 그 값이 없어요.")
+            self._snapshot(title)
+            self.exclude(value, f"사람이 비밀 해제({user}): {reason}", self._now("%Y-%m-%d %H:%M"), human=True)
+            self.lock_values([value], unlock=True)
+            self.log(user, title, "비밀 해제", reason)
+
+    def unexclude(self, user: str, value: str, into: str, kind: str, label: str = "") -> None:
+        """제외 목록의 값을 다시 비밀로(고른 비밀 노트에). 사람이 확인했으니 잠근다."""
+        if kind not in DICT_KINDS:
+            raise NoteError("bad_kind", "값 종류를 골라 주세요.")
+        with self.lock:
+            props, body = self._read(EXCLUDE)
+            cur = _vals(props, "values")
+            n = norm(value)
+            if not any(norm(v) == n for v in cur):
+                raise NoteError("not_found", "제외 목록에 그 값이 없어요.")
+            self.load(into)  # 노트가 있어야 한다
+            props["values"] = [v for v in cur if norm(v) != n]
+            body = "\n".join(ln for ln in body.splitlines() if _code(value) not in ln)
+            _atomic(self._path(EXCLUDE), _join(props, body))
+            self._snapshot(into)
+            self.add([(into, kind, value, label or KIND_LABEL.get(kind, kind))], f"비밀 작업실({user})",
+                     self._now("%Y-%m-%d %H:%M"))
+            self.lock_values([value])
+            self.log(user, into, "다시 비밀로", KIND_LABEL.get(kind, kind))
 
     def export_hashes(self) -> int:
         """창구용 공유 파일: 값 해시, 핵심 로직 줄 해시(L...), 제외 값(allow:...)."""

@@ -379,8 +379,8 @@ class SecretFlow:
             if entries:
                 res = self.checker.review([(s.kind, s.value, self.store.label_of(s.value)) for s in entries])
                 for i, reason in res.items():
-                    self.store.exclude(entries[i].value, reason or "AI 재검사", when)
-                    excluded += 1
+                    if self.store.exclude(entries[i].value, reason or "AI 재검사", when) is not False:
+                        excluded += 1
                 self.store.mark_reviewed([s.value for s in entries])
             uns = self.store.unsorted()
             if uns:

@@ -419,3 +419,43 @@ def code_segments(text: str) -> list[str]:
     for a, b in _runs(plain):
         out.append("\n".join(plain[a:b + 1]))
     return out
+
+
+KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키", "conn": "접속 정보",
+           "logic": "핵심 로직"}
+_WIKILINK = re.compile(r"!?\[\[[^\]\n]*\]\]")
+
+
+def link_known(text: str, secrets: list[Secret], excluded: frozenset[str] | set[str] = frozenset()) -> tuple[str, int]:
+    """비밀 노트(마스킹 사전)에 이미 있는 값만 그 비밀 노트 링크 `[[A사 WAS|🔒비밀번호]]`로 바꾼다.
+
+    AI·사람이 일반 노트에 쓴 글을 저장할 때 쓴다(2026-12-19 결정: 거부하지 않고, 이미 비밀로 분류된 값만 링크로).
+    사전에 없는 새 값은 건드리지 않는다. 이미 있는 [[링크]] 안은 건드리지 않는다. (바꾼 글, 바꾼 개수).
+    """
+    if not secrets or not text:
+        return text, 0
+    busy = [(m.start(), m.end()) for m in _WIKILINK.finditer(text)]
+    spans: list[tuple[int, int, str, str]] = []
+    for start, stop, s in _logic_spans(text, [s for s in secrets if s.kind == "logic"]):
+        spans.append((start, stop, "logic", s.note))
+    for s in sorted((s for s in secrets if s.kind != "logic"), key=lambda s: -len(s.value)):
+        if norm(s.value) in excluded:
+            continue
+        rx = _dict_rx(s)
+        if rx is None:
+            continue
+        for m in rx.finditer(text):
+            spans.append((m.start(), m.end(), s.kind, s.note))
+    spans = [sp for sp in spans if not any(a < sp[1] and sp[0] < b for a, b in busy)]
+    if not spans:
+        return text, 0
+    spans.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+    out, pos, n = [], 0, 0
+    for start, stop, kind, note in spans:
+        if start < pos:
+            continue
+        out.append(text[pos:start])
+        out.append(f"[[{note}|🔒{KIND_KO.get(kind, kind)}]]")
+        pos, n = stop, n + 1
+    out.append(text[pos:])
+    return "".join(out), n

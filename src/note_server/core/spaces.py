@@ -121,7 +121,7 @@ class Spaces:
             p.index.parent.mkdir(parents=True, exist_ok=True)
             s = self.settings
             opts = {"git": s.git, "tz": s.tz, "mask_allow": s.mask_allow, "secret_hashes": p.secret_hashes,
-                    "reject_sensitive": s.reject_sensitive}
+                    "reject_sensitive": s.reject_sensitive, "private_root": p.private}
             opts.update(kw)
             v = Vault(p.vault, p.index, **opts)
             self._vaults[name] = v

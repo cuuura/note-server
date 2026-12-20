@@ -137,3 +137,69 @@ def test_logic_old_body_still_masked(vault, vault_dir, tmp_path):
     res = app.process("me", "예전 쿼리:\n" + old + "\n끝", "", [])
     text = (vault_dir / res["path"]).read_text(encoding="utf-8")
     assert "secret_col" not in text and "A사 로그인 로직" in text
+
+
+def test_saved_note_links_known_values_only(vault, full, vault_dir, tmp_path):
+    from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
+
+    _app(vault, tmp_path)
+    vault.private_root = tmp_path / "private"
+    vault.reject_sensitive = False  # 운영 기본값(받기)
+    secs = {**HOWTO_SECTIONS, "절차": "appadmin 계정으로 10.20.3.15 에 접속, 새 서버 10.9.9.9 도 확인"}
+    r = vault.create(full, type="howto", title="접속 절차", properties=HOWTO_PROPS, sections=secs)
+    text = (vault_dir / r["path"]).read_text(encoding="utf-8")
+    assert f"[[{NOTE}|🔒계정]]" in text and f"[[{NOTE}|🔒IP]]" in text
+    assert "appadmin" not in text and "10.20.3.15" not in text
+    assert "10.9.9.9" in text  # 사전에 없는 새 값은 그대로
+    assert vault.read(r["path"])["version"] == r["version"]  # 돌려준 버전이 실제 파일과 같다
+
+
+def test_lock_declassify_unexclude(vault, tmp_path):
+    from note_server.masking.llm import LocalChecker
+
+    from .test_migrate import FakeOllama
+
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    _, ver, csrf = _edit(c)
+    # 사람이 작업실에서 저장 -> 잠금. AI가 appadmin을 비밀 아님이라 해도 빠지지 않는다
+    assert _save(c, csrf, title=NOTE, version=ver, body=None,
+                 values=[["ip", "10.20.3.15"], ["account", "appadmin"]]).json()["ok"]
+    app.checker = LocalChecker("http://pc:11434", "m", opener=FakeOllama(drop={"appadmin"}))
+    app.flow.recheck()
+    assert "appadmin" in (tmp_path / "private" / f"{NOTE}.md").read_text(encoding="utf-8").split("---")[1]
+    # 사람이 비밀 해제: 이유 없으면 거부, 있으면 제외 목록으로
+    _, ver, csrf = _edit(c)
+    r = c.post("/collect/secret/action", data={"csrf": csrf, "op": "declassify", "t": NOTE, "version": ver,
+                                               "value": "appadmin", "reason": ""})
+    assert "이유" in r.text
+    r = c.post("/collect/secret/action", data={"csrf": csrf, "op": "declassify", "t": NOTE, "version": ver,
+                                               "value": "appadmin", "reason": "제품 기본 계정명이라 가릴 필요 없음"},
+               follow_redirects=False)
+    assert r.status_code == 303
+    assert "appadmin" in app.private.excluded()
+    assert "account" not in (tmp_path / "private" / f"{NOTE}.md").read_text(encoding="utf-8").split("---")[1]
+    log = (tmp_path / "private" / ".changes.jsonl").read_text(encoding="utf-8")
+    assert "비밀 해제" in log and "appadmin" not in log
+    # 목록에서 다시 비밀로
+    lst = c.get("/collect/secret").text
+    assert "비밀 아님으로 뺀 값" in lst
+    r = c.post("/collect/secret/action", data={"csrf": csrf, "op": "unexclude", "t": "제외 목록", "value": "appadmin",
+                                               "kind": "account", "into": NOTE}, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    assert "appadmin" not in app.private.excluded()
+    assert "appadmin" in (tmp_path / "private" / f"{NOTE}.md").read_text(encoding="utf-8").split("---")[1]
+
+
+def test_llm_url_must_be_private():
+    import pytest
+
+    from note_server.masking.llm import LocalChecker, check_local_url
+
+    check_local_url("http://192.168.0.20:11434")
+    check_local_url("http://127.0.0.1:11434")
+    for bad in ("http://8.8.8.8:11434", "https://1.1.1.1/v1", "ftp://192.168.0.2"):
+        with pytest.raises(ValueError):
+            check_local_url(bad)
+    with pytest.raises(ValueError):
+        LocalChecker("http://8.8.8.8:11434", "m")
