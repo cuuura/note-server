@@ -52,6 +52,7 @@ from ..masking.private import PrivateStore
 from ..core.upload_guard import request_too_big
 from .migrate import ImportQueue, unpack
 from .secrets import SecretFlow, _dump
+from .workshop import SecretWorkshop
 
 LOGIC_SPLIT_MARK = ".logic-split-v1"
 _LOGIC_SOURCE = re.compile(r"^(\S+) 수집 (\S+)$")
@@ -104,7 +105,7 @@ def _decode(data: bytes) -> str | None:
     return None
 
 
-class IntakeApp:
+class IntakeApp(SecretWorkshop):
     """공간 하나의 수집 처리. 여러 공간은 IntakeRouter가 로그인한 계정의 공간으로 나눠 보낸다."""
 
     def __init__(self, settings: Settings, vault: Vault | None = None, accounts: Accounts | None = None,
@@ -124,7 +125,7 @@ class IntakeApp:
             d.mkdir(parents=True, exist_ok=True)
         if paths.secret_hashes:
             paths.secret_hashes.parent.mkdir(parents=True, exist_ok=True)
-        self.private = PrivateStore(paths.private, paths.secret_hashes)
+        self.private = PrivateStore(paths.private, paths.secret_hashes, self.tz)
         self.raw = paths.raw
         self.secure = settings.public_url.startswith("https://")
         self.private.export_hashes()
@@ -152,7 +153,8 @@ class IntakeApp:
             self.flow.checker = value
 
     # --- 화면 ---
-    def _page(self, body: str, status: int = 200, sid: str = "") -> HTMLResponse:
+    def _page(self, body: str, status: int = 200, sid: str = "", title: str = "새로 넣기",
+              styles_self: bool = False) -> HTMLResponse:
         """노트 보기와 같은 화면 틀(위 메뉴, 휴대폰 아래 탭)."""
         user = self.accounts.session_user(sid) if sid else None
         top = mh = tabs = ""
@@ -175,7 +177,7 @@ class IntakeApp:
                         ("/schedule", I_CAL, "일정"), ("/review", I_CHECK, "승인")))
                     + "</nav>")
         return HTMLResponse(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>새로 넣기 · NeuroNote</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>{html.escape(title)} · NeuroNote</title>
 <meta name="theme-color" content="#2f5d50"><link rel="icon" href="/notes/icon.svg"><style>{VIEW_CSS}</style></head>
 <body>{top}{mh}<div class="wrap"><main><div class="inner">{body}</div></main></div>{tabs}
 <div class="busy" hidden role="status" aria-live="polite"><div class="bx"><span class="spin" aria-hidden="true"></span>
@@ -183,7 +185,8 @@ class IntakeApp:
 <p class="bs"></p></div></div><script src="/notes/app.js" defer></script><script src="/collect/collect.js" defer></script></body></html>""",
                             status_code=status, headers={
             "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src 'self' blob:; "
+            "Content-Security-Policy": "default-src 'none'; style-src " + ("'self' " if styles_self else "")
+                                       + "'unsafe-inline'; form-action 'self'; img-src 'self' blob: data:; "
                                        "script-src 'self'; connect-src 'self'",
         })
 
@@ -226,7 +229,7 @@ class IntakeApp:
 <p class="lead">메모·로그·설정·사진을 넣으면 수집함에 들어가요. 원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봐요.
 어느 화면에서나 <kbd>Ctrl</kbd>+<kbd>Space</kbd>로 바로 넣을 수 있어요.</p>{notice}
 {self.form_html(sid)}
-<p class="foot"><a href="/collect/import">기존 노트 이관 →</a></p>""", sid=sid)
+<p class="foot"><a href="/collect/import">기존 노트 이관 →</a> · <a href="/collect/secret">비밀 작업실(비밀 노트 고치기) →</a></p>""", sid=sid)
 
     async def form_part(self, request: Request) -> Response:
         """팝업용 입력 칸(HTML 조각)."""
@@ -869,6 +872,12 @@ class IntakeApp:
             Route("/collect/import", self.import_submit, methods=["POST"]),
             Route("/collect/import/retry", self.import_retry, methods=["POST"]),
             Route("/collect/recheck", self.recheck, methods=["GET", "POST"]),
+            Route("/collect/secret", self.ws_index, methods=["GET"]),
+            Route("/collect/secret/new", self.ws_new, methods=["POST"]),
+            Route("/collect/secret/edit", self.ws_edit, methods=["GET"]),
+            Route("/collect/secret/save", self.ws_save, methods=["POST"]),
+            Route("/collect/secret/action", self.ws_action, methods=["POST"]),
+            Route("/collect/secret.js", self.ws_script, methods=["GET"]),
         ])
 
 
@@ -942,6 +951,12 @@ class IntakeRouter:
             Route("/collect/import", r("import_submit"), methods=["POST"]),
             Route("/collect/import/retry", r("import_retry"), methods=["POST"]),
             Route("/collect/recheck", r("recheck"), methods=["GET", "POST"]),
+            Route("/collect/secret", r("ws_index"), methods=["GET"]),
+            Route("/collect/secret/new", r("ws_new"), methods=["POST"]),
+            Route("/collect/secret/edit", r("ws_edit"), methods=["GET"]),
+            Route("/collect/secret/save", r("ws_save"), methods=["POST"]),
+            Route("/collect/secret/action", r("ws_action"), methods=["POST"]),
+            Route("/collect/secret.js", r("ws_script"), methods=["GET"]),
         ])
 
 

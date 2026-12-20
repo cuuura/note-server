@@ -21,20 +21,28 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
 import threading
+from datetime import datetime
 from pathlib import Path
 
 import yaml
 
+from ..core.errors import NoteError
+from ..core.note import version_hash
 from .detect import detect
 from .mask import DICT_KINDS, Secret, line_hash, logic_lines, norm, value_hash
 
 UNSORTED = "미분류"
 EXCLUDE = "제외 목록"
 RESERVED = {UNSORTED, EXCLUDE, "등록 대기", "AI 검출"}
+OLD = "old_"  # 바꾸거나 지운 값: old_password 처럼 남겨 계속 가린다(예전 수집물·원본에 남아 있을 수 있어서)
+VERSIONS = ".versions"  # 비밀 작업실에서 바꾸기 전 내용(되돌리기용). WebDAV는 점(.) 폴더를 내려보내지 않는다
+OLD_LOGIC = ".old-logic.json"  # 핵심 로직의 예전 본문. 수집물에 다시 나오면 지금 노트 링크로 가린다
+CHANGES = ".changes.jsonl"  # 비밀 작업실 변경 기록. 값은 적지 않는다
 _BAD_TITLE = re.compile(r"[\[\]|#^\\/:*?\"<>\n\r\t]")
 
 
@@ -73,9 +81,10 @@ def _code(value: str) -> str:
 
 
 class PrivateStore:
-    def __init__(self, root: Path, hash_file: Path | None = None):
+    def __init__(self, root: Path, hash_file: Path | None = None, tz=None):
         self.root = root
         self.hash_file = hash_file
+        self.tz = tz  # 작업실 기록·버전 시각(없으면 서버 시각)
         self.lock = threading.RLock()
 
     # --- 읽기 ---
@@ -114,6 +123,10 @@ class PrivateStore:
                 continue
             for kind in DICT_KINDS:
                 out.extend(Secret(v, kind, p.stem) for v in _vals(props, kind))
+                out.extend(Secret(v, kind, p.stem) for v in _vals(props, OLD + kind))
+        for title, bodies in self._old_logic().items():
+            if self.exists(title):
+                out.extend(Secret(b.strip(), "logic", title) for b in bodies if b.strip())
         return out
 
     def excluded(self) -> set[str]:
@@ -275,6 +288,278 @@ class PrivateStore:
     def unsorted(self) -> list[Secret]:
         props, _ = self._read(UNSORTED)
         return [Secret(v, k, UNSORTED) for k in DICT_KINDS for v in _vals(props, k)]
+
+    # --- 비밀 작업실(사람이 고치기) ---
+    def exists(self, title: str) -> bool:
+        return any(p.stem == title for p in self._files())
+
+    def version(self, title: str) -> str:
+        p = self._path(title)
+        return version_hash(p.read_bytes()) if p.exists() else ""
+
+    def load(self, title: str) -> tuple[dict, str, str]:
+        """(속성, 본문, 버전). 없으면 NoteError."""
+        p = self._path(title)
+        if not p.exists():
+            raise NoteError("not_found", f"비밀 노트 '{title}'를 찾지 못했습니다.")
+        data = p.read_bytes()
+        props, body = _split(data.decode("utf-8"))
+        return props, body, version_hash(data)
+
+    def listing(self) -> list[dict]:
+        """작업실 목록: 이름, 종류, 값 개수(옛 값 제외), 마지막 변경 시각."""
+        out = []
+        for p in self._files():
+            props, body = _split(p.read_text(encoding="utf-8"))
+            kind = props.get("type") or "secret"
+            n = 1 if kind == "logic" and body.strip() else sum(len(_vals(props, k)) for k in DICT_KINDS)
+            out.append({"title": p.stem, "kind": kind, "count": n, "mtime": p.stat().st_mtime,
+                        "reserved": p.stem in RESERVED})
+        return out
+
+    def _old_logic(self) -> dict[str, list[str]]:
+        p = self.root / OLD_LOGIC
+        try:
+            data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        except ValueError:
+            data = {}
+        return {str(k): [str(x) for x in v] for k, v in data.items() if isinstance(v, list)}
+
+    def _save_old_logic(self, data: dict[str, list[str]]) -> None:
+        _atomic(self.root / OLD_LOGIC, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+
+    def _now(self, fmt: str) -> str:
+        return datetime.now(self.tz).strftime(fmt)
+
+    def _snapshot(self, title: str) -> None:
+        p = self._path(title)
+        if p.exists():
+            d = self.root / VERSIONS / title
+            stamp = self._now("%Y%m%d-%H%M%S-%f")
+            _atomic(d / f"{stamp}.md", p.read_text(encoding="utf-8"))
+
+    def log(self, user: str, title: str, action: str, detail: str = "") -> None:
+        """변경 기록 한 줄. 값은 넣지 않는다(부르는 쪽이 종류·개수만 넘긴다)."""
+        rec = {"t": self._now("%Y-%m-%d %H:%M:%S"), "user": user, "note": title, "action": action}
+        if detail:
+            rec["detail"] = detail[:300]
+        with open(self.root / CHANGES, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def changes(self, title: str | None = None, limit: int = 50) -> list[dict]:
+        p = self.root / CHANGES
+        if not p.exists():
+            return []
+        out = []
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(ln)
+            except ValueError:
+                continue
+            if title is None or rec.get("note") == title or rec.get("to") == title:
+                out.append(rec)
+        return out[-limit:][::-1]
+
+    def versions(self, title: str) -> list[str]:
+        d = self.root / VERSIONS / title
+        return sorted((p.stem for p in d.glob("*.md")), reverse=True) if d.is_dir() else []
+
+    def version_text(self, title: str, stamp: str) -> str | None:
+        if not re.fullmatch(r"\d{8}-\d{6}-\d{6}", stamp):
+            return None
+        p = self.root / VERSIONS / title / f"{stamp}.md"
+        return p.read_text(encoding="utf-8") if p.exists() else None
+
+    def _check_title(self, title: str, *, current: str = "") -> str:
+        t = (title or "").strip()
+        if t == current:
+            return t
+        safe = self.safe_title(t)
+        if safe != t:
+            raise NoteError("bad_title", "이 이름은 쓸 수 없어요. 비밀 값(IP·계정 등)이나 [ ] | # / : 같은 기호를 빼고, "
+                                         "2~40자로 지어 주세요. 이름은 AI에게 보이는 링크 제목이 됩니다.")
+        if self.exists(t):
+            raise NoteError("exists", f"'{t}' 이름의 비밀 노트가 이미 있어요.")
+        return t
+
+    def save(self, user: str, title: str, *, values: list[tuple[str, str]] | None, body: str, expect: str,
+             new_lines: list[tuple[str, str, str]] = ()) -> dict:
+        """사람이 고친 비밀 노트를 저장한다.
+
+        values: 지금 값 목록 [(종류, 값)]. None이면 속성은 그대로(핵심 로직). 빠진 값은 old_<종류>로 옮겨 계속 가린다.
+        new_lines: 새로 넣은 값의 설명 줄(종류, 값, 설명). 본문 끝에 기록으로 붙인다.
+        expect: 연 때의 버전. 다르면 conflict.
+        """
+        with self.lock:
+            props, old_body, ver = self.load(title)
+            if ver != expect:
+                raise NoteError("conflict", "편집을 연 뒤에 이 비밀 노트가 바뀌었어요(수집이나 다른 창).")
+            kind = props.get("type") or "secret"
+            added = removed = 0
+            if values is not None and kind != "logic":
+                now: dict[str, list[str]] = {}
+                seen: set[str] = set()
+                for k, v in values:
+                    v = v.strip()
+                    if k not in DICT_KINDS or not v or norm(v) in seen:
+                        continue
+                    seen.add(norm(v))
+                    now.setdefault(k, []).append(v)
+                before = {norm(v) for k in DICT_KINDS for v in _vals(props, k)}
+                for k in DICT_KINDS:
+                    gone = [v for v in _vals(props, k) if norm(v) not in seen]
+                    olds = [v for v in _vals(props, OLD + k) if norm(v) not in seen]
+                    for v in gone:
+                        if all(norm(v) != norm(o) for o in olds):
+                            olds.append(v)
+                    removed += len(gone)
+                    props.pop(k, None)
+                    props.pop(OLD + k, None)
+                    if now.get(k):
+                        props[k] = now[k]
+                    if olds:
+                        props[OLD + k] = olds
+                added = len(seen - before)
+                # 속성 순서: type, 지금 값, 옛 값, 나머지
+                order = ["type", *DICT_KINDS, *(OLD + k for k in DICT_KINDS)]
+                props = {**{k: props[k] for k in order if k in props},
+                         **{k: v for k, v in props.items() if k not in order}}
+            body = body.replace("\r\n", "\n").strip()
+            when = self._now("%Y-%m-%d %H:%M")
+            if new_lines:
+                body += "\n" + "\n".join(f"- {lb or k}: {_code(v)} · {when} · 비밀 작업실({user})"
+                                           for k, v, lb in new_lines)
+            if kind == "logic" and norm(old_body) != norm(body) and old_body.strip():
+                data = self._old_logic()
+                lst = data.setdefault(title, [])
+                if old_body.strip() not in lst:
+                    lst.append(old_body.strip())
+                self._save_old_logic(data)
+            self._snapshot(title)
+            _atomic(self._path(title), _join(props, body))
+            self.export_hashes()
+            parts = []
+            if added:
+                parts.append(f"값 {added}개 추가")
+            if removed:
+                parts.append(f"값 {removed}개를 옛 값으로")
+            if norm(old_body) != norm(body):
+                parts.append("본문 수정")
+            self.log(user, title, "편집", ", ".join(parts) or "변경 없음")
+            return {"title": title, "version": self.version(title), "added": added, "removed": removed}
+
+    def create(self, user: str, title: str, kind: str = "secret") -> str:
+        with self.lock:
+            t = self._check_title(title)
+            props = {"type": "logic" if kind == "logic" else "secret"}
+            if kind == "logic":
+                props["added"] = self._now("%Y-%m-%d %H:%M")
+                props["source"] = f"비밀 작업실({user})"
+            _atomic(self.root / f"{t}.md", _join(props, ""))
+            self.log(user, t, "새로 만듦", "핵심 로직" if kind == "logic" else "")
+            return t
+
+    def rename(self, user: str, title: str, new: str, expect: str) -> str:
+        with self.lock:
+            if title in RESERVED:
+                raise NoteError("reserved", "이 노트는 이름을 바꿀 수 없어요.")
+            _, _, ver = self.load(title)
+            if ver != expect:
+                raise NoteError("conflict", "편집을 연 뒤에 이 비밀 노트가 바뀌었어요.")
+            t = self._check_title(new, current=title)
+            if t == title:
+                return t
+            old = self._path(title)
+            self._snapshot(title)
+            os.replace(old, old.with_name(f"{t}.md"))
+            vd = self.root / VERSIONS / title
+            if vd.is_dir() and not (self.root / VERSIONS / t).exists():
+                os.replace(vd, self.root / VERSIONS / t)
+            data = self._old_logic()
+            if title in data:
+                data[t] = data.pop(title)
+                self._save_old_logic(data)
+            self.export_hashes()
+            self.log(user, title, "이름 바꿈", f"→ {t}")
+            return t
+
+    def merge(self, user: str, title: str, into: str, expect: str) -> dict:
+        """title의 값(옛 값 포함)과 본문을 into로 옮기고 title은 지운다(버전은 남는다)."""
+        with self.lock:
+            if title == into or title in RESERVED and title != UNSORTED or into in RESERVED:
+                raise NoteError("bad_merge", "이 두 노트는 합칠 수 없어요.")
+            a, abody, ver = self.load(title)
+            if ver != expect:
+                raise NoteError("conflict", "편집을 연 뒤에 이 비밀 노트가 바뀌었어요.")
+            b, bbody, _ = self.load(into)
+            if (a.get("type") == "logic") != (b.get("type") == "logic"):
+                raise NoteError("bad_merge", "핵심 로직 노트와 접속 정보 노트는 합칠 수 없어요.")
+            n = 0
+            for k in [*DICT_KINDS, *(OLD + x for x in DICT_KINDS)]:
+                cur = _vals(b, k)
+                for v in _vals(a, k):
+                    if all(norm(v) != norm(c) for c in cur):
+                        cur.append(v)
+                        n += 1
+                if cur:
+                    b[k] = cur
+            if abody.strip():
+                bbody = bbody.rstrip() + f"\n\n## {title}에서 합침\n\n" + abody.strip()
+            data = self._old_logic()
+            if a.get("type") == "logic" and abody.strip():
+                data.setdefault(into, []).append(abody.strip())
+            if title in data:
+                data.setdefault(into, []).extend(data.pop(title))
+            self._save_old_logic(data)
+            self._snapshot(into)
+            self._snapshot(title)
+            _atomic(self._path(into), _join(b, bbody))
+            self._path(title).unlink()
+            self.export_hashes()
+            self.log(user, title, "합침", f"→ {into}, 값 {n}개 옮김")
+            return {"title": into, "moved": n}
+
+    def delete_empty(self, user: str, title: str, expect: str) -> None:
+        """값이 하나도 없는(옛 값도 없는) 노트만 지운다. 값이 있으면 합치기를 쓰게 한다(값이 풀리지 않게)."""
+        with self.lock:
+            props, body, ver = self.load(title)
+            if ver != expect:
+                raise NoteError("conflict", "편집을 연 뒤에 이 비밀 노트가 바뀌었어요.")
+            if title in RESERVED:
+                raise NoteError("reserved", "이 노트는 지울 수 없어요.")
+            has = any(_vals(props, k) or _vals(props, OLD + k) for k in DICT_KINDS) or (
+                props.get("type") == "logic" and body.strip())
+            if has:
+                raise NoteError("has_values", "값이 남아 있는 비밀 노트는 지울 수 없어요(지우면 값이 가려지지 않게 돼요). "
+                                              "다른 노트로 합치거나 값을 먼저 옮겨 주세요.")
+            self._snapshot(title)
+            self._path(title).unlink()
+            self.export_hashes()
+            self.log(user, title, "지움", "빈 노트")
+
+    def restore_version(self, user: str, title: str, stamp: str, expect: str) -> str:
+        """예전 버전으로 되돌린다. 그사이 생긴 값은 옛 값으로 남겨 계속 가린다."""
+        text = self.version_text(title, stamp)
+        if text is None:
+            raise NoteError("not_found", "그 버전을 찾지 못했어요.")
+        props, body = _split(text)
+        values = None if props.get("type") == "logic" else [(k, v) for k in DICT_KINDS for v in _vals(props, k)]
+        with self.lock:
+            cur, _, ver = self.load(title)
+            if ver != expect:
+                raise NoteError("conflict", "편집을 연 뒤에 이 비밀 노트가 바뀌었어요.")
+            # 되돌릴 버전의 옛 값도 살린다
+            for k in DICT_KINDS:
+                olds = _vals(cur, OLD + k)
+                for v in _vals(props, OLD + k):
+                    if all(norm(v) != norm(o) for o in olds):
+                        olds.append(v)
+                if olds:
+                    cur[OLD + k] = olds
+            _atomic(self._path(title), _join(cur, _split(self._path(title).read_text(encoding="utf-8"))[1]))
+            r = self.save(user, title, values=values, body=body, expect=self.version(title))
+            self.log(user, title, "되돌림", stamp)
+            return r["version"]
 
     def export_hashes(self) -> int:
         """창구용 공유 파일: 값 해시, 핵심 로직 줄 해시(L...), 제외 값(allow:...)."""

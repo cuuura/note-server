@@ -1,0 +1,462 @@
+"""비밀 작업실(/collect/secret). 사람이 비밀 노트(80-private)를 웹에서 고친다.
+
+- 수집 처리기 안에 둔다. 비밀 노트 폴더에 쓰는 컨테이너는 이것 하나이고, 노트 서버(MCP·웹 보기)는 계속 읽기 전용이다.
+- 검토자(사람) 계정만, 자기 공간의 비밀 노트만. AI용 계정은 수집 로그인부터 막힌다.
+- 값을 지우거나 바꾸면 옛 값(old_<종류>)으로 남겨 계속 가린다. 값이 남은 노트는 지울 수 없다(합치기만).
+- 바꾸기 전 내용은 버전으로 남고(.versions), 변경 기록(.changes.jsonl)에는 값을 적지 않는다.
+- 이름을 바꾸거나 합치면 볼트의 링크도 새 이름으로 고친다.
+- 응답은 모두 no-store(기기·프록시에 사본을 남기지 않음).
+"""
+
+from __future__ import annotations
+
+import hmac
+import html
+import json
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote
+
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import (
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
+
+from ..core.errors import NoteError
+from ..core.note import version_hash
+from ..core.schema import META, PRIVATE
+from ..masking.mask import DICT_KINDS
+from ..masking.private import EXCLUDE, OLD, RESERVED, UNSORTED, _vals
+
+KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키·인증서",
+           "conn": "접속 문자열"}
+_ACTIONS = ("rename", "merge", "delete", "restore")
+
+
+def _q(title: str) -> str:
+    return "/collect/secret/edit?t=" + quote(title, safe="")
+
+
+def _esc(s: object) -> str:
+    return html.escape(str(s), quote=True)
+
+
+WS_CSS = """<style>
+.ws-list{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}
+.ws-list a{display:flex;gap:10px;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:10px;
+background:var(--card);color:inherit;text-decoration:none}.ws-list a:hover{border-color:var(--acc)}
+.ws-list .n{flex:1;font-weight:600}.ws-list small{color:var(--mut)}
+.ws-sec{margin:22px 0}.ws-sec h2{font-size:16px;margin:0 0 8px}
+.ws-vals{width:100%;border-collapse:collapse}.ws-vals td,.ws-vals th{padding:6px 4px;border-bottom:1px solid var(--line);
+text-align:left;vertical-align:middle;font-size:14px}.ws-vals input,.ws-vals select,.ws-form input,.ws-form select{
+padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:inherit;font:inherit;
+font-size:14px;width:100%;box-sizing:border-box}.ws-vals td.k{width:8.5em}.ws-vals td.b{width:1%;white-space:nowrap}
+.ws-vals tr.new td{background:var(--ok-bg)}.ws-vals tr.gone{opacity:.5}.ws-vals tr.gone input{text-decoration:line-through}
+.ws-old{color:var(--mut);font-size:13px;margin:8px 0 0}.ws-old code{filter:blur(4px)}.ws-old.show code{filter:none}
+.ws-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.ws-row>*{flex:0 0 auto}.ws-row .grow{flex:1 1 12em}
+.ws-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.ws-form input,.ws-form select{width:auto;flex:1 1 12em}
+.ws-log{list-style:none;padding:0;margin:0;font-size:13px;color:var(--mut)}.ws-log li{padding:4px 0;border-bottom:1px dashed var(--line)}
+#ws-form.busy .pri{opacity:.6;pointer-events:none}#ws-form .wsdot{display:none;color:var(--draft-fg);font-size:16px;vertical-align:middle}#ws-form.dirty .wsdot{display:inline}
+#sedit{background:var(--card);border-radius:10px}#sedit .toastui-editor-defaultUI{border-color:var(--line);border-radius:10px}
+.ws-hint{font-size:12px;color:var(--mut);margin:4px 0 10px}
+</style>"""
+
+
+class SecretWorkshop:
+    """IntakeApp에 섞어 쓴다(self.private, self.accounts, self.vault, self.flow, self.raw, self._page)."""
+
+    # --- 공통 ---
+    def _ws_user(self, request: Request):
+        user = self._user(request)
+        return user if user and user.reviewer else None
+
+    def _ws_page(self, body: str, sid: str, status: int = 200) -> Response:
+        head = ('<link rel="stylesheet" href="/notes/static/toastui-editor.css">' if 'id="sedit"' in body else "")
+        return self._page(WS_CSS + head + body, status=status, sid=sid, title="비밀 작업실", styles_self=True)
+
+    # --- 목록 ---
+    async def ws_index(self, request: Request) -> Response:
+        from .app import _csrf, _sid
+        user = self._ws_user(request)
+        if not user:
+            return self._login()
+        sid = _sid(self.accounts, request)
+        q = request.query_params.get("q", "").strip().lower()
+        rows = sorted(self.private.listing(), key=lambda r: (r["reserved"], r["title"]))
+        items = []
+        for r in rows:
+            if r["title"] == EXCLUDE or (q and q not in r["title"].lower()):
+                continue
+            kind = "핵심 로직" if r["kind"] == "logic" else ("임시함" if r["title"] == UNSORTED else "접속 정보")
+            when = datetime.fromtimestamp(r["mtime"], self.tz).strftime("%Y-%m-%d %H:%M")
+            cnt = "" if r["kind"] == "logic" else f" · 값 {r['count']}개"
+            items.append(f'<li><a href="{_esc(_q(r["title"]))}"><span class="n">{_esc(r["title"])}</span>'
+                         f'<small>{kind}{cnt} · {when}</small></a></li>')
+        notice = ""
+        if request.query_params.get("deleted"):
+            notice = '<p class="flash">빈 비밀 노트를 지웠어요.</p>'
+        body = (f'<div class="phead"><h1 class="title">비밀 작업실</h1></div>'
+                '<p class="lead">비밀 노트를 직접 고치는 곳이에요. 여기서 고친 내용은 AI에게 가지 않아요. '
+                '지우거나 바꾼 값은 옛 값으로 남아 계속 가려지고, 바꾸기 전 내용은 버전으로 남아요.</p>'
+                f'{notice}<form class="ws-form" method="get" action="/collect/secret">'
+                f'<input type="search" name="q" value="{_esc(q)}" placeholder="비밀 노트 이름 검색" aria-label="검색">'
+                '<button class="gh">찾기</button></form>'
+                + (f'<ul class="ws-list">{"".join(items)}</ul>' if items else '<p class="empty">비밀 노트가 없어요.</p>')
+                + '<section class="ws-sec"><h2>새 비밀 노트</h2>'
+                f'<form class="ws-form" method="post" action="/collect/secret/new"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                '<input name="title" placeholder="예: A사 운영 WAS (값은 넣지 마세요)" required maxlength="40">'
+                '<select name="kind"><option value="secret">접속 정보</option><option value="logic">핵심 로직</option></select>'
+                '<button class="pri">만들기</button></form>'
+                '<p class="ws-hint">이름은 AI에게 보이는 링크 제목이 돼요. IP·계정 같은 값은 넣을 수 없어요.</p></section>'
+                '<p class="foot"><a href="/collect">← 새로 넣기</a></p>')
+        return self._ws_page(body, sid)
+
+    async def ws_new(self, request: Request) -> Response:
+        from .app import _csrf, _sid
+        user = self._ws_user(request)
+        if not user:
+            return RedirectResponse("/collect/secret", status_code=303)
+        sid = _sid(self.accounts, request)
+        form = await request.form()
+        if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+            return self._ws_page('<p class="flash err">요청이 만료됐어요. 다시 해 주세요.</p>'
+                                 '<a href="/collect/secret">← 비밀 작업실</a>', sid, 400)
+        try:
+            t = self.private.create(user.username, str(form.get("title", "")), str(form.get("kind", "secret")))
+        except NoteError as e:
+            return self._ws_page(f'<p class="flash err">{_esc(e.message)}</p><a href="/collect/secret">← 비밀 작업실</a>',
+                                 sid, 400)
+        return RedirectResponse(_q(t), status_code=303)
+
+    # --- 편집 화면 ---
+    async def ws_edit(self, request: Request) -> Response:
+        from .app import _csrf, _sid
+        user = self._ws_user(request)
+        if not user:
+            return self._login()
+        sid = _sid(self.accounts, request)
+        title = request.query_params.get("t", "")
+        try:
+            props, body, ver = self.private.load(title)
+        except NoteError as e:
+            return self._ws_page(f'<p class="flash err">{_esc(e.message)}</p><a href="/collect/secret">← 비밀 작업실</a>',
+                                 sid, 404)
+        if title == EXCLUDE:
+            return self._ws_page('<p class="flash err">제외 목록은 여기서 고치지 않아요.</p>'
+                                 '<a href="/collect/secret">← 비밀 작업실</a>', sid, 403)
+        logic = props.get("type") == "logic"
+        csrf = _csrf(sid)
+        msg = {"renamed": "이름을 바꿨어요. 볼트의 링크도 새 이름으로 고쳤어요.",
+               "merged": "합쳤어요. 볼트의 링크도 이 노트로 고쳤어요.",
+               "restored": "그 버전으로 되돌렸어요. 그사이 생긴 값은 옛 값으로 남아 계속 가려져요.",
+               "saved": "저장했어요."}.get(request.query_params.get("ok", ""), "")
+        rows = []
+        if not logic:
+            for k in DICT_KINDS:
+                for v in _vals(props, k):
+                    rows.append(self._ws_row(k, v))
+        olds = [] if logic else [(k, v) for k in DICT_KINDS for v in _vals(props, OLD + k)]
+        old_html = ""
+        if olds:
+            old_html = ('<p class="ws-old" id="ws-old">옛 값(계속 가림): '
+                        + ", ".join(f'{_esc(KIND_KO[k])} <code>{_esc(v)}</code>' for k, v in olds)
+                        + ' <button type="button" class="gh" id="ws-old-show">보기</button></p>')
+        vals = "" if logic else (
+            '<section class="ws-sec"><h2>값 <small style="font-weight:400;color:var(--mut)">(마스킹 사전)</small></h2>'
+            '<table class="ws-vals"><thead><tr><th>종류</th><th>값</th><th></th></tr></thead>'
+            f'<tbody id="ws-rows">{"".join(rows)}</tbody></table>'
+            '<div class="ws-row" style="margin-top:8px"><button type="button" class="gh" id="ws-add">+ 값 추가</button>'
+            '<button type="button" class="gh" id="ws-showall">모두 보기</button></div>'
+            f'{old_html}<p class="ws-hint">값을 지우거나 바꾸면 옛 값으로 남아 수집물에 나와도 계속 가려져요. '
+            '비밀에서 아예 빼는 기능은 따로 만들 예정이에요.</p></section>')
+        others = [n for n in sorted(r["title"] for r in self.private.listing())
+                  if n != title and n not in RESERVED
+                  and (self.private.load(n)[0].get("type") == "logic") == logic]
+        merge_opts = "".join(f"<option>{_esc(n)}</option>" for n in others)
+        vers = self.private.versions(title)[:20]
+        ver_items = "".join(
+            f'<li>{_esc(s[:4])}-{_esc(s[4:6])}-{_esc(s[6:8])} {_esc(s[9:11])}:{_esc(s[11:13])}:{_esc(s[13:15])} '
+            f'<form method="post" action="/collect/secret/action" style="display:inline">'
+            f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="op" value="restore">'
+            f'<input type="hidden" name="t" value="{_esc(title)}"><input type="hidden" name="version" value="{ver}">'
+            f'<input type="hidden" name="stamp" value="{_esc(s)}"><button class="gh">이 버전으로 되돌리기</button></form></li>'
+            for s in vers)
+        log_items = "".join(
+            f'<li>{_esc(r.get("t", ""))} · {_esc(r.get("user", ""))} · {_esc(r.get("action", ""))}'
+            + (f' · {_esc(r["detail"])}' if r.get("detail") else "") + "</li>"
+            for r in self.private.changes(title, 30))
+        hidden = (f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="t" value="{_esc(title)}">'
+                  f'<input type="hidden" name="version" value="{ver}">')
+        manage = ""
+        if title not in RESERVED:
+            manage = ('<section class="ws-sec"><h2>관리</h2>'
+                      f'<form class="ws-form" method="post" action="/collect/secret/action">{hidden}'
+                      f'<input type="hidden" name="op" value="rename"><input name="new" value="{_esc(title)}" maxlength="40" '
+                      'aria-label="새 이름"><button class="gh">이름 바꾸기</button></form>')
+        if others and title != EXCLUDE and (title not in RESERVED or title == UNSORTED):
+            manage = manage or '<section class="ws-sec"><h2>관리</h2>'
+            manage += (f'<form class="ws-form" method="post" action="/collect/secret/action">{hidden}'
+                       f'<input type="hidden" name="op" value="merge"><select name="into" aria-label="합칠 노트">{merge_opts}</select>'
+                       '<button class="gh">이 노트로 합치기</button></form>'
+                       '<p class="ws-hint">합치면 값(옛 값 포함)과 본문이 고른 노트로 옮겨지고 이 노트는 없어져요.</p>')
+        if title not in RESERVED:
+            manage += (f'<form class="ws-form" method="post" action="/collect/secret/action">{hidden}'
+                       '<input type="hidden" name="op" value="delete"><button class="gh">이 노트 지우기</button>'
+                       '<span class="ws-hint" style="margin:0">값이 하나도 없을 때만 지울 수 있어요.</span></form>')
+        manage += "</section>" if manage else ""
+        flash = f'<p class="flash">{_esc(msg)}</p>' if msg else ""
+        main = (f'<form id="ws-form" data-title="{_esc(title)}" data-version="{ver}" data-csrf="{csrf}" '
+                f'data-logic="{"1" if logic else ""}">'
+                f'<div class="ws-row"><h1 class="title grow" style="margin:0">{_esc(title)} <span class="wsdot" '
+                'title="저장하지 않은 변경">●</span></h1><a class="gh" href="/collect/secret">목록</a>'
+                '<button class="pri" type="submit" data-key="Ctrl+S">저장</button></div>'
+                f'<p class="ws-hint">{"핵심 로직: 본문이 곧 값이에요. 고치기 전 본문도 계속 가려져요." if logic else "접속 정보 노트"}'
+                ' · Ctrl+S로 저장 · 이 화면은 기기에 사본을 남기지 않아요.</p>'
+                f'{flash}<div id="ws-msg" class="flash" hidden></div>{vals}'
+                '<section class="ws-sec"><h2>본문</h2>'
+                f'<textarea id="sedit-src" hidden>{_esc(body)}</textarea><div id="sedit"></div></section></form>'
+                f'{manage}'
+                + (f'<section class="ws-sec"><h2>이전 버전</h2><ul class="ws-log">{ver_items}</ul></section>' if ver_items else "")
+                + (f'<section class="ws-sec"><h2>변경 기록</h2><ul class="ws-log">{log_items}</ul>'
+                   '<p class="ws-hint">기록에는 값을 적지 않아요.</p></section>' if log_items else "")
+                + '<script src="/notes/static/toastui-editor.js" defer></script>'
+                  '<script src="/notes/static/note-edit.js" defer></script>'
+                  '<script src="/collect/secret.js" defer></script>')
+        return self._ws_page(main, sid)
+
+    def _ws_row(self, kind: str, value: str) -> str:
+        opts = "".join(f'<option value="{k}"{" selected" if k == kind else ""}>{_esc(KIND_KO[k])}</option>'
+                       for k in DICT_KINDS)
+        return (f'<tr data-orig="{_esc(value)}"><td class="k"><select aria-label="종류">{opts}</select></td>'
+                f'<td><input type="password" value="{_esc(value)}" autocomplete="off" spellcheck="false" aria-label="값"></td>'
+                '<td class="b"><button type="button" class="gh ws-eye">보기</button> '
+                '<button type="button" class="gh ws-del">지우기</button></td></tr>')
+
+    async def ws_script(self, request: Request) -> Response:
+        return Response(WORKSHOP_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    # --- 저장(JSON) ---
+    async def ws_save(self, request: Request) -> Response:
+        from .app import _csrf, _sid
+        user = self._ws_user(request)
+        if not user:
+            return JSONResponse({"error": "로그인이 풀렸어요. 다른 탭에서 다시 로그인한 뒤 저장해 주세요."}, status_code=401)
+        sid = _sid(self.accounts, request)
+        if not hmac.compare_digest(request.headers.get("X-CSRF", ""), _csrf(sid)):
+            return JSONResponse({"error": "요청이 만료됐어요. 고친 내용을 복사해 두고 새로 고침해 주세요."}, status_code=403)
+        try:
+            d = json.loads(await request.body())
+            title, version = str(d["title"]), str(d["version"])
+            body = d.get("body")
+            body = None if body is None else str(body)
+            values = d.get("values")
+            vals = None if values is None else [(str(k), str(v)) for k, v, *_ in values]
+            new_lines = [(str(k), str(v), str(lb)) for k, v, lb in d.get("new", [])]
+        except (ValueError, KeyError, TypeError):
+            return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
+        if title == EXCLUDE:
+            return JSONResponse({"error": "제외 목록은 여기서 고치지 않아요."}, status_code=403)
+        try:
+            if body is None:
+                body = self.private.load(title)[1]
+            r = await run_in_threadpool(self.private.save, user.username, title, values=vals, body=body,
+                                        expect=version, new_lines=new_lines)
+        except NoteError as e:
+            code = {"conflict": 409, "not_found": 404}.get(e.code, 400)
+            if e.code == "conflict":
+                return JSONResponse({"error": e.message + " 고친 내용을 복사해 두고 새로 고침해서 다시 고쳐 주세요."},
+                                    status_code=409)
+            return JSONResponse({"error": e.message}, status_code=code)
+        return JSONResponse({"ok": True, "url": _q(title) + "&ok=saved", "version": r["version"]},
+                            headers={"Cache-Control": "no-store"})
+
+    # --- 이름 바꾸기·합치기·지우기·되돌리기 ---
+    async def ws_action(self, request: Request) -> Response:
+        from .app import _csrf, _sid
+        user = self._ws_user(request)
+        if not user:
+            return RedirectResponse("/collect/secret", status_code=303)
+        sid = _sid(self.accounts, request)
+        form = await request.form()
+        title = str(form.get("t", ""))
+        back = f'<a href="{_esc(_q(title))}">← 돌아가기</a>'
+        if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+            return self._ws_page(f'<p class="flash err">요청이 만료됐어요. 다시 해 주세요.</p>{back}', sid, 400)
+        op, ver = str(form.get("op", "")), str(form.get("version", ""))
+        if op not in _ACTIONS or title == EXCLUDE:
+            return self._ws_page(f'<p class="flash err">잘못된 요청이에요.</p>{back}', sid, 400)
+        try:
+            if op == "rename":
+                new = await run_in_threadpool(self.private.rename, user.username, title, str(form.get("new", "")), ver)
+                if new != title:
+                    await run_in_threadpool(self._ws_relink, title, new)
+                return RedirectResponse(_q(new) + "&ok=renamed", status_code=303)
+            if op == "merge":
+                into = str(form.get("into", ""))
+                r = await run_in_threadpool(self.private.merge, user.username, title, into, ver)
+                await run_in_threadpool(self._ws_relink, title, r["title"])
+                return RedirectResponse(_q(r["title"]) + "&ok=merged", status_code=303)
+            if op == "delete":
+                await run_in_threadpool(self.private.delete_empty, user.username, title, ver)
+                return RedirectResponse("/collect/secret?deleted=1", status_code=303)
+            await run_in_threadpool(self.private.restore_version, user.username, title, str(form.get("stamp", "")), ver)
+            return RedirectResponse(_q(title) + "&ok=restored", status_code=303)
+        except NoteError as e:
+            return self._ws_page(f'<p class="flash err">{_esc(e.message)}</p>{back}', sid,
+                                 409 if e.code == "conflict" else 400)
+
+    def _ws_relink(self, old: str, new: str) -> int:
+        """볼트 노트의 [[old]]·[[old|…]]·[[old#…]] 링크를 new로, 원본 대응표의 핵심 로직 이름도 new로 고친다."""
+        rx = re.compile(r"\[\[" + re.escape(old) + r"(?=[\]|#^])")
+        changed = 0
+        root = self.vault.root
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            top = Path(dirpath).relative_to(root).parts
+            if top and top[0] in (PRIVATE, META):
+                dirs[:] = []
+                continue
+            for f in files:
+                if not f.endswith(".md") or f.startswith("."):
+                    continue
+                p = Path(dirpath) / f
+                text = p.read_text(encoding="utf-8")
+                if f"[[{old}" not in text:
+                    continue
+                new_text = rx.sub("[[" + new.replace("\\", "\\\\"), text)
+                if new_text != text:
+                    rel = p.relative_to(root).as_posix()
+                    if self.vault.system_write(rel, new_text, "secret-workshop", f"비밀 노트 이름 변경 반영: {rel}",
+                                               expect=version_hash(text.encode("utf-8"))):
+                        changed += 1
+        # 핵심 로직은 대응표에 노트 이름이 값으로 들어 있다
+        for mp in [*self.raw.rglob(".mask.json"), *self.raw.glob("import/*/mask/**/*.json")]:
+            try:
+                data = json.loads(mp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            hit = False
+            for ph, kv in data.items():
+                if isinstance(kv, list) and len(kv) == 2 and kv[0] == "logic" and kv[1] == old:
+                    data[ph] = ["logic", new]
+                    hit = True
+            if hit:
+                tmp = mp.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, mp)
+        try:
+            changed += self.flow.reconcile()
+        except Exception as e:  # noqa: BLE001 - 링크 맞추기가 실패해도 이름 바꾸기는 끝났다
+            print(f"비밀 노트 링크 갱신 실패: {e}", flush=True)
+        return changed
+
+
+# 값 표(보기·지우기·추가)와 본문 편집기. 값은 기본으로 가려 둔다.
+WORKSHOP_JS = r"""'use strict';
+(function () {
+  const form = document.getElementById('ws-form');
+  if (!form) return;
+  const msg = document.getElementById('ws-msg');
+  const tbody = document.getElementById('ws-rows');
+  const KINDS = [['ip','IP'],['account','계정'],['password','비밀번호'],['id','고유식별정보'],['key','키·인증서'],['conn','접속 문자열']];
+  let dirty = false, busy = false;
+  const mark = () => { dirty = true; form.classList.add('dirty'); };
+  function say(text, err) { msg.textContent = text; msg.className = 'flash' + (err ? ' err' : ''); msg.hidden = !text; }
+  function wire(tr) {
+    const inp = tr.querySelector('input[aria-label="값"]');
+    tr.querySelector('.ws-eye').addEventListener('click', e => {
+      const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; e.target.textContent = show ? '가리기' : '보기'; });
+    tr.querySelector('.ws-del').addEventListener('click', e => {
+      if (tr.classList.contains('new')) { tr.remove(); mark(); return; }
+      const gone = tr.classList.toggle('gone'); e.target.textContent = gone ? '되살리기' : '지우기'; mark(); });
+    tr.querySelectorAll('input,select').forEach(x => x.addEventListener('input', mark));
+  }
+  if (tbody) {
+    tbody.querySelectorAll('tr').forEach(wire);
+    document.getElementById('ws-add').addEventListener('click', () => {
+      const tr = document.createElement('tr'); tr.className = 'new';
+      const k = document.createElement('td'); k.className = 'k';
+      const sel = document.createElement('select'); sel.setAttribute('aria-label', '종류');
+      KINDS.forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.append(o); });
+      sel.value = 'password'; k.append(sel);
+      const vtd = document.createElement('td');
+      const inp = document.createElement('input'); inp.type = 'text'; inp.setAttribute('aria-label', '값');
+      inp.autocomplete = 'off'; inp.spellcheck = false; inp.placeholder = '값';
+      const lb = document.createElement('input'); lb.className = 'lb'; lb.placeholder = '설명 (예: 운영 WAS 관리자 비밀번호, 값은 넣지 마세요)';
+      lb.setAttribute('aria-label', '설명'); lb.style.marginTop = '4px';
+      vtd.append(inp, lb);
+      const b = document.createElement('td'); b.className = 'b';
+      const eye = document.createElement('button'); eye.type = 'button'; eye.className = 'gh ws-eye'; eye.textContent = '가리기';
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'gh ws-del'; del.textContent = '빼기';
+      b.append(eye, ' ', del); tr.append(k, vtd, b); tbody.append(tr); wire(tr); inp.focus(); mark();
+    });
+    document.getElementById('ws-showall').addEventListener('click', e => {
+      const show = e.target.textContent === '모두 보기';
+      tbody.querySelectorAll('input[aria-label="값"]').forEach(i => { i.type = show ? 'text' : 'password'; });
+      tbody.querySelectorAll('.ws-eye').forEach(x => { x.textContent = show ? '가리기' : '보기'; });
+      e.target.textContent = show ? '모두 가리기' : '모두 보기';
+    });
+  }
+  const oldBtn = document.getElementById('ws-old-show');
+  if (oldBtn) oldBtn.addEventListener('click', () => {
+    const box = document.getElementById('ws-old'); const on = box.classList.toggle('show');
+    oldBtn.textContent = on ? '가리기' : '보기'; });
+  // 본문 편집기(노트 편집과 같은 Toast UI, 외부 통신 없음). 없으면 그냥 글 상자.
+  const src = document.getElementById('sedit-src');
+  const root = document.getElementById('sedit');
+  let getBody = () => src.value, base = src.value;
+  if (window.ToastEditor && window.NoteEdit) {
+    const NE = window.NoteEdit;
+    const chip = text => { const s = document.createElement('span'); s.className = 'ne-chip';
+      if (text.startsWith('\u27e6')) text = '<' + text.slice(1, -1) + '>'; s.textContent = text; return s; };
+    const ed = new window.ToastEditor({
+      el: root, initialEditType: form.dataset.logic ? 'markdown' : 'wysiwyg', previewStyle: 'tab', height: 'auto',
+      minHeight: '320px', initialValue: NE.pre(src.value), language: 'ko-KR', usageStatistics: false, autofocus: false,
+      theme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+      widgetRules: [{rule: NE.WIDGET, toDOM: chip}],
+      toolbarItems: [['heading', 'bold', 'strike'], ['ul', 'ol', 'task'], ['table', 'link'], ['code', 'codeblock']],
+    });
+    base = NE.post(ed.getMarkdown());
+    getBody = () => NE.post(ed.getMarkdown());
+    ed.on('change', () => { if (getBody() !== base) mark(); });
+  } else {
+    src.hidden = false; src.rows = 14; src.style.width = '100%'; src.addEventListener('input', mark);
+  }
+  window.addEventListener('beforeunload', e => { if (dirty && !busy) { e.preventDefault(); e.returnValue = ''; } });
+  async function save() {
+    if (busy) return;
+    const body = getBody();
+    const payload = {title: form.dataset.title, version: form.dataset.version, body: body === base ? null : body};
+    if (tbody) {
+      payload.values = []; payload.new = [];
+      for (const tr of tbody.querySelectorAll('tr')) {
+        if (tr.classList.contains('gone')) continue;
+        const k = tr.querySelector('select').value, v = tr.querySelector('input[aria-label="값"]').value.trim();
+        if (!v) continue;
+        payload.values.push([k, v]);
+        if (tr.classList.contains('new') || v !== tr.dataset.orig) {
+          const lb = tr.querySelector('input.lb'); payload.new.push([k, v, lb ? lb.value.trim() : '']);
+        }
+      }
+    }
+    busy = true; form.classList.add('busy'); say('');
+    try {
+      const r = await fetch('/collect/secret/save', {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json', 'X-CSRF': form.dataset.csrf}, body: JSON.stringify(payload)});
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.ok) { dirty = false; location.href = d.url; return; }
+      say(d.error || ('저장하지 못했어요 (' + r.status + ')'), true);
+    } catch (e) { say('서버에 닿지 못했어요. 연결을 확인하고 다시 눌러 주세요.', true); }
+    busy = false; form.classList.remove('busy');
+  }
+  form.addEventListener('submit', e => { e.preventDefault(); save(); });
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
+  });
+})();
+"""

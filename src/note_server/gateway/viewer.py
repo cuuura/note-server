@@ -2407,7 +2407,9 @@ class Viewer:
         rendered = _mark_links(md_render(text), self._link_kind(user, vault))
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><span>{I_LOCK} 비밀 노트</span>'
                 f'<span>{html.escape(PRIVATE)}</span></nav><h1 class="title">{html.escape(full.stem)}</h1>'
-                '<div class="meta"><span class="pill long">이 화면은 기기에 사본을 남기지 않습니다</span></div>'
+                '<div class="meta"><span class="pill long">이 화면은 기기에 사본을 남기지 않습니다</span>'
+                + (f'<a class="gh" href="/collect/secret/edit?t={quote(full.stem, safe="")}">비밀 작업실에서 고치기</a>'
+                   if user.reviewer else "") + '</div>'
                 + (f'<details class="props" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
                 + f'<article class="body">{rendered}</article></div>')
         return self._shell(request, user, full.stem, main, left=self._tree(vault), keep_copy=False)
