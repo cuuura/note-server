@@ -254,6 +254,15 @@ def test_secret_notes_open_on_web_but_not_over_mcp(vault_dir, tmp_path, monkeypa
         r = me.get("/notes/secret", params={"title": bad})
         assert r.status_code == 404 and "10.1.1.1" not in r.text and "10.2.2.2" not in r.text
 
+    # 사람 화면 검색: 비밀 노트도 이름·값으로 찾되 값은 가린다. 다른 회원은 못 찾는다
+    found = me.get("/notes", params={"q": "10.9.8.7"})
+    sec = found.text.split('class="sec-search"')[1].split("</section>")[0]
+    assert "A사 WAS" in sec and "10.9.8.7" not in sec
+    assert "/notes/secret?k=" in sec and "WAS 1 IP: ●●●" in sec
+    assert "A사 WAS" in me.get("/notes", params={"q": "was"}).text
+    assert "비밀 노트 <small" not in mom.get("/notes", params={"q": "10.9.8.7"}).text
+    assert "10.1.1.1" not in me.get("/notes", params={"q": "숨김"}).text
+
     # MCP: 같은 서버라도 비밀 노트 본문·값은 보이지 않는다
     monkeypatch.setattr(mcp_app, "current_identity", lambda settings, accounts=None: (Agent("bot", "full"), ""))
     server = build(s, spaces=sp)

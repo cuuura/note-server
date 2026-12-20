@@ -1336,6 +1336,52 @@ class Viewer:
         return {p.stem.lower() for p in root.rglob("*.md")
                 if not any(part.startswith(".") for part in p.relative_to(root).parts)}
 
+    def _secret_search(self, user, q: str, limit: int = 20) -> list[dict]:
+        """사람 화면 전용 비밀 노트 검색. 색인을 쓰지 않고 비밀 노트 폴더를 그때그때 훑는다(MCP 검색과 길이 다르다).
+        이름·본문·값으로 찾되, 돌려주는 줄의 값은 가린다. 검토자(사람) 계정의 자기 공간만."""
+        if not getattr(user, "reviewer", False):
+            return []
+        root = self._secret_root(user)
+        words = [w for w in q.lower().split() if w]
+        if root is None or not words:
+            return []
+        from ..masking.mask import DICT_KINDS, TOKEN, Masker
+        from ..masking.private import EXCLUDE, OLD, _vals
+
+        out = []
+        for p in sorted(root.rglob("*.md")):
+            if any(part.startswith(".") for part in p.relative_to(root).parts) or p.stem == EXCLUDE:
+                continue
+            try:
+                props, body = _split(p.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+            values = [(k, str(v)) for k in DICT_KINDS for v in [*_vals(props, k), *_vals(props, OLD + k)]]
+            hay = "\n".join([p.stem, body, *(v for _, v in values)]).lower()
+            if not all(w in hay for w in words):
+                continue
+
+            def hide(line: str) -> str:
+                for _, v in sorted(values, key=lambda kv: -len(kv[1])):
+                    if len(v) >= 2:
+                        line = re.sub(re.escape(v), "●●●", line, flags=re.IGNORECASE)
+                return TOKEN.sub("●●●", Masker([]).mask(line))
+
+            hits = []
+            for ln in body.splitlines():
+                if ln.strip() and any(w in ln.lower() for w in words):
+                    hits.append(re.sub(r"^[-*]\s+", "", hide(ln.strip())).replace("`", "")[:160])
+                if len(hits) >= 2:
+                    break
+            kinds = sorted({k for k, v in values if any(w in v.lower() for w in words)})
+            if not hits and kinds:
+                hits.append("값: " + ", ".join(kinds) + " ●●●")
+            logic = props.get("type") == "logic"
+            out.append({"title": p.stem, "url": _secret_url(p.stem), "kind": "핵심 로직" if logic else "접속 정보",
+                        "hits": hits, "score": (words[0] in p.stem.lower()) * 2 + len(hits)})
+        out.sort(key=lambda r: (-r["score"], r["title"]))
+        return out[:limit]
+
     def _secret_by_key(self, user, key: str) -> Path | None:
         """열쇠(_secret_url)로 비밀 노트 찾기."""
         root = self._secret_root(user)
@@ -1682,7 +1728,19 @@ class Viewer:
         if q:
             res = vault.search(q, limit=50)
             rows = "".join(self._card(d, vault) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
-            main = f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{res["count"]}건</small></h1>{rows}</div>'
+            secs = self._secret_search(user, q)
+            sec_html = ""
+            if secs:
+                sec_html = ('<section class="sec-search"><h2 class="sub">' + I_LOCK + f' 비밀 노트 <small class="chip">{len(secs)}건</small>'
+                            '<small style="font-weight:400;color:var(--mut)"> · 나만 보여요(AI 검색에는 안 나와요). 값은 가렸어요</small></h2>'
+                            + "".join(
+                                f'<a class="card" href="{r["url"]}" style="margin-bottom:8px"><div class="row">'
+                                f'<b>{I_LOCK} {html.escape(r["title"])}</b></div>'
+                                + "".join(f'<div class="sm">{html.escape(h)}</div>' for h in r["hits"])
+                                + f'<div class="tiny">비밀 노트 · {r["kind"]}</div></a>'
+                                for r in secs) + '</section><h2 class="sub">노트</h2>')
+            main = (f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{res["count"] + len(secs)}건</small></h1>'
+                    f'{sec_html}{rows}</div>')
             return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault))
         recent = "".join(self._card(d, vault) for d in [d for d in vault.index.recent(60) if not _tucked(d)][:30]) or '<p class="empty">아직 노트가 없습니다.</p>'
         drafts = vault.drafts()
