@@ -69,3 +69,14 @@ def test_render_hostile_input_is_safe_and_fast():
         assert time.monotonic() - t < 5
     big = render("<b>" + "가" * MAX_RENDER)
     assert big.startswith("<pre") and "<b>" not in big
+
+
+def test_links_only_known_schemes():
+    h = render("[a](https://a.io/x) [b](mailto:a@b.c) [c](/notes/open?title=x) [d](#제목) [e](다른.md) [[노트]]\n\n"
+               "<https://auto.io>")
+    assert h.count("<a ") == 7
+    bad = ("[a](obsidian://open?vault=x) [b](ms-msdt:/id) [c](file:///etc/passwd) [d](javascript:alert(1)) "
+           "[e](data:text/html,x) [f](//evil.io/x) [g](JaVaScRiPt:x) [h](vbscript:x) [i](smb://h/s) [j](ftp://h/f)\n\n"
+           "<obsidian://open>  ![그림](file:///c:/x.png) ![p](obsidian://x)")
+    h = render(bad)
+    assert "<a " not in h and "<img" not in h and "obsidian://open?vault=x" in h  # 링크가 아니라 글자로 남는다

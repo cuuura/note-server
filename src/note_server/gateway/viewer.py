@@ -823,6 +823,10 @@ a.crumb{display:inline-block;font-size:13px;color:var(--mut);margin-bottom:4px}
 margin:0 0 16px;background:var(--card)}.diff .dl{white-space:pre-wrap;word-break:break-word;padding:0 12px}
 .diff .dm{display:inline-block;width:16px;color:var(--mut);user-select:none}.diff .add{background:var(--ok-bg);color:var(--ok-fg)}
 .diff .del{background:#fde7e4;color:#9f1f13;text-decoration:line-through}.diff .gap{color:var(--mut);text-align:center}
+.risky{padding:12px 14px;border:1px solid #e0a39a;border-radius:10px;background:#fde7e4;color:#7a1a10;margin:12px 0 16px}
+.risky .tiny{color:inherit;margin:4px 0 8px}.risky ul{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.risky li{display:grid;gap:2px;font-size:13px}.risky code{white-space:pre-wrap;word-break:break-all;background:rgba(0,0,0,.07);padding:4px 6px;border-radius:6px;color:inherit}
+@media(prefers-color-scheme:dark){.risky{background:#3a1d19;color:#f4a596;border-color:#6b322a}}
 .reason{padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:12px 0 16px}
 .reason p{margin:4px 0 0;white-space:pre-wrap}h2.sub{font-size:16px;margin:18px 0 8px}.props-sec{margin:0 0 20px}.props-sec>.tiny{font-size:13px;color:var(--mut);margin:0}.props-sec .card{margin-top:8px}
 .flash.undo{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.flash.undo form{margin:0}.rvbox h3{margin:0}

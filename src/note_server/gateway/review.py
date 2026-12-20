@@ -19,6 +19,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from ..core.errors import NoteError
+from ..core.risky import risky_commands
 from ..core.spaces import Spaces
 from ..core.vault import Vault
 from .accounts import DEVICE_COOKIE, Accounts, User, client_ip, set_device_cookie
@@ -53,6 +54,17 @@ def _plain(text: str) -> str:
     text = re.sub(r"!?\[\[([^\]|#\n]{1,300})(?:#[^\]|\n]{0,300})?(?:\|([^\]\n]{1,300}))?\]\]", lambda m: (m.group(2) or m.group(1)).strip(), text)
     text = re.sub(r"(?m)^\s*(?:[-*+]|\d+\.)\s+", "", text)
     return re.sub(r"\s+", " ", re.sub(r"[#>*`]+", "", text)).strip()
+
+
+def risky_box(text: str) -> str:
+    """위험해 보이는 명령이 있으면 승인 전에 보라고 알리는 상자. 없으면 빈 글."""
+    hits = risky_commands(text)
+    if not hits:
+        return ""
+    rows = "".join(f'<li><b>{html.escape(" · ".join(h["why"]))}</b><code>{html.escape(h["text"])}</code></li>' for h in hits)
+    return (f'<div class="risky" role="alert"><b>⚠ 위험할 수 있는 명령이 {len(hits)}줄 있어요</b>'
+            '<p class="tiny">서버가 실행하지는 않아요. 승인하면 믿을 만한 노트가 되니, 그대로 따라 쳐도 되는 명령인지 먼저 확인하세요.</p>'
+            f'<ul>{rows}</ul></div>')
 
 
 def _ago(v: str) -> str:
@@ -219,7 +231,9 @@ class ReviewApp:
             f'value="{html.escape(d["version"] + ":" + d["path"])}" aria-label="{html.escape(d["title"])} 선택">'
             f'<input type="hidden" name="all" value="{html.escape(d["version"] + ":" + d["path"])}">'
             f'<a class="pk" href="/review/note?{ref_q(vault, d["path"])}"><div class="row"><b>{html.escape(d["title"])}</b>'
-            f'<span class="pill draft">초안</span></div>'
+            f'<span class="pill draft">초안</span>'
+            + ('<span class="pill late" title="위험할 수 있는 명령이 있어요. 열어서 확인하세요">⚠ 명령 확인</span>' if d.get("risky") else "")
+            + '</div>'
             + (f'<div class="sm">{html.escape(_plain(d["summary"])[:140])}</div>' if _plain(d["summary"]) else "")
             + f'<div class="tiny">{html.escape(TYPE_KO.get(d["type"] or "", d["type"] or "?"))} · '
             f'{html.escape(d["path"].rsplit("/", 1)[0])} · {html.escape(_ago(str(d["updated"])))}</div></a></div>'
@@ -303,6 +317,7 @@ class ReviewApp:
                 f'<div class="meta"><span class="pill verified">수정 제안</span><span>{html.escape(p.author)}</span>'
                 f'<span>{html.escape(_ago(p.created))}</span><span>{html.escape(p.path)}</span></div>'
                 f'<div class="reason"><b>고치는 이유</b><p>{html.escape(p.reason)}</p></div>'
+                f'{risky_box(_parse_body(after)) if p.state == "pending" else ""}'
                 f'<h2 class="sub">바뀌는 부분</h2>{_diff_html(current, after)}'
                 f'<details class="props"><summary>반영 뒤 전체 보기</summary><article class="body">'
                 f'{md_render(_parse_body(after))}</article></details></div>')
@@ -488,6 +503,7 @@ class ReviewApp:
         main = (f'<div class="inner">{back}{err}<h1 class="title">{html.escape(data["title"])}</h1>'
                 f'<div class="meta">{pill}<span class="pill">{html.escape(kind)}</span>'
                 f'<span>{html.escape(data["path"])}</span></div>'
+                f'{risky_box(data["body"]) if status == "draft" else ""}'
                 f'<details class="props"><summary>속성</summary><dl>{props}</dl></details>'
                 f'<article class="body">{rendered}</article></div>')
         if status == "draft":

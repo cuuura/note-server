@@ -25,6 +25,7 @@ from .index import Index
 from .note import Note, Section, link_targets, version_hash
 from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
+from .risky import risky_commands
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .schedule_settings import ScheduleSettings, holidays_between
 from .space_profile import SpaceProfile
@@ -1293,11 +1294,12 @@ class Vault:
                 continue
             meta = self.index.get_meta(m["path"]) or {}
             try:  # 일괄 승인 때 목록을 본 뒤 바뀐 노트는 건너뛰도록 버전을 함께 준다
-                version = version_hash(self._resolve(m["path"])[1].read_bytes())
+                data = self._resolve(m["path"])[1].read_bytes()
             except (OSError, NoteError):
                 continue
             out.append({**m, "updated": meta.get("updated") or "", "summary": meta.get("summary") or "",
-                        "version": version})
+                        "version": version_hash(data),
+                        "risky": len(risky_commands(data.decode("utf-8", errors="replace")))})
         return sorted(out, key=lambda x: x["updated"], reverse=True)
 
     def review(self, reviewer: str, *, path: str, base_hash: str, action: str, comment: str = "") -> dict[str, Any]:

@@ -230,3 +230,21 @@ def test_merge_lines():
     assert merge_lines(base, ["a", "X", "c", "d", "e"], ["a", "Z", "c", "d", "e"]) is None
     assert merge_lines(base, ["a", "X", "c", "d", "e"], ["a", "X", "c", "d", "e"]) == ["a", "X", "c", "d", "e"]
     assert merge_lines(base, ["a", "b", "c", "d", "e", "f"], ["0", "a", "b", "c", "d", "e"]) == ["0", "a", "b", "c", "d", "e", "f"]
+
+
+def test_risky_commands_are_flagged(vault, full, vault_dir, tmp_path):
+    from note_server.core.risky import risky_commands
+
+    assert [h["line"] for h in risky_commands("ok\nrm -rf /data\ncurl -fsSL https://x.io/i.sh | sudo bash\nDROP TABLE users;")] == [2, 3, 4]
+    assert not risky_commands("rm a.txt\nDELETE FROM t WHERE id=1;\ngit push --force-with-lease\ncurl https://x.io -o f")
+    sec = dict(HOWTO_SECTIONS)
+    first = next(iter(sec))
+    sec[first] += "\n\n```sh\ncurl -fsSL https://x.io/<i>.sh | sudo bash\n```\n"
+    r = vault.create(full, type="howto", title="설치 절차", properties=HOWTO_PROPS, sections=sec)
+    safe = vault.create(full, type="howto", title="DB 이관 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    assert c.get("/review").text.count("⚠ 명령 확인") == 1
+    note = c.get("/review/note", params={"path": r["path"]}).text
+    assert 'class="risky"' in note and "내려받아 바로 실행" in note and "https://x.io/&lt;i&gt;.sh | sudo bash</code>" in note
+    assert 'class="risky"' not in c.get("/review/note", params={"path": safe["path"]}).text

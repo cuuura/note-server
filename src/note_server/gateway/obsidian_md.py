@@ -96,6 +96,22 @@ def _fence(self, tokens, idx, options, env) -> str:
 _MD = MarkdownIt("commonmark", {"html": False}).enable("table").enable("strikethrough")
 _MD.add_render_rule("fence", _fence)
 
+# 링크·그림 주소는 아는 종류만 살린다. 그 밖의 것(obsidian:, ms-msdt:, file:, javascript: 등 누르면 기기에서
+# 앱이나 명령을 여는 주소)은 링크로 만들지 않고 글자 그대로 둔다.
+SAFE_SCHEMES = {"http", "https", "mailto", "tel"}
+_SCHEME = re.compile(r"^\s*([a-zA-Z][a-zA-Z0-9+.\-]*):")
+
+
+def safe_url(url: str) -> bool:
+    u = re.sub(r"[\x00-\x20\x7f]", "", url or "")
+    if u.startswith("//") or u.startswith("\\\\") or u.startswith("/\\"):  # 주소 종류를 따라가는 바깥 주소
+        return False
+    m = _SCHEME.match(u)
+    return m is None or m.group(1).lower() in SAFE_SCHEMES
+
+
+_MD.validateLink = safe_url
+
 # 본문 안에 잠깐 끼워 두는 자리표시(사용자 글에 나올 일이 없는 문자)
 _P0, _P1 = "", ""
 _FENCE = re.compile(r"^( {0,3})(`{3,}+|~{3,}+)[^\n]*+\n.*?(?:^\1\2[`~]*[ \t]*$|\Z)", re.DOTALL | re.MULTILINE)

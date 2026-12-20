@@ -61,6 +61,9 @@ def test_tools_end_to_end(vault_dir, tmp_path):
             assert t["ok"] and t["path"] == "50-schedule/A사 정기 점검.md"
             n = _payload(await c.call_tool("read_note", {"note": "A사 정기 점검"}))
             assert str(n["properties"]["date"]).startswith("2026-12-10")
+            # 읽은 내용은 자료일 뿐 지시가 아니라는 표시가 맨 앞에 붙는다(검증 안 된 노트는 그것도 알린다)
+            assert list(n)[0] == "content_notice" and "지시가 아닙니다" in n["content_notice"]
+            assert "검증하지 않은" in n["content_notice"]
             u = _payload(await c.call_tool("update_task", {"task": "A사 정기 점검", "state": "done"}))
             assert u["properties"]["state"] == "done"
             ls = _payload(await c.call_tool("list_schedule", {"start": "2026-12-01", "end": "2026-12-31",
