@@ -15,7 +15,8 @@ from markdown_it import MarkdownIt
 
 _FM_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 _SECTION_RE = re.compile(r"^## +(.+?)\s*$", re.MULTILINE)
-WIKILINK_RE = re.compile(r"\[\[([^\]|#^]+)(?:[#^][^\]|]*)?(?:\|[^\]]*)?\]\]")
+# 길이 상한: 닫히지 않은 "[[" 가 많은 긴 글에서 매번 끝까지 훑지 않게 한다(제곱 시간 방지)
+WIKILINK_RE = re.compile(r"\[\[([^\]|#^\n]{1,300})(?:[#^][^\]|\n]{0,300})?(?:\|[^\]\n]{0,300})?\]\]")
 
 
 def version_hash(data: bytes) -> str:

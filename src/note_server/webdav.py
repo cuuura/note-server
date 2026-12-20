@@ -57,20 +57,21 @@ class DavApp:
         h = request.headers.get("authorization", "")
         if not h.lower().startswith("basic "):
             return None
+        ip = request.client.host if request.client else ""
         try:
             user, _, pw = base64.b64decode(h[6:]).decode("utf-8").partition(":")
         except (ValueError, UnicodeDecodeError):
             return None
         stamp = self.accounts.dav_stamp(user)  # 꺼진 계정, 비밀번호를 지우거나 바꾼 계정은 바로 막힌다
         if stamp is None:
-            self.accounts.check_dav(user, pw)  # 실패 횟수를 센다
+            self.accounts.check_dav(user, pw, ip)  # 실패 횟수를 센다
             return None
         key = hashlib.sha256(f"{user}\0{pw}\0{stamp}".encode()).hexdigest()
         now = time.monotonic()
         with self._lock:
             fresh = self._ok.get(key, 0) > now
         if not fresh:
-            if not self.accounts.check_dav(user, pw):
+            if not self.accounts.check_dav(user, pw, ip):
                 return None
             with self._lock:
                 self._ok = {k: v for k, v in self._ok.items() if v > now}

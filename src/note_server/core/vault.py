@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .checks import check_note, check_title
+from .checks import check_note, check_title, note_too_large
 from .errors import NoteError, Problems
 from .index import Index
 from .note import Note, Section, link_targets, version_hash
@@ -342,6 +342,9 @@ class Vault:
     def problems(self, note: Note) -> list[NoteError]:
         """저장할 때 막히는 문제. 공간 설정에서 무시한 규칙과 받기로 한 민감 정보는 뺀다.
         린터의 '규칙 위반'도 이것을 쓴다(저장 때와 점검 결과가 같게)."""
+        big = note_too_large(note)
+        if big:  # 아주 큰 글은 나머지 검사를 돌리지 않는다(검사 시간으로 서버를 붙잡지 않게)
+            return [big]
         known = self._known_hashes()
         # 입력 처리기가 비밀이 아니라고 뺀 값(제외 목록)은 형식 검사에서도 통과시킨다
         errs = check_note(note, folder_titles=self._folder_titles, mask_allow=self._check_allow())

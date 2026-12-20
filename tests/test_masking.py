@@ -79,3 +79,17 @@ def test_masked_links_and_prose_are_not_passwords():
     assert kinds("비밀번호는 비밀 노트 참고") == []
     assert kinds("PW: 별도 보관") == []
     assert kinds("ID/PW: <ACCOUNT-1> / x1234") == ["password"]
+
+
+def test_detect_long_single_line_is_fast():
+    """공백 없는 긴 한 줄(base64·한 줄 JSON)에서 검사 시간이 제곱으로 늘지 않는다."""
+    import time
+
+    from note_server.masking import detect
+
+    for body in ("가" * 200_000, "a" * 200_000, "jdbc:a:" * 30_000, "a://" * 50_000, "a.b+c-" * 30_000):
+        t = time.monotonic()
+        detect(body)
+        assert time.monotonic() - t < 3
+    found = detect("x " * 1500 + "메일 a@b.com 그리고 pw: hunter22")
+    assert {f.kind for f in found} == {"email", "password"} and all(f.column > 3000 for f in found)

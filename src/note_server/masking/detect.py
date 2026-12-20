@@ -64,11 +64,12 @@ def account_value(value: str) -> bool:
     return len(v) >= 2 and any(c.isascii() and c.isalpha() for c in v) and v.lower() not in _ACCOUNT_STOP
 
 
-_CONN_USERPASS = re.compile(r"[a-zA-Z][\w+.-]*://[^\s/:@]+:[^\s/@]+@")
-_JDBC = re.compile(r"(?i)jdbc:[a-z0-9]+:[^\s]*(?:password|user)=[^\s;&]+")
+# 길이 상한과 앞쪽 경계: 공백 없는 긴 줄에서 시작 위치마다 끝까지 훑지 않게(제곱 시간 방지)
+_CONN_USERPASS = re.compile(r"[a-zA-Z][\w+.-]{0,30}://[^\s/:@]{1,200}:[^\s/@]{1,200}@")
+_JDBC = re.compile(r"(?i)(?<![a-z0-9])jdbc:[a-z0-9]{1,30}:[^\s]{0,500}(?:password|user)=[^\s;&]+")
 _RRN = re.compile(r"(?<!\d)\d{6}-?[1-8]\d{6}(?!\d)")
 _PHONE = re.compile(r"(?<!\d)(?:01[016789]|0[2-6]\d?)-?\d{3,4}-?\d{4}(?!\d)")
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 # 버전 번호나 예시로 흔한 값은 IP로 보지 않는다
 _IP_ALLOW = {"0.0.0.0", "127.0.0.1", "255.255.255.255", "255.255.255.0"}
@@ -82,46 +83,71 @@ def _is_ip(s: str) -> bool:
         return False
 
 
+MAX_SEGMENT = 2000
+
+
+def _segments(line: str):
+    """아주 긴 줄(한 줄짜리 JSON·base64·로그)을 (시작 위치, 조각)으로 나눈다. 되도록 공백에서 자른다.
+    패턴이 줄 길이에 따라 느려지더라도 조각 길이로 묶이게 하는 안전판이다."""
+    if len(line) <= MAX_SEGMENT:
+        yield 0, line
+        return
+    pos = 0
+    while pos < len(line):
+        end = min(pos + MAX_SEGMENT, len(line))
+        if end < len(line):
+            cut = max(line.rfind(" ", pos + MAX_SEGMENT // 2, end), line.rfind("\t", pos + MAX_SEGMENT // 2, end))
+            if cut > pos:
+                end = cut + 1
+        yield pos, line[pos:end]
+        pos = end
+
+
 def detect(text: str, allow: set[str] | frozenset[str] = frozenset()) -> list[Finding]:
     findings: list[Finding] = []
     allowed = _IP_ALLOW | set(allow)
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        def add(kind: str, m: re.Match) -> None:
-            findings.append(Finding(kind, lineno, m.start() + 1))
-
-        for m in _IPV4.finditer(line):
-            ip = m.group(1)
-            if _is_ip(ip) and ip not in allowed:
-                add("ip", m)
-        for m in _IPV6.finditer(line):
-            cand = m.group(1)
-            if cand.count(":") >= 2 and _is_ip(cand) and cand not in allowed and cand != "::1":
-                add("ip", m)
-        for m in _ACCOUNT_LINE.finditer(line):
-            v = m.group(1).strip(".-")
-            if account_value(v) and v not in allowed:
-                add("account", m)
-        idpw = []
-        for m in _ID_PW.finditer(line):
-            idpw.append((m.start(1), m.end(2)))
-            if not masked_at(line, m.start(1)) and account_value(m.group(1)) and m.group(1) not in allowed:
-                add("account", m)
-            if not masked_at(line, m.start(2)) and m.group(2) not in allowed:
-                findings.append(Finding("password", lineno, m.start(2) + 1))
-        for m in _PASSWORD_LINE.finditer(line):
-            # "ID/PW: a / b"의 PW 뒤 값은 계정이다. 위에서 따로 봤다.
-            if m.group(0) not in allowed and not any(a <= m.end() - 1 < b for a, b in idpw):
-                add("password", m)
-        for rx, kind in (
-            (_PRIVATE_KEY, "private_key"),
-            (_CONN_USERPASS, "connection_string"),
-            (_JDBC, "connection_string"),
-            (_RRN, "resident_number"),
-            (_PHONE, "phone"),
-            (_EMAIL, "email"),
-        ):
-            for m in rx.finditer(line):
-                if m.group(0) in allowed:
-                    continue
-                add(kind, m)
+    for lineno, whole in enumerate(text.splitlines(), start=1):
+        for offset, line in _segments(whole):
+            _detect_line(line, lineno, offset, allowed, findings)
     return findings
+
+
+def _detect_line(line: str, lineno: int, offset: int, allowed: set[str], findings: list[Finding]) -> None:
+    def add(kind: str, m: re.Match) -> None:
+        findings.append(Finding(kind, lineno, offset + m.start() + 1))
+
+    for m in _IPV4.finditer(line):
+        ip = m.group(1)
+        if _is_ip(ip) and ip not in allowed:
+            add("ip", m)
+    for m in _IPV6.finditer(line):
+        cand = m.group(1)
+        if cand.count(":") >= 2 and _is_ip(cand) and cand not in allowed and cand != "::1":
+            add("ip", m)
+    for m in _ACCOUNT_LINE.finditer(line):
+        v = m.group(1).strip(".-")
+        if account_value(v) and v not in allowed:
+            add("account", m)
+    idpw = []
+    for m in _ID_PW.finditer(line):
+        idpw.append((m.start(1), m.end(2)))
+        if not masked_at(line, m.start(1)) and account_value(m.group(1)) and m.group(1) not in allowed:
+            add("account", m)
+        if not masked_at(line, m.start(2)) and m.group(2) not in allowed:
+            findings.append(Finding("password", lineno, offset + m.start(2) + 1))
+    for m in _PASSWORD_LINE.finditer(line):
+        # "ID/PW: a / b"의 PW 뒤 값은 계정이다. 위에서 따로 봤다.
+        if m.group(0) not in allowed and not any(a <= m.end() - 1 < b for a, b in idpw):
+            add("password", m)
+    for rx, kind in (
+        (_PRIVATE_KEY, "private_key"),
+        (_CONN_USERPASS, "connection_string"),
+        (_JDBC, "connection_string"),
+        (_RRN, "resident_number"),
+        (_PHONE, "phone"),
+        (_EMAIL, "email"),
+    ):
+        for m in rx.finditer(line):
+            if m.group(0) in allowed:
+                continue
+            add(kind, m)

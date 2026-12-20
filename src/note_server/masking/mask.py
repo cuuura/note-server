@@ -423,7 +423,7 @@ def code_segments(text: str) -> list[str]:
 
 KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키", "conn": "접속 정보",
            "logic": "핵심 로직"}
-_WIKILINK = re.compile(r"!?\[\[[^\]\n]*\]\]")
+_WIKILINK = re.compile(r"!?\[\[[^\]\n]{0,900}\]\]")
 
 
 def link_known(text: str, secrets: list[Secret], excluded: frozenset[str] | set[str] = frozenset()) -> tuple[str, int]:

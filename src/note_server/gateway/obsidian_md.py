@@ -98,15 +98,16 @@ _MD.add_render_rule("fence", _fence)
 
 # 본문 안에 잠깐 끼워 두는 자리표시(사용자 글에 나올 일이 없는 문자)
 _P0, _P1 = "", ""
-_FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})[^\n]*\n.*?(?:^\1\2[`~]*[ \t]*$|\Z)", re.DOTALL | re.MULTILINE)
-_INLINE_CODE = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
-_WIKI = re.compile(r"(!?)\[\[([^\]|#^]*)((?:#[^\]|]*)?)(?:\|([^\]]*))?\]\]")
+_FENCE = re.compile(r"^( {0,3})(`{3,}+|~{3,}+)[^\n]*+\n.*?(?:^\1\2[`~]*[ \t]*$|\Z)", re.DOTALL | re.MULTILINE)
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
+# 아래 패턴들의 길이 상한·앞쪽 경계는 닫히지 않은 기호가 많은 긴 글에서 제곱 시간이 걸리지 않게 하려는 것이다
+_WIKI = re.compile(r"(!?)\[\[([^\]|#^\n]{0,300})((?:#[^\]|\n]{0,300})?)(?:\|([^\]\n]{0,300}))?\]\]")
 _COMMENT = re.compile(r"%%.*?%%", re.DOTALL)
 _FN_DEF = re.compile(r"^\[\^([^\]\s]+)\]:[ \t]*(.*(?:\n(?:[ \t]{2,}|\t).*)*)", re.MULTILINE)
 _FN_REF = re.compile(r"\[\^([^\]\s]+)\]")
 _MATH_BLOCK = re.compile(r"\$\$(.+?)\$\$", re.DOTALL)
 _MATH_INLINE = re.compile(r"(?<![\\$\w])\$(?=\S)([^$\n]+?)(?<=\S)\$(?![\w$])")
-_HIGHLIGHT = re.compile(r"==(?=\S)(.+?)(?<=\S)==")
+_HIGHLIGHT = re.compile(r"==(?=\S)(.{1,500}?)(?<=\S)==")
 _TAG = re.compile(r"(?<![\w/&#])#([\w/-]*[^\W\d_][\w/-]*)")
 _SLOT = re.compile(_P0 + r"(\d+)" + _P1)
 _TASK = re.compile(r"<li>(\s*<p>)?\[([ xX/\-])\]\s")
@@ -242,7 +243,7 @@ def _inline(s: str, ctx: _Ctx) -> str:
 
 def _callouts(h: str) -> str:
     """> [!type] 제목 형태의 인용문을 콜아웃 상자로."""
-    while True:
+    for _ in range(MAX_CALLOUTS):  # 그 뒤는 보통 인용문으로 둔다
         m = _CALLOUT.search(h)
         if not m:
             return h
@@ -270,6 +271,7 @@ def _callouts(h: str) -> str:
             box = (f'<div class="callout c-{color}" data-callout="{html.escape(kind)}"><div class="ct">{head}</div>'
                    + (f'<div class="cb">{body}</div>' if body else "") + "</div>")
         h = h[:m.start()] + box + h[i:]
+    return h
 
 
 def _tasks(h: str) -> str:
@@ -284,8 +286,16 @@ def _tasks(h: str) -> str:
     return _TASK.sub(rep, h)
 
 
+MAX_RENDER = 500_000  # 이보다 큰 본문은 꾸미지 않고 글자 그대로 보여 준다
+MAX_CALLOUTS = 300
+
+
 def render(md: str, embed: EmbedFn | None = None, depth: int = 0) -> str:
     ctx = _Ctx(embed, depth)
+    # 자리표시에 쓰는 문자가 글에 들어 있으면 없는 자리를 가리켜 화면이 깨진다
+    md = md.replace(_P0, "").replace(_P1, "")
+    if len(md) > MAX_RENDER:
+        return f'<pre class="big">{html.escape(md)}</pre>'
     md = close_tables(md)
     out, pos = [], 0
     for m in _FENCE.finditer(md):
@@ -307,7 +317,7 @@ def render(md: str, embed: EmbedFn | None = None, depth: int = 0) -> str:
     # 혼자 있는 자리표시(끼워 넣은 노트·수식 블록)는 문단으로 감싸지 않는다
     h = re.sub(r"<p>\s*(" + _P0 + r"\d+" + _P1 + r")\s*</p>", r"\1", h)
     for _ in range(3):  # 각주 안의 자리표시 등 겹친 것까지
-        h = _SLOT.sub(lambda m: ctx.slots[int(m.group(1))], h)
+        h = _SLOT.sub(lambda m: ctx.slots[int(m.group(1))] if int(m.group(1)) < len(ctx.slots) else "", h)
     return _callouts(h)
 
 

@@ -21,7 +21,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from ..core.errors import NoteError
 from ..core.spaces import Spaces
 from ..core.vault import Vault
-from .accounts import Accounts, User
+from .accounts import DEVICE_COOKIE, Accounts, User, client_ip, set_device_cookie
 from .links import note_url, ref_q, target
 from .obsidian_md import render as md_render
 
@@ -49,8 +49,8 @@ _EMPTY_ICON = ('<svg viewBox="0 0 24 24" width="40" height="40" fill="none" stro
 
 
 def _plain(text: str) -> str:
-    text = re.sub(r"!\[\[[^\]]*\]\]", "", text or "")  # 임베드(표·그림)는 요약에서 뺀다
-    text = re.sub(r"!?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]", lambda m: (m.group(2) or m.group(1)).strip(), text)
+    text = re.sub(r"!\[\[[^\]\n]{0,600}\]\]", "", text or "")  # 임베드(표·그림)는 요약에서 뺀다
+    text = re.sub(r"!?\[\[([^\]|#\n]{1,300})(?:#[^\]|\n]{0,300})?(?:\|([^\]\n]{1,300}))?\]\]", lambda m: (m.group(2) or m.group(1)).strip(), text)
     text = re.sub(r"(?m)^\s*(?:[-*+]|\d+\.)\s+", "", text)
     return re.sub(r"\s+", " ", re.sub(r"[#>*`]+", "", text)).strip()
 
@@ -381,7 +381,8 @@ class ReviewApp:
         form = await request.form()
         nxt = str(form.get("next", "/review"))
         nxt = nxt if nxt in NEXT_PAGES else "/review"
-        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")))
+        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")),
+                                               client_ip(request), request.cookies.get(DEVICE_COOKIE, ""))
         if not user or not user.reviewer:
             msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
                    else "아이디나 비밀번호가 맞지 않거나, 검토 권한이 없는 계정입니다.")
@@ -391,6 +392,7 @@ class ReviewApp:
         # 승인 화면과 일정 페이지가 같은 로그인을 쓴다
         r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure,
                      samesite="lax")
+        set_device_cookie(r, self.accounts, request, user.username, self.secure)
         return r
 
     async def setup(self, request: Request) -> Response:

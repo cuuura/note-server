@@ -246,7 +246,10 @@ class IntakeApp(SecretWorkshop):
 
     async def login(self, request: Request) -> Response:
         form = await request.form()
-        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")))
+        from ..gateway.accounts import DEVICE_COOKIE, client_ip, set_device_cookie
+
+        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")),
+                                               client_ip(request), request.cookies.get(DEVICE_COOKIE, ""))
         if not user or not user.reviewer:
             return self._login("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
                                else "아이디나 비밀번호가 맞지 않거나, 수집 권한이 없는 계정입니다.", 401)
@@ -255,6 +258,7 @@ class IntakeApp(SecretWorkshop):
         # 노트 보기·승인·일정과 같은 로그인으로 둔다(같은 계정 파일의 세션)
         r.set_cookie(SHARED, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure, samesite="lax")
         r.delete_cookie(COOKIE, path="/collect")
+        set_device_cookie(r, self.accounts, request, user.username, self.secure)
         return r
 
     async def logout(self, request: Request) -> Response:

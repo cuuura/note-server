@@ -23,7 +23,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from .accounts import Accounts
+from .accounts import DEVICE_COOKIE, Accounts, client_ip, set_device_cookie
 
 
 class _Client(OAuthClientInformationFull):
@@ -131,7 +131,8 @@ class LocalOAuthProvider:
             self.accounts.drop_pending(pid)
             return RedirectResponse(construct_redirect_uri(params["redirect_uri"], error="access_denied",
                                                            state=params.get("state"), iss=self.public_url), status_code=302)
-        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")))
+        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")),
+                                               client_ip(request), request.cookies.get(DEVICE_COOKIE, ""))
         if not user:
             msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
                    else "아이디나 비밀번호가 맞지 않습니다.")
@@ -148,9 +149,11 @@ class LocalOAuthProvider:
             "subject": user.username,
         })
         self.accounts.drop_pending(pid)
-        return RedirectResponse(construct_redirect_uri(params["redirect_uri"], code=code, state=params.get("state"),
-                                                       iss=self.public_url),
-                                status_code=302)
+        r = RedirectResponse(construct_redirect_uri(params["redirect_uri"], code=code, state=params.get("state"),
+                                                    iss=self.public_url),
+                             status_code=302)
+        set_device_cookie(r, self.accounts, request, user.username, self.public_url.startswith("https://"))
+        return r
 
     def _page(self, pid: str, error: str, status: int = 200) -> Response:
         if not self.accounts.has_users():

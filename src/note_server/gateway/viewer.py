@@ -62,7 +62,7 @@ from .obsidian_md import render as md_render
 from .review import APP_HEAD, COOKIE, TYPE_KO, ReviewApp, _csrf
 from .review import BRAND_ICON as ICON
 
-_WIKI = re.compile(r"(!?)\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]")
+_WIKI = re.compile(r"(!?)\[\[([^\]|#\n]{1,300})(#[^\]|\n]{0,300})?(?:\|([^\]\n]{1,300}))?\]\]")
 FOLDERS = [
     (NOTES, "노트"), (CONCEPTS, "개념"), (PROJECTS, "프로젝트"), (CUSTOMERS, "고객사"), (HUBS, "허브"),
     (LOGS, "일지"), (SCHEDULE, "일정"), (INBOX, "수집함"), (META, "관리"),
@@ -1230,7 +1230,7 @@ TASK_VALUE_KO = {
     "due_basis": {"user": "사용자 지정", "source": "원문 명시", "rule": "반복 규칙", "unknown": "출처 미확인"},
     "estimated": {True: "예", False: "아니요"},
 }
-_EMBED = re.compile(r"!\[\[[^\]]*\]\]")
+_EMBED = re.compile(r"!\[\[[^\]\n]{0,600}\]\]")
 
 
 def _plain(text: str) -> str:

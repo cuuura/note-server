@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -73,8 +74,30 @@ create table if not exists tokens (
 """
 
 USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
-MAX_FAILURES = 5
+MAX_FAILURES = 5  # (아이디, IP) 짝 또는 아는 기기 하나의 연속 실패
 LOCK_SECONDS = 600
+IP_MAX_FAILURES = 20  # IP 하나가 10분 동안 (아이디를 바꿔 가며) 틀린 횟수
+USER_MAX_FAILURES = 50  # 한 아이디가 1시간 동안 (여러 IP에서) 틀린 횟수
+USER_LOCK_SECONDS = 3600
+DEVICE_COOKIE = "note_dev"
+DEVICE_TTL = 90 * 24 * 3600
+
+
+def _public_ip(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False
+
+
+def client_ip(request) -> str:
+    return request.client.host if getattr(request, "client", None) else ""
+
+
+def set_device_cookie(response, accounts: "Accounts", request, username: str, secure: bool) -> None:
+    """로그인에 성공한 기기를 기억한다. 남이 이 아이디를 잠가도 이 기기는 로그인할 수 있다."""
+    tok = accounts.device_token(username, request.cookies.get(DEVICE_COOKIE, ""))
+    response.set_cookie(DEVICE_COOKIE, tok, max_age=DEVICE_TTL, path="/", httponly=True, secure=secure, samesite="lax")
 
 
 def _h(s: str) -> str:
@@ -235,21 +258,18 @@ class Accounts:
     def has_dav(self, username: str) -> bool:
         return self.dav_stamp(username) is not None
 
-    def check_dav(self, username: str, password: str) -> bool:
-        """WebDAV 로그인. 연속 실패가 쌓이면 잠시 잠근다(화면 로그인 잠금과 따로)."""
-        key, now = "dav:" + username, time.time()
-        f = self._x("select count, last from login_failures where username=?", (key,))
-        if f and f[0][0] >= MAX_FAILURES and now - f[0][1] < LOCK_SECONDS:
+    def check_dav(self, username: str, password: str, ip: str = "") -> bool:
+        """WebDAV 로그인. 실패가 쌓이면 잠시 잠근다(화면 로그인 잠금과 따로)."""
+        keys = self._limit_keys("dav", username, ip)
+        if self._limited(keys):
             return False
         r = self._x("select dav_hash from users where username=? and disabled=0", (username,))
         stored = r[0][0] if r and r[0][0] else _DUMMY
         ok = check_password(password, stored) and bool(r and r[0][0])
         if not ok:
-            cnt = (f[0][0] if f and now - f[0][1] < LOCK_SECONDS else 0) + 1
-            self._x("insert or replace into login_failures values (?,?,?)", (key, cnt, now))
+            self._count_failure(keys)
             return False
-        if f:
-            self._x("delete from login_failures where username=?", (key,))
+        self._clear_failures(keys)
         return True
 
     # --- 사람 계정의 AI 앱(MCP) 연결: 같은 아이디·비밀번호, 등급만 따로 ---
@@ -364,20 +384,67 @@ class Accounts:
             out.setdefault(u, {})[k] = n
         return out
 
-    def authenticate(self, username: str, password: str) -> tuple[User | None, str]:
-        """(계정, 실패 사유). 연속 실패가 쌓이면 잠시 잠근다."""
+    # --- 로그인 실패 제한 ---
+    # 잠금을 아이디 하나로만 걸면 남이 틀린 비밀번호를 몇 번 보내 주인을 못 들어오게 할 수 있다.
+    # 그래서 (아이디, 보낸 곳 IP) 짝으로 잠그고, IP 하나가 여러 아이디를 찔러 보는 것과
+    # 여러 IP가 한 아이디를 찔러 보는 것은 더 높은 횟수에서 따로 잠근다.
+    # 전에 로그인에 성공한 기기(기기 쿠키)는 그 기기만의 횟수를 써서, 남이 만든 잠금에 걸리지 않는다.
+    def _limit_keys(self, scope: str, username: str, ip: str, device: str = "") -> list[tuple[str, int, int]]:
+        """(열쇠, 최대 실패 수, 기간 초) 목록. 하나라도 차면 잠긴 것이다."""
+        user, ip = username[:64], (ip or "")[:64]
+        if device:
+            d = self.load_token(device, "device")
+            if d and d["username"] == username:
+                return [(f"{scope}-dev:{_h(device)[:32]}", MAX_FAILURES, LOCK_SECONDS)]
+        keys = [(f"{scope}-pair:{user}|{ip}", MAX_FAILURES, LOCK_SECONDS)]
+        if ip:
+            if _public_ip(ip):  # 사설망 주소는 프록시나 집 안 기기라 여러 사람이 함께 쓴다: IP 전체를 잠그지 않는다
+                keys.append((f"{scope}-ip:{ip}", IP_MAX_FAILURES, LOCK_SECONDS))
+            keys.append((f"{scope}-user:{user}", USER_MAX_FAILURES, USER_LOCK_SECONDS))
+        return keys
+
+    def _limited(self, keys: list[tuple[str, int, int]]) -> bool:
         now = time.time()
-        f = self._x("select count, last from login_failures where username=?", (username,))
-        if f and f[0][0] >= MAX_FAILURES and now - f[0][1] < LOCK_SECONDS:
+        for key, most, window in keys:
+            f = self._x("select count, last from login_failures where username=?", (key,))
+            if f and f[0][0] >= most and now - f[0][1] < window:
+                return True
+        return False
+
+    def _count_failure(self, keys: list[tuple[str, int, int]]) -> None:
+        now = time.time()
+        self._x("delete from login_failures where last < ?", (now - 2 * USER_LOCK_SECONDS,))
+        for key, _, window in keys:
+            f = self._x("select count, last from login_failures where username=?", (key,))
+            cnt = (f[0][0] if f and now - f[0][1] < window else 0) + 1
+            self._x("insert or replace into login_failures values (?,?,?)", (key, cnt, now))
+
+    def _clear_failures(self, keys: list[tuple[str, int, int]]) -> None:
+        for key, _, _ in keys:
+            if "-ip:" not in key:  # IP 횟수는 한 계정 성공으로 지우지 않는다(여러 아이디 찔러 보기)
+                self._x("delete from login_failures where username=?", (key,))
+
+    def authenticate(self, username: str, password: str, ip: str = "", device: str = "") -> tuple[User | None, str]:
+        """(계정, 실패 사유). ip는 보낸 곳 주소, device는 전에 로그인한 기기의 쿠키 값(없으면 빈 값)."""
+        keys = self._limit_keys("web", username, ip, device)
+        if self._limited(keys):
             return None, "locked"
         r = self._x("select pw_hash, disabled from users where username=?", (username,))
         ok = check_password(password, r[0][0] if r else _DUMMY) and bool(r) and not r[0][1]
         if not ok:
-            cnt = (f[0][0] if f and now - f[0][1] < LOCK_SECONDS else 0) + 1
-            self._x("insert or replace into login_failures values (?,?,?)", (username, cnt, now))
+            self._count_failure(keys)
             return None, "invalid"
-        self._x("delete from login_failures where username=?", (username,))
+        self._clear_failures(keys)
         return self.get_user(username), ""
+
+    def device_token(self, username: str, current: str = "") -> str:
+        """로그인에 성공한 기기에 줄 쿠키 값. 이미 이 계정의 것이면 그대로 쓴다. 비밀번호를 바꾸면 모두 무효."""
+        d = self.load_token(current, "device") if current else None
+        if d and d["username"] == username:
+            return current
+        tok = secrets.token_urlsafe(32)
+        self.save_token(tok, "device", "device", username, [], None, time.time() + DEVICE_TTL, None)
+        return tok
 
     # --- 승인 화면 세션 ---
     def new_session(self, username: str, ttl: int = 12 * 3600) -> str:

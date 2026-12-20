@@ -44,6 +44,7 @@ RULES: dict[str, tuple[str, str]] = {
     "missing_section": ("필수 섹션 없음", "종류마다 꼭 있어야 하는 '## 섹션'이 없거나 비어 있음"),
     "duplicate_section": ("섹션 이름 중복", "같은 이름의 '## 섹션'이 여럿"),
     "repeated_link": ("링크 중복", "속성에 넣은 링크를 본문에 다시 씀"),
+    "too_large": ("너무 큰 노트", "본문이 20만 자를 넘거나 속성 값 하나가 3,000자를 넘음"),
     "sensitive_content": ("민감 정보", "IP·계정·비밀번호로 보이는 값이 있음"),
     "known_secret": ("비밀 노트 값", "비밀 노트에 등록된 값이 그대로 들어 있음"),
 }
@@ -70,12 +71,58 @@ def rule_label(code: str) -> str:
     return RULES.get(code, (code, ""))[0]
 
 
+MAX_BODY = 200_000  # 노트 한 건의 본문 글자 수
+MAX_PROP = 3_000  # 속성 값 하나의 글자 수
+
+
+def note_too_large(note: Note) -> NoteError | None:
+    """노트 한 건의 크기 상한. 넘으면 다른 검사 없이 이 문제만 돌려준다."""
+    size = len(note.lead) + sum(len(s.name) + len(s.content) for s in note.sections)
+    if size > MAX_BODY:
+        return NoteError(
+            "too_large", f"노트가 너무 큽니다(본문 {size:,}자, 상한 {MAX_BODY:,}자).",
+            fix="원본을 통째로 넣지 말고 필요한 내용만 정리하거나, 주제별로 여러 노트로 나눠 저장하세요.",
+        )
+
+    def longest(v) -> int:
+        if isinstance(v, str):
+            return len(v)
+        if isinstance(v, (list, tuple)):
+            return max((longest(x) for x in v), default=0)
+        if isinstance(v, dict):
+            return max((max(len(str(k)), longest(x)) for k, x in v.items()), default=0)
+        return 0
+
+    for k, v in note.properties.items():
+        if longest(v) > MAX_PROP or (isinstance(v, (list, tuple)) and len(v) > 200):
+            return NoteError(
+                "too_large", f"'{k}' 속성 값이 너무 깁니다(상한 {MAX_PROP:,}자, 목록 200개).",
+                fix="긴 내용은 본문 섹션으로 옮기세요.", details={"property": k},
+            )
+    return None
+
+
+# 제목에 쓸 수 없는 보이지 않는 문자: 제어 문자, 글자 방향을 바꾸는 문자, 폭 없는 공백
+_HIDDEN_CHARS = re.compile("[\\x00-\\x1f\\x7f-\\x9f\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
 def check_title(title: str, *, dated: bool) -> list[NoteError]:
     errs = []
     t = title.strip()
     if not t:
         errs.append(NoteError("bad_title", "제목이 비어 있습니다."))
         return errs
+    if _HIDDEN_CHARS.search(title):
+        errs.append(NoteError(
+            "bad_title", "제목에 줄바꿈·탭 같은 제어 문자나 보이지 않는 문자가 있습니다.",
+            fix="한 줄짜리 보이는 글자만 쓰세요.",
+        ))
+        return errs
+    if t[0] in ".-" or t[-1] == ".":
+        errs.append(NoteError(
+            "bad_title", "제목은 '.'이나 '-'로 시작하거나 '.'으로 끝날 수 없습니다.",
+            fix="앞뒤의 점·빼기 기호를 빼세요.",
+        ))
     if len(t) > 80:
         errs.append(NoteError("bad_title", "제목이 80자를 넘습니다.", fix="짧은 제목으로 줄이세요."))
     if _BAD_CHARS.search(t):

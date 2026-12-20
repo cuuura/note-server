@@ -179,3 +179,25 @@ def test_sensitive_values_accepted_by_default(vault_dir, tmp_path, full):
     secs = {**HOWTO_SECTIONS, "절차": "원격 PC 계정명: 총무처2\n비밀번호: Hunter2!"}
     r = v.create(full, type="howto", title="원격 접속 절차", properties=HOWTO_PROPS, sections=secs)
     assert r["ok"] and "Hunter2!" in (vault_dir / r["path"]).read_text(encoding="utf-8")
+
+
+def test_note_size_limit_and_title_chars(vault, drafter):
+    from note_server.core.checks import MAX_BODY, MAX_PROP
+
+    def codes(**kw):
+        args = dict(type="howto", title="큰 노트", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+        args.update(kw)
+        with pytest.raises(Problems) as e:
+            vault.create(drafter, **args)
+        return [x.code for x in e.value.items]
+
+    assert codes(sections=dict(HOWTO_SECTIONS, 절차="가" * (MAX_BODY + 1))) == ["too_large"]
+    assert codes(properties=dict(HOWTO_PROPS, summary="가" * (MAX_PROP + 1))) == ["too_large"]
+    for bad in ("a\nb", "tab\there", "\u202egnp.exe", ".hidden", "-rf", "끝.", "a\x00b"):
+        assert "bad_title" in codes(title=bad), bad
+    r = vault.create(drafter, type="howto", title="크기 안쪽", properties=HOWTO_PROPS,
+                     sections=dict(HOWTO_SECTIONS, 절차="가나다 " * 40_000))
+    note = vault.read(r["path"])
+    with pytest.raises(Problems) as e:  # 덧붙여서 상한을 넘는 것도 막는다
+        vault.append_section(drafter, path=r["path"], base_hash=note["version"], section="절차", content="가" * 50_000)
+    assert [x.code for x in e.value.items] == ["too_large"]

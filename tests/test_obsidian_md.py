@@ -55,3 +55,17 @@ def test_close_tables_leaves_code_and_quotes():
     for src in ("```\n| a |\n|---|\nx\n```\n", "> | a |\n> |---|\n> 문장\n", "| a |\n|---|\n| 1 |\n\n끝\n"):
         assert close_tables(src) == src
     assert close_tables("| a |\n|---|\n| 1 |\n끝") == "| a |\n|---|\n| 1 |\n\n끝"
+
+
+def test_render_hostile_input_is_safe_and_fast():
+    import time
+
+    from note_server.gateway.obsidian_md import MAX_RENDER, render
+
+    assert "x" in render("x \ue000999\ue001 y \ue0000\ue001 #tag")  # 자리표시 문자가 글에 있어도 깨지지 않는다
+    for md in ("[[a|" * 25_000, "`" * 150_000, "==a " * 40_000, "![[" * 30_000, "> [!note] x\n" * 15_000):
+        t = time.monotonic()
+        render(md)
+        assert time.monotonic() - t < 5
+    big = render("<b>" + "가" * MAX_RENDER)
+    assert big.startswith("<pre") and "<b>" not in big
