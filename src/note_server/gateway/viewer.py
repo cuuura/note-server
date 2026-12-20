@@ -772,7 +772,7 @@ svg .k-secret{fill:var(--sec-bg);stroke:var(--sec-fg);stroke-width:2}
 svg .nd.sel{stroke:var(--fg);stroke-width:3}
 svg text{font-size:12px;fill:var(--fg);pointer-events:none;paint-order:stroke;stroke:var(--card);stroke-width:3px}
 svg text.c{font-weight:700}.gbox.mini svg text{font-size:15px}
-.gpage{display:flex;flex-direction:column;height:calc(100vh - 57px)}
+.gpage{display:flex;flex-direction:column;height:calc(100vh - 57px);height:calc(100dvh - 57px)}
 .gbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line)}
 .seg{display:inline-flex;background:var(--soft);border-radius:10px;padding:3px}
 .seg a{padding:7px 14px;border-radius:8px;color:var(--mut);font-size:13px}.seg a.on{background:var(--card);color:var(--fg);font-weight:500}
@@ -781,7 +781,8 @@ svg text.c{font-weight:700}.gbox.mini svg text{font-size:15px}
 .zoom{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:6px}
 .zoom button{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:20px}
 .legend{position:absolute;left:12px;top:12px;font-size:11px;background:var(--card);
-border:1px solid var(--line);border-radius:8px;padding:6px 10px;opacity:.95;z-index:2}
+border:1px solid var(--line);border-radius:8px;padding:6px 10px;opacity:.95;z-index:2;
+max-height:calc(100% - 24px);overflow:auto;overscroll-behavior:contain}
 .legend summary{cursor:pointer;color:var(--mut);font-size:12px;list-style:none;user-select:none}
 .legend summary::-webkit-details-marker{display:none}.legend summary::before{content:'▸ ';font-size:10px}
 .legend[open] summary::before{content:'▾ '}.legend[open] summary{margin-bottom:4px}
@@ -793,7 +794,7 @@ border:1px solid var(--line);border-radius:8px;padding:6px 10px;opacity:.95;z-in
 .legend i.secret{background:var(--sec-bg);border:1.5px solid var(--sec-fg);width:6px;height:6px}
 .lgi button{display:flex;align-items:center;border:0;background:none;padding:3px 4px;margin:0 -4px;border-radius:6px;
 font:inherit;font-size:11px;color:var(--fg);cursor:pointer;text-align:left}.lgi button:hover{background:var(--soft)}
-.lgi button.off{color:var(--mut);text-decoration:line-through}.lgi button.off i{opacity:.25}
+.lgi button[hidden]{display:none}.lgi button.off{color:var(--mut);text-decoration:line-through}.lgi button.off i{opacity:.25}
 .lgi .lgall{color:var(--mut);font-size:11px;margin-top:2px}.gbox svg .hide{display:none}
 .hint{position:absolute;left:0;right:0;top:14px;text-align:center;font-size:12px;color:var(--mut);pointer-events:none}
 .sheet{background:var(--card);border-top:1px solid var(--line);border-radius:16px 16px 0 0;padding:10px 16px 16px;
@@ -1148,7 +1149,9 @@ main{padding:20px 18px}.side{border-left:0;border-top:1px solid var(--line);padd
 border-top:1px solid var(--line);padding:4px 0 calc(8px + env(safe-area-inset-bottom));z-index:6}
 .tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;font-size:11px;color:var(--mut)}
 .tabs a.on{color:var(--acc);font-weight:500}.tabs a:hover{text-decoration:none}
-.gpage{height:calc(100vh - 57px - 68px)}.gbar .dk{display:none}
+.gpage{height:calc(100vh - 57px - 68px);height:calc(100dvh - 57px - 68px)}.gbar .dk{display:none}
+.gbar{position:relative;padding:10px 12px;gap:8px}.gbar .ttl{flex:1 0 auto}.gfilt{position:static}
+.gpanel{left:12px;right:12px;top:calc(100% + 4px);width:auto;max-height:calc(100dvh - 57px - 68px - 80px);overflow:auto;overscroll-behavior:contain}
 .shead h1{font-size:21px}.shead .seg{width:100%;display:grid;grid-template-columns:repeat(4,1fr)}.shead .seg a{text-align:center}
 .cell{min-height:58px;padding:3px}.cell .evs{display:none}.dots{display:block;margin-top:2px;text-align:center}
 .cell .dn{display:block;text-align:center;font-size:12px}
@@ -1164,6 +1167,7 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .week{grid-template-columns:1fr}.wcol{min-height:0}.wcol .none{display:none}
 .rvwrap{position:static}.bulk .bl{display:none}.bulk button{flex:1}
 }
+@media (max-width:380px){.gsort summary .n{display:none}}
 .bell{position:relative;display:inline-flex;align-items:center;padding:8px;color:var(--fg);border-radius:8px}
 .bell:hover{background:var(--soft);text-decoration:none}.bell.on{color:var(--acc)}
 .bell .badge{position:absolute;top:2px;right:0;margin:0}.mhead .bell{margin-left:auto}
