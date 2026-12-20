@@ -925,6 +925,13 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .lintline{font-size:13px;margin:-8px 0 16px}.lintline a{color:var(--mut)}.lintline.warn a{color:#c0392b;font-weight:500}
 @media (prefers-color-scheme:dark){.lsec.warn{border-color:#5a2a22}.lsec.warn summary .n{background:#3a1d19;color:#f4a596}}
 .gfilt{position:relative;margin-left:auto}.gsort+.gfilt{margin-left:0}
+.gpanel h4{margin:12px 0 6px;font-size:12px;color:var(--mut);font-weight:500}.fchips.fold{margin-top:6px}
+.fchips button:disabled{opacity:.4;cursor:default}
+svg .e.x{stroke-opacity:.3}svg .e.x.hl{stroke-opacity:1}
+svg .gb{fill:var(--acc);fill-opacity:.05;stroke:var(--acc);stroke-opacity:.25;stroke-dasharray:4 4}
+svg text.gbl{font-size:13px;font-weight:600;fill:var(--mut);pointer-events:auto;cursor:pointer}svg text.gbl:hover{fill:var(--acc)}
+svg .gbub{fill:var(--acc);fill-opacity:.85;stroke:var(--card);stroke-width:2;cursor:pointer}
+svg text.gbubl{font-weight:600}
 .fchips button{padding:6px 12px;border-radius:99px;background:var(--soft);color:var(--fg);font-size:13px;border:0;cursor:pointer;font:inherit}
 .fchips button.on{background:var(--acc);color:var(--acc-fg)}
 .gbox svg.dragging,.gbox svg.dragging .nd{cursor:grabbing}svg .nd.drag{stroke:var(--acc);stroke-width:3}
@@ -2720,8 +2727,13 @@ class Viewer:
         sort = ('<details class="gfilt gsort"><summary>정렬<span class="n">자동 배치</span></summary><div class="gpanel"><div class="fchips">'
                 + "".join(f'<button type="button" data-lay="{k}">{v}</button>' for k, v in (
                     ("force", "자동 배치"), ("circle", "원형"), ("rings", "동심원"), ("group", "종류별"), ("grid", "격자")))
-                + '</div><p>점을 끌어 옮기면 그 자리에 고정돼요. 두 번 누르면 고정을 풀어요. '
-                '자동 배치를 다시 누르면 처음부터 펼쳐요.</p></div></details>')
+                + '</div><h4>묶기</h4><div class="fchips">'
+                + "".join(f'<button type="button" data-grp="{k}">{v}</button>' for k, v in (
+                    ("none", "묶지 않음"), ("hub", "허브별"), ("customer", "고객사별"), ("project", "프로젝트별"), ("folder", "폴더별")))
+                + '</div><div class="fchips fold"><button type="button" data-fold="all">모두 접기</button>'
+                '<button type="button" data-fold="none">모두 펼치기</button></div>'
+                '<p>점을 끌어 옮기면 그 자리에 고정돼요. 두 번 누르면 고정을 풀어요. 자동 배치를 다시 누르면 처음부터 펼쳐요. '
+                '묶음 이름을 누르면 그 묶음이 점 하나로 접히고, 접힌 점을 누르면 다시 펼쳐져요. 묶음은 끌어서 통째로 옮길 수 있어요.</p></div></details>')
         seg = ""
         if center:
             seg = (f'<span class="seg"><a{" class=on" if not everything else ""} href="{href(mode="")}">이 노트 주변</a>'
@@ -2832,7 +2844,8 @@ VIEWER_JS = r"""'use strict';
   function el(name, attrs) { const e = document.createElementNS(NS, name);
     for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
   // 힘 배치 한 걸음: 반발·인력·중심. 고정된 점(d.fx)은 움직이지 않는다.
-  function tick(nodes, edges, alpha) {
+  // G(묶기): gid[i] 묶음 키, anc[i] 그 묶음의 자리. 같은 묶음끼리는 자기 자리로 모이고, 다른 묶음 사이 선은 약하게 당긴다.
+  function tick(nodes, edges, alpha, G) {
     const n = nodes.length, k = 70;
     for (let i = 0; i < n; i++) { const a = nodes[i];
       for (let j = i + 1; j < n; j++) { const b = nodes[j];
@@ -2841,18 +2854,52 @@ VIEWER_JS = r"""'use strict';
         const f = (k * k) / d2 * 0.08 * alpha; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; } }
     for (const [i, j] of edges) { const a = nodes[i], b = nodes[j];
       const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 0.01;
-      const f = (d - k) / d * 0.12 * alpha; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; }
-    for (const d of nodes) { d.vx -= d.x * 0.02 * alpha; d.vy -= d.y * 0.02 * alpha;
+      const w = G && G.gid[i] !== G.gid[j] ? 0.03 : 1;
+      const f = (d - k) / d * 0.12 * alpha * w; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; }
+    for (let i = 0; i < n; i++) { const d = nodes[i];
+      if (G) { const [ax, ay] = G.anc[i]; d.vx += (ax - d.x) * 0.08 * alpha; d.vy += (ay - d.y) * 0.08 * alpha; }
+      else { d.vx -= d.x * 0.02 * alpha; d.vy -= d.y * 0.02 * alpha; }
       if (d.fx != null) { d.x = d.fx; d.y = d.fy; d.vx = 0; d.vy = 0; continue; }
       d.x += Math.max(-30, Math.min(30, d.vx)); d.y += Math.max(-30, Math.min(30, d.vy)); d.vx *= 0.5; d.vy *= 0.5; }
   }
-  function layout(nodes, edges) {
+  function layout(nodes, edges, G) {
     const n = nodes.length, R = Math.max(60, Math.sqrt(n) * 40);
-    nodes.forEach((d, i) => { const a = i * 2.399963, r = d.c ? 0 : R * Math.sqrt((i + 0.5) / n);
-      d.x = Math.cos(a) * r; d.y = Math.sin(a) * r; d.vx = 0; d.vy = 0;
-      if (d.c) { d.fx = 0; d.fy = 0; } else { d.fx = d.fy = null; } });
+    nodes.forEach((d, i) => { const a = i * 2.399963, r = d.c ? 0 : (G ? 30 : R) * Math.sqrt((i + 0.5) / n);
+      const [ox, oy] = G ? G.anc[i] : [0, 0];
+      d.x = ox + Math.cos(a) * r; d.y = oy + Math.sin(a) * r; d.vx = 0; d.vy = 0;
+      if (d.c && !G) { d.fx = 0; d.fy = 0; } else { d.fx = d.fy = null; } });
     const ticks = n > 400 ? 90 : n > 150 ? 160 : 260;
-    for (let t = 0; t < ticks; t++) tick(nodes, edges, 1 - t / ticks);
+    for (let t = 0; t < ticks; t++) tick(nodes, edges, 1 - t / ticks, G);
+  }
+  // 묶음 나누기. by: hub·customer·project(그 노트에 이어진 것 중 연결이 가장 적은 = 가장 구체적인 것),
+  // folder(폴더 종류). 바로 이어진 게 없으면 이웃이 많이 속한 묶음을 따른다. 그래도 없으면 미분류('_').
+  const CAT_NAME = {note: '노트·개념', customer: '고객사', project: '프로젝트', hub: '허브', log: '일지', task: '일정',
+    inbox: '수집함', missing: '아직 없는 노트', secret: '비밀 노트', _: '미분류'};
+  const catOf = d => d.k === 'note' ? (d.f || 'note') : d.k;
+  function groupNodes(by, nodes, edges) {
+    const n = nodes.length, gid = new Array(n).fill(null), names = new Map();
+    if (by === 'folder') { nodes.forEach((d, i) => { gid[i] = catOf(d); names.set(gid[i], CAT_NAME[gid[i]] || gid[i]); }); }
+    else {
+      const adj = nodes.map(() => []); for (const [a, b] of edges) { adj[a].push(b); adj[b].push(a); }
+      const isT = d => d.k === 'note' && d.f === by;
+      nodes.forEach((d, i) => { if (isT(d)) { gid[i] = 'n' + i; names.set(gid[i], d.t); } });
+      nodes.forEach((d, i) => { if (gid[i]) return; let best = -1;
+        for (const j of adj[i]) if (isT(nodes[j]) && (best < 0 || (nodes[j].d || 0) < (nodes[best].d || 0))) best = j;
+        if (best >= 0) gid[i] = 'n' + best; });
+      for (let pass = 0; pass < 2; pass++) { const nxt = gid.slice();
+        nodes.forEach((d, i) => { if (gid[i]) return; const cnt = new Map();
+          for (const j of adj[i]) if (gid[j]) cnt.set(gid[j], (cnt.get(gid[j]) || 0) + 1);
+          let bk = null, bv = 0; cnt.forEach((v, k) => { if (v > bv) { bk = k; bv = v; } }); if (bk) nxt[i] = bk; });
+        nxt.forEach((g, i) => { gid[i] = g; }); }
+      nodes.forEach((d, i) => { if (!gid[i]) { gid[i] = '_'; names.set('_', CAT_NAME._); } });
+    }
+    // 묶음 자리: 큰 묶음부터 큰 원 위에. 이웃한 덩어리가 겹치지 않을 만큼 띄운다.
+    const size = new Map(); gid.forEach(g => size.set(g, (size.get(g) || 0) + 1));
+    const list = [...size.keys()].sort((a, b) => (a === '_') - (b === '_') || size.get(b) - size.get(a));
+    const rad = list.map(g => Math.sqrt(size.get(g)) * 55 + 50), m = list.length;
+    const R = m < 2 ? 0 : Math.max(...rad.map((r, q) => (r + rad[(q + 1) % m] + 60) / (2 * Math.sin(Math.PI / m))));
+    const at = new Map(); list.forEach((g, q) => { const a = q / m * 2 * Math.PI - Math.PI / 2; at.set(g, [Math.cos(a) * R, Math.sin(a) * R]); });
+    return {by, gid, names, list, size, anc: gid.map(g => at.get(g))};
   }
   // 정렬: 점마다 목표 자리를 계산한다(원형·동심원·종류별·격자).
   const grp = d => d.c ? '' : d.k === 'note' ? (d.f || 'note') : d.k;
@@ -2898,18 +2945,35 @@ VIEWER_JS = r"""'use strict';
     const data = JSON.parse(box.querySelector('.gdata').textContent);
     const nodes = data.nodes, edges = data.edges, mini = box.dataset.graph === 'mini';
     if (!nodes.length) { box.insertAdjacentHTML('afterbegin', '<p class="hint">연결된 노트가 없어요.</p>'); return; }
-    // 끌어 옮긴 자리·정렬 방식은 이 화면(주소)마다 기억한다.
+    // 끌어 옮긴 자리·정렬 방식은 이 화면(주소)마다 기억한다. 점은 링크 주소(d.h)로 구분한다.
     const key = 'ngraph:' + (mini ? 'mini:' : '') + location.pathname + location.search;
     let saved = null; try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { saved = null; }
     let mode = saved && saved.m || 'force';
-    layout(nodes, edges);
-    if (saved && saved.p) nodes.forEach(d => { const p = saved.p[d.id]; if (!p) return; d.x = p[0]; d.y = p[1];
+    let groupBy = !mini && saved && saved.g || 'none', fold = new Set(!mini && saved && saved.f || []);
+    let G = groupBy !== 'none' ? groupNodes(groupBy, nodes, edges) : null;
+    layout(nodes, edges, G);
+    if (saved && saved.p) nodes.forEach(d => { const p = saved.p[d.h]; if (!p) return; d.x = p[0]; d.y = p[1];
       if (p[2] || mode !== 'force') { d.fx = d.x; d.fy = d.y; } });
-    function save() { try { const p = {}; nodes.forEach(d => { p[d.id] = [Math.round(d.x), Math.round(d.y), d.fx != null && !d.c ? 1 : 0]; });
-      localStorage.setItem(key, JSON.stringify({m: mode, p})); } catch (e) { /* 저장 공간 없음: 무시 */ } }
+    function save() { try { const p = {}; nodes.forEach(d => { p[d.h] = [Math.round(d.x), Math.round(d.y), d.fx != null && !d.c ? 1 : 0]; });
+      localStorage.setItem(key, JSON.stringify({m: mode, p, g: groupBy, f: [...fold]})); } catch (e) { /* 저장 공간 없음: 무시 */ } }
     const svg = el('svg', {role: 'img', 'aria-label': '연결 그래프, 노트 ' + nodes.length + '개'});
     const view = el('g', {}); svg.appendChild(view);
-    const gE = el('g', {}), gN = el('g', {}), gT = el('g', {}); view.append(gE, gN, gT);
+    const gB = el('g', {class: 'gbg'}), gE = el('g', {}), gN = el('g', {}), gT = el('g', {}), gF = el('g', {});
+    view.append(gB, gE, gN, gT, gF);
+    // 묶음 그림: 펼친 묶음은 옅은 원+이름(누르면 접기), 접은 묶음은 큰 점 하나(누르면 펼치기)
+    let gfx = new Map();
+    function buildGroups() {
+      gB.textContent = ''; gF.textContent = ''; gfx = new Map(); if (!G) return;
+      G.list.forEach(g => { const bg = el('circle', {class: 'gb'}), lb = el('text', {class: 'gbl', 'text-anchor': 'middle'});
+        lb.textContent = G.names.get(g) || g; lb.dataset.g = g; bg.dataset.g = g;
+        const tt = el('title', {}); tt.textContent = '눌러서 이 묶음 접기'; lb.appendChild(tt);
+        gB.append(bg, lb);
+        const bub = el('circle', {class: 'gbub', tabindex: 0}), bl = el('text', {class: 'gbubl', 'text-anchor': 'middle'});
+        bub.dataset.g = g; const t2 = el('title', {}); t2.textContent = '눌러서 펼치기'; bub.appendChild(t2);
+        bub.addEventListener('keydown', ev => { if (ev.key === 'Enter') toggleFold(g); });
+        gF.append(bub, bl); gfx.set(g, {bg, lb, bub, bl}); });
+    }
+    buildGroups();
     const lines = edges.map(() => { const l = el('line', {class: 'e'}); gE.appendChild(l); return l; });
     const many = nodes.length > 60, labels = [];
     const circles = nodes.map((d, i) => {
@@ -2924,10 +2988,31 @@ VIEWER_JS = r"""'use strict';
       if (!many || d.c || (d.d || 0) >= 4) { const t = el('text', {'text-anchor': 'middle', class: d.c ? 'c' : ''});
         t.textContent = d.t.length > 18 ? d.t.slice(0, 17) + '…' : d.t; gT.appendChild(t); labels[i] = t; }
       return c; });
+    let off = nodes.map(() => false);
+    const folded = i => G && fold.has(G.gid[i]) && !nodes[i].c;
     function render() {
-      edges.forEach(([i, j], m) => { const l = lines[m], a = nodes[i], b = nodes[j];
-        l.setAttribute('x1', a.x); l.setAttribute('y1', a.y); l.setAttribute('x2', b.x); l.setAttribute('y2', b.y); });
-      nodes.forEach((d, i) => { circles[i].setAttribute('cx', d.x); circles[i].setAttribute('cy', d.y);
+      // 묶음마다 보이는 점들의 가운데와 반지름
+      const cen = new Map();
+      if (G) { nodes.forEach((d, i) => { if (off[i]) return; const g = G.gid[i]; const c = cen.get(g) || {x: 0, y: 0, n: 0, pts: []};
+          c.x += d.x; c.y += d.y; c.n++; c.pts.push(d); cen.set(g, c); });
+        cen.forEach(c => { c.x /= c.n; c.y /= c.n; c.r = 0; for (const d of c.pts) c.r = Math.max(c.r, Math.hypot(d.x - c.x, d.y - c.y) + d.r); });
+        gfx.forEach((f, g) => { const c = cen.get(g), isF = fold.has(g);
+          const showBg = !!c && !isF && c.n > 1, showBub = !!c && isF;
+          f.bg.classList.toggle('hide', !showBg); f.lb.classList.toggle('hide', !showBg);
+          f.bub.classList.toggle('hide', !showBub); f.bl.classList.toggle('hide', !showBub);
+          if (!c) return;
+          if (showBg) { const R = c.r + 18; f.bg.setAttribute('cx', c.x); f.bg.setAttribute('cy', c.y); f.bg.setAttribute('r', R);
+            f.lb.setAttribute('x', c.x); f.lb.setAttribute('y', c.y - R - 6); }
+          if (showBub) { const R = 10 + Math.sqrt(c.n) * 3.5; f.bub.setAttribute('cx', c.x); f.bub.setAttribute('cy', c.y); f.bub.setAttribute('r', R);
+            f.bl.setAttribute('x', c.x); f.bl.setAttribute('y', c.y + R + 14); f.bl.textContent = (G.names.get(g) || g) + ' (' + c.n + ')'; } }); }
+      const pos = i => { if (off[i]) return null; if (folded(i)) { const c = cen.get(G.gid[i]); return c ? [c.x, c.y, G.gid[i]] : null; }
+        return [nodes[i].x, nodes[i].y, null]; };
+      edges.forEach(([i, j], m) => { const l = lines[m], a = pos(i), b = pos(j);
+        const hide = !a || !b || (a[2] && a[2] === b[2]); l.classList.toggle('hide', hide); if (hide) return;
+        l.classList.toggle('x', !!G && G.gid[i] !== G.gid[j]);
+        l.setAttribute('x1', a[0]); l.setAttribute('y1', a[1]); l.setAttribute('x2', b[0]); l.setAttribute('y2', b[1]); });
+      nodes.forEach((d, i) => { const h = off[i] || folded(i); circles[i].classList.toggle('hide', h); if (labels[i]) labels[i].classList.toggle('hide', h);
+        circles[i].setAttribute('cx', d.x); circles[i].setAttribute('cy', d.y);
         circles[i].classList.toggle('pin', d.fx != null && !d.c && mode === 'force');
         const t = labels[i]; if (t) { t.setAttribute('x', d.x); t.setAttribute('y', d.y + d.r + 13); } });
     }
@@ -2940,7 +3025,7 @@ VIEWER_JS = r"""'use strict';
       if (tween) { const t = Math.min(1, (performance.now() - tween.t0) / 450), e = 1 - Math.pow(1 - t, 3);
         nodes.forEach((d, i) => { const [x0, y0] = tween.from[i], [x1, y1] = tween.to[i]; d.x = x0 + (x1 - x0) * e; d.y = y0 + (y1 - y0) * e; });
         if (t >= 1) { nodes.forEach(d => { if (mode !== 'force' || d.c) { d.fx = d.x; d.fy = d.y; } }); tween = null; save(); } }
-      else if (alpha > 0.005) { tick(nodes, edges, alpha); alpha *= dragging ? 1 : 0.95; if (alpha <= 0.005) save(); }
+      else if (alpha > 0.005) { tick(nodes, edges, alpha, G); alpha *= dragging ? 1 : 0.95; if (alpha <= 0.005) save(); }
       render();
       if (tween || alpha > 0.005) raf = requestAnimationFrame(loop);
     }
@@ -2953,7 +3038,8 @@ VIEWER_JS = r"""'use strict';
       for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
       return [x0, y0, x1, y1]; }
     function fit(pts) { const w = box.clientWidth, h = box.clientHeight;
-      const [x0, y0, x1, y1] = bounds(pts || nodes.map(d => [d.x, d.y]));
+      let [x0, y0, x1, y1] = bounds(pts || nodes.map(d => [d.x, d.y]));
+      if (G) { x0 -= 40; x1 += 40; y0 -= 80; y1 += 40; } // 묶음 원과 이름까지
       const pad = 40; s = Math.min(1.5, (w - pad * 2) / Math.max(1, x1 - x0), (h - pad * 2) / Math.max(1, y1 - y0));
       tx = w / 2 - (x0 + x1) / 2 * s; ty = h / 2 - (y0 + y1) / 2 * s; apply(); }
     function zoomAt(f, cx, cy) { const ns = Math.max(0.2, Math.min(5, s * f)); tx = cx - (cx - tx) * ns / s;
@@ -2984,9 +3070,7 @@ VIEWER_JS = r"""'use strict';
     const hideKey = 'ngraph:hide';
     let hidden = new Set(); try { hidden = new Set(JSON.parse(localStorage.getItem(hideKey) || '[]')); } catch (e) { hidden = new Set(); }
     function applyHide() {
-      const off = nodes.map(d => !d.c && hidden.has(cat(d)));
-      nodes.forEach((d, i) => { circles[i].classList.toggle('hide', off[i]); if (labels[i]) labels[i].classList.toggle('hide', off[i]); });
-      edges.forEach(([a, b], m) => lines[m].classList.toggle('hide', off[a] || off[b]));
+      off = nodes.map(d => !d.c && hidden.has(cat(d))); render();
       box.querySelectorAll('.lgi [data-cat]').forEach(b => { const o = hidden.has(b.dataset.cat);
         b.classList.toggle('off', o); b.setAttribute('aria-pressed', String(!o)); });
       const all = box.querySelector('.lgall'); if (all) all.hidden = !hidden.size;
@@ -3015,12 +3099,29 @@ VIEWER_JS = r"""'use strict';
       const kind = b.dataset.lay; mode = kind; sortBox.open = false;
       if (kind === 'force') {
         // 끌어 놓은 고정을 모두 풀고 처음부터 다시 펼친다
-        const from = nodes.map(d => [d.x, d.y]); layout(nodes, edges); const to = nodes.map(d => [d.x, d.y]);
-        nodes.forEach((d, i) => { d.x = from[i][0]; d.y = from[i][1]; d.fx = d.fy = null; if (d.c) { d.fx = 0; d.fy = 0; } });
-        moveTo(to); fit(to);
+        relayout();
       } else { const to = arrange(kind, nodes, edges); moveTo(to); fit(to); }
       markSort(); if (sel >= 0) pick(sel);
     }));
+    function relayout() {
+      const from = nodes.map(d => [d.x, d.y]); layout(nodes, edges, G); const to = nodes.map(d => [d.x, d.y]);
+      nodes.forEach((d, i) => { d.x = from[i][0]; d.y = from[i][1]; d.fx = d.fy = null; if (d.c && !G) { d.fx = 0; d.fy = 0; } });
+      moveTo(to); fit(to);
+    }
+    function markGroup() { const hn = box.querySelector('.hint'); if (hn && G) hn.hidden = true;
+      if (!sortBox) return;
+      sortBox.querySelectorAll('[data-grp]').forEach(b => b.classList.toggle('on', b.dataset.grp === groupBy));
+      sortBox.querySelectorAll('[data-fold]').forEach(b => { b.disabled = !G; }); }
+    markGroup();
+    function toggleFold(g) { if (fold.has(g)) fold.delete(g); else fold.add(g); render(); save(); }
+    if (sortBox) {
+      sortBox.querySelectorAll('[data-grp]').forEach(b => b.addEventListener('click', () => {
+        groupBy = b.dataset.grp; fold.clear(); G = groupBy !== 'none' ? groupNodes(groupBy, nodes, edges) : null;
+        buildGroups(); mode = 'force'; sortBox.open = false; relayout(); markSort(); markGroup(); }));
+      sortBox.querySelectorAll('[data-fold]').forEach(b => b.addEventListener('click', () => {
+        if (!G) return; if (b.dataset.fold === 'all') G.list.forEach(g => fold.add(g)); else fold.clear();
+        sortBox.open = false; render(); save(); fit(); }));
+    }
     box.querySelectorAll('[data-z]').forEach(b => b.addEventListener('click', () => {
       const z = b.dataset.z; if (z === 'fit') fit(); else zoomAt(z === 'in' ? 1.3 : 1 / 1.3, box.clientWidth / 2, box.clientHeight / 2); }));
     svg.addEventListener('wheel', ev => { ev.preventDefault(); const r = svg.getBoundingClientRect();
@@ -3030,9 +3131,11 @@ VIEWER_JS = r"""'use strict';
     function toWorld(cx, cy) { const r = svg.getBoundingClientRect(); return [(cx - r.left - tx) / s, (cy - r.top - ty) / s]; }
     svg.addEventListener('pointerdown', ev => {
       pts.set(ev.pointerId, {x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY}); moved = false; dragged = false; last = null;
-      const i = ev.target.dataset ? ev.target.dataset.i : undefined;
+      const i = ev.target.dataset ? ev.target.dataset.i : undefined, g = ev.target.dataset ? ev.target.dataset.g : undefined;
       if (i !== undefined && pts.size === 1) { dragging = {d: nodes[+i], id: ev.pointerId, c: circles[+i], live: false};
         svg.setPointerCapture(ev.pointerId); }
+      else if (g !== undefined && G && pts.size === 1) { const [wx, wy] = toWorld(ev.clientX, ev.clientY);
+        dragging = {g, id: ev.pointerId, c: ev.target, live: false, wx, wy}; svg.setPointerCapture(ev.pointerId); }
     });
     svg.addEventListener('pointermove', ev => {
       if (!pts.has(ev.pointerId)) return;
@@ -3041,6 +3144,11 @@ VIEWER_JS = r"""'use strict';
         if (!dragging.live) { if (Math.abs(ev.clientX - prev.x0) + Math.abs(ev.clientY - prev.y0) < 4) return;
           dragging.live = true; dragged = moved = true; svg.classList.add('dragging'); dragging.c.classList.add('drag'); tween = null; }
         const [wx, wy] = toWorld(ev.clientX, ev.clientY), d = dragging.d;
+        if (dragging.g !== undefined) { // 묶음 통째로 옮기기: 자리(anchor)도 같이
+          const dx = wx - dragging.wx, dy = wy - dragging.wy; dragging.wx = wx; dragging.wy = wy;
+          nodes.forEach((n, k) => { if (G.gid[k] !== dragging.g) return; n.x += dx; n.y += dy; if (n.fx != null) { n.fx += dx; n.fy += dy; }
+            G.anc[k] = [G.anc[k][0] + dx, G.anc[k][1] + dy]; });
+          render(); return; }
         d.fx = d.x = wx; d.fy = d.y = wy;
         if (mode === 'force') heat(0.25); else render();
         return; }
@@ -3052,6 +3160,7 @@ VIEWER_JS = r"""'use strict';
     });
     const up = ev => { pts.delete(ev.pointerId); if (pts.size < 2) last = null;
       if (dragging && dragging.id === ev.pointerId) { svg.classList.remove('dragging'); dragging.c.classList.remove('drag');
+        if (dragging.g !== undefined) { if (dragging.live) save(); else toggleFold(dragging.g); dragging = null; return; }
         if (dragging.live) { if (mode === 'force') { heat(0.1); } else save(); render(); if (sel >= 0) pick(sel); }
         dragging = null; } };
     svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
