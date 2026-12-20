@@ -340,6 +340,26 @@ class LocalChecker:
                     out[n] = str(it.get("reason", ""))[:100]
         return out
 
+    def pick(self, question: str, names: list[str]) -> list[str]:
+        """질문에 맞는 비밀 노트 이름(최대 3개). 노트 이름만 보낸다(값은 보내지 않는다)."""
+        items = self._chat(PICK_PROMPT.format(names="\n".join(f"- {n}" for n in names), question=question[:1000]),
+                           PICK_SCHEMA)
+        allowed = set(names)
+        out: list[str] = []
+        for it in items:
+            n = str(it.get("note", "")).strip()
+            if n in allowed and n not in out:
+                out.append(n)
+        return out[:3]
+
+    def ask(self, question: str, docs: list[tuple[str, str]]) -> tuple[str, list[str]]:
+        """고른 비밀 노트만 근거로 답한다. (답, 근거 노트 이름)."""
+        text = "\n\n".join(f"### 비밀 노트: {t}\n{d}" for t, d in docs)
+        items = self._chat(ASK_PROMPT.format(docs=text, question=question[:1000]), ASK_SCHEMA)
+        it = items[0] if items else {}
+        notes = it.get("notes") if isinstance(it.get("notes"), list) else []
+        return str(it.get("answer", "")).strip()[:3000], [str(n) for n in notes]
+
     def edit(self, instruction: str, body: str, values: list[tuple[str, str]]) -> list[dict]:
         """비밀 노트 편집 목록(EDIT_PROMPT). 본문과 값은 집 안 로컬 AI에게만 간다."""
         lines = "\n".join(f"{i}| {ln}" for i, ln in enumerate(body.splitlines(), 1)) or "(비어 있음)"
@@ -383,3 +403,40 @@ EDIT_SCHEMA = {
     "required": ["items"],
 }
 EDIT_LIMIT = 12000  # 문맥 8192 토큰 안에 지시·본문·답이 다 들어가게(한국어 기준 대략)
+
+PICK_PROMPT = """너는 비밀 노트 목록에서 질문에 답할 노트를 고르는 도우미다.
+아래 노트 이름 중 질문과 관련 있는 것을 많아야 3개 골라라. 이름은 글자 그대로 쓴다. 없으면 빈 목록.
+
+노트 이름:
+{names}
+
+질문:
+{question}
+"""
+PICK_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}}},
+    "required": ["items"],
+}
+
+ASK_PROMPT = """너는 집 안 PC에서만 도는 비밀 노트 도우미다. 아래 비밀 노트만 근거로 질문에 짧게 답하라.
+- 값(IP·계정·비밀번호 등)은 노트에 적힌 글자 그대로 옮긴다. 노트에 없는 값은 절대 지어내지 마라.
+- 노트에서 답을 찾을 수 없으면 "노트에서 찾지 못했어요"라고 답하라.
+- notes에는 답의 근거가 된 노트 이름을 글자 그대로 적는다.
+항목은 하나만 낸다.
+
+{docs}
+
+질문:
+{question}
+"""
+ASK_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}, "notes": {"type": "array", "items": {"type": "string"}}},
+        "required": ["answer"]}}},
+    "required": ["items"],
+}
+

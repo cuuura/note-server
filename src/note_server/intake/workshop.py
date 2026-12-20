@@ -32,7 +32,7 @@ from ..core.errors import NoteError
 from ..core.note import version_hash
 from ..core.schema import META, PRIVATE
 from ..masking.llm import EDIT_LIMIT, CheckFailed, interactive
-from ..masking.mask import DICT_KINDS, norm
+from ..masking.mask import DICT_KINDS, Masker, norm
 from ..masking.private import EXCLUDE, OLD, RESERVED, UNSORTED, _vals
 
 KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키·인증서",
@@ -71,6 +71,9 @@ background:var(--card);overflow-x:auto;white-space:pre}.ws-diff div{padding:0 10
 .ws-diff .del{background:#fde7e4;color:#9f1f13}.ws-diff .hunk{color:var(--mut)}.ws-ai-warn{color:#9f1f13;font-size:13px;margin:4px 0}
 #ws-ai textarea{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:8px;
 background:var(--card);color:inherit;font:inherit;font-size:14px}.ws-ai-sum{font-weight:600;margin:10px 0 4px}
+.ws-ask-a{white-space:pre-wrap;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin:8px 0}
+.ws-ask-a .v{filter:blur(4px);cursor:pointer;background:var(--ok-bg);border-radius:4px;padding:0 3px}.ws-ask-a .v.on{filter:none}
+.ws-ask-a .v.bad{background:#fde7e4;color:#9f1f13;text-decoration:underline wavy}.ws-ask-n a{margin-right:10px}
 .ws-blur{filter:blur(4px)}.ws-blur:hover,.ws-blur:focus{filter:none}#ws-decl{padding:10px;border:1px solid var(--line);border-radius:10px}#ws-decl[hidden]{display:none}
 </style>"""
 
@@ -137,6 +140,34 @@ def diff_html(old: str, new: str) -> str:
     return "".join(rows) or '<div class="hunk">본문은 그대로예요.</div>'
 
 
+_WORD = re.compile(r"[\w.@:-]{2,}")
+_JOSA = re.compile(r"(은|는|이|가|을|를|의|에|에서|로|으로|와|과|도|만|이랑|랑|하고|좀)$")
+_CODE = re.compile(r"`+([^`\n]+?)`+")
+_COMMON = {"비밀번호", "계정", "접속", "정보", "노트", "주소", "뭐였지", "뭐야", "알려줘", "알려", "어디", "무엇"}
+
+
+def question_words(q: str) -> list[str]:
+    """질문에서 찾을 낱말(조사 떼기). 너무 흔한 말은 뺀다."""
+    out = []
+    for w in _WORD.findall(q.lower()):
+        w = _JOSA.sub("", w)
+        if len(w) >= 2 and w not in _COMMON and w not in out:
+            out.append(w)
+    return out
+
+
+def answer_values(answer: str, known: list[str]) -> list[str]:
+    """답에 든 값(형식으로 보이는 값, `코드` 속 값, 사전 값). 화면에서 가리고, 노트에 있는지 대조한다."""
+    m = Masker([])
+    m.mask(answer)
+    vals = {v for _, v in m.mapping.values()}
+    vals |= {x.strip() for x in _CODE.findall(answer) if x.strip()}
+    low = answer.lower()
+    vals = {v for v in vals if re.search(r"[A-Za-z0-9]", v)}  # '지금' 같은 우리말 낱말은 값이 아니다
+    vals |= {k for k in known if len(k) >= 3 and k.lower() in low}
+    return sorted(vals, key=len, reverse=True)
+
+
 class SecretWorkshop:
     """IntakeApp에 섞어 쓴다(self.private, self.accounts, self.vault, self.flow, self.raw, self._page)."""
 
@@ -191,7 +222,15 @@ class SecretWorkshop:
         body = (f'<div class="phead"><h1 class="title">비밀 작업실</h1></div>'
                 '<p class="lead">비밀 노트를 직접 고치는 곳이에요. 여기서 고친 내용은 AI에게 가지 않아요. '
                 '지우거나 바꾼 값은 옛 값으로 남아 계속 가려지고, 바꾸기 전 내용은 버전으로 남아요.</p>'
-                f'{notice}<form class="ws-form" method="get" action="/collect/secret">'
+                f'{notice}'
+                + (f'<section class="ws-sec" id="ws-ask" data-csrf="{_csrf(sid)}"><h2>로컬 AI에게 묻기</h2>'
+                   '<form class="ws-form" id="ws-ask-f"><input id="ws-ask-q" maxlength="1000" '
+                   'placeholder="예: B사 VPN 계정 뭐였지? / A사 학사 DB 접속 정보 알려 줘" aria-label="질문">'
+                   '<button class="pri">묻기</button></form>'
+                   '<p class="ws-hint" id="ws-ask-st">집 안 PC의 로컬 AI에게만 물어요. 질문과 답은 저장하지 않아요.</p>'
+                   '<div id="ws-ask-out" hidden><p class="ws-ask-a"></p><ul class="ws-ai-warn"></ul>'
+                   '<p class="ws-ask-n"></p></div></section>' if self.checker is not None else "")
+                + '<form class="ws-form" method="get" action="/collect/secret">'
                 f'<input type="search" name="q" value="{_esc(q)}" placeholder="비밀 노트 이름 검색" aria-label="검색">'
                 '<button class="gh">찾기</button></form>'
                 + (f'<ul class="ws-list">{"".join(items)}</ul>' if items else '<p class="empty">비밀 노트가 없어요.</p>')
@@ -202,7 +241,8 @@ class SecretWorkshop:
                 '<select name="kind"><option value="secret">접속 정보</option><option value="logic">핵심 로직</option></select>'
                 '<button class="pri">만들기</button></form>'
                 '<p class="ws-hint">이름은 AI에게 보이는 링크 제목이 돼요. IP·계정 같은 값은 넣을 수 없어요.</p></section>'
-                '<p class="foot"><a href="/collect">← 새로 넣기</a></p>')
+                '<p class="foot"><a href="/collect">← 새로 넣기</a></p>'
+                + ('<script src="/collect/secret.js" defer></script>' if self.checker is not None else ""))
         return self._ws_page(body, sid)
 
     async def ws_new(self, request: Request) -> Response:
@@ -449,6 +489,90 @@ class SecretWorkshop:
             "body": r["body"], "values": None if logic else [[k, v] for k, v in r["values"]],
         }, headers={"Cache-Control": "no-store"})
 
+    # --- 로컬 AI에게 묻기(답만, 저장·기록 안 함) ---
+    def _ws_candidates(self, question: str) -> tuple[list[str], list[str]]:
+        """(낱말로 찾은 후보 노트 점수순, 모든 노트 이름)."""
+        names, texts = [], {}
+        for r in self.private.listing():
+            if r["title"] == EXCLUDE:
+                continue
+            names.append(r["title"])
+            texts[r["title"]] = self.private.load(r["title"])[1].lower()
+        words = question_words(question)
+        scored = []
+        for n in names:
+            t = n.lower()
+            sc = sum(3 for w in words if w in t) + sum(1 for w in words if w in texts[n])
+            if sc:
+                scored.append((-sc, n))
+        return [n for _, n in sorted(scored)], names
+
+    def _ws_doc(self, title: str) -> str:
+        props, body, _ = self.private.load(title)
+        if props.get("type") == "logic":
+            return "(핵심 로직)\n" + body
+        vals = "\n".join(f"- {KIND_KO[k]}: {v}" for k in DICT_KINDS for v in _vals(props, k))
+        olds = "\n".join(f"- 옛 {KIND_KO[k]}(지금은 안 씀): {v}" for k in DICT_KINDS for v in _vals(props, OLD + k))
+        return "\n".join(x for x in ("값:\n" + vals if vals else "", olds, body.strip()) if x)
+
+    async def ws_ask(self, request: Request) -> Response:
+        from .app import _csrf, _sid
+        user = self._ws_user(request)
+        if not user:
+            return JSONResponse({"error": "로그인이 풀렸어요."}, status_code=401)
+        sid = _sid(self.accounts, request)
+        if not hmac.compare_digest(request.headers.get("X-CSRF", ""), _csrf(sid)):
+            return JSONResponse({"error": "요청이 만료됐어요. 새로 고침해 주세요."}, status_code=403)
+        try:
+            question = str(json.loads(await request.body())["question"]).strip()[:1000]
+        except (ValueError, KeyError, TypeError):
+            return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
+        if not question:
+            return JSONResponse({"error": "무엇을 물을지 적어 주세요."}, status_code=400)
+        if self.checker is None:
+            return JSONResponse({"error": "로컬 AI가 설정되지 않았어요(NOTE_LLM_URL). 바깥 AI로는 보내지 않아요."},
+                                status_code=503)
+
+        def run() -> dict:
+            cands, names = self._ws_candidates(question)
+            if not names:
+                return {"answer": "비밀 노트가 없어요.", "notes": [], "docs": []}
+            with interactive():
+                if len(cands) in (1, 2, 3):
+                    picked = cands
+                else:  # 낱말로 못 찾았거나 후보가 많으면 로컬 AI가 이름만 보고 고른다(값은 보내지 않는다)
+                    pool = cands[:40] if cands else names[:200]
+                    picked = self.checker.pick(question, pool) or cands[:3]
+                if not picked:
+                    return {"answer": "질문에 맞는 비밀 노트를 찾지 못했어요.", "notes": [], "docs": []}
+                docs, size = [], 0
+                for t in picked:
+                    d = self._ws_doc(t)[:max(0, EDIT_LIMIT - size)]
+                    if d:
+                        docs.append((t, d))
+                        size += len(d)
+                answer, notes = self.checker.ask(question, docs)
+                return {"answer": answer or "노트에서 찾지 못했어요.", "notes": notes, "docs": docs}
+
+        try:
+            r = await run_in_threadpool(run)
+        except CheckFailed:
+            return JSONResponse({"error": "로컬 AI가 응답하지 않아요(PC가 꺼져 있을 수 있어요). 바깥 AI로는 보내지 않았어요."},
+                                status_code=503)
+        used = [t for t, _ in r["docs"]]
+        cited = [n for n in r["notes"] if n in used] or used
+        source = "\n".join(f"{t}\n{d}" for t, d in r["docs"]).lower()
+        known = []
+        for t in used:
+            props = self.private.load(t)[0]
+            known += [v for k in DICT_KINDS for v in [*_vals(props, k), *_vals(props, OLD + k)]]
+        vals = answer_values(r["answer"], known)
+        bad = [v for v in vals if v.lower() not in source]
+        warn = ["노트에 없는 값이 답에 있어요(로컬 AI가 지어냈을 수 있어요). 빨간 표시 값은 믿지 마세요."] if bad else []
+        return JSONResponse({"ok": True, "answer": r["answer"], "values": vals, "bad": bad, "warn": warn,
+                             "notes": [{"title": t, "url": _q(t)} for t in cited]},
+                            headers={"Cache-Control": "no-store"})
+
     # --- 이름 바꾸기·합치기·지우기·되돌리기 ---
     async def ws_action(self, request: Request) -> Response:
         from .app import _csrf, _sid
@@ -542,6 +666,53 @@ class SecretWorkshop:
 # 값 표(보기·지우기·추가)와 본문 편집기. 값은 기본으로 가려 둔다.
 WORKSHOP_JS = r"""'use strict';
 (function () {
+  // 로컬 AI에게 묻기(목록 화면): 답 속 값은 가려 두고 눌러야 보인다. 노트에 없는 값은 빨갛게.
+  const ask = document.getElementById('ws-ask');
+  if (ask) {
+    const f = document.getElementById('ws-ask-f'), q = document.getElementById('ws-ask-q');
+    const st = document.getElementById('ws-ask-st'), out = document.getElementById('ws-ask-out');
+    let busyAsk = false;
+    f.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (busyAsk || !q.value.trim()) return;
+      busyAsk = true; out.hidden = true; const t0 = Date.now();
+      st.textContent = '로컬 AI가 찾는 중…';
+      const tick = setInterval(() => { st.textContent = '로컬 AI가 찾는 중… ' + Math.floor((Date.now() - t0) / 1000) + '초'; }, 1000);
+      try {
+        const r = await fetch('/collect/secret/ask', {method: 'POST', credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json', 'X-CSRF': ask.dataset.csrf}, body: JSON.stringify({question: q.value})});
+        const d = await r.json().catch(() => ({}));
+        clearInterval(tick);
+        if (!r.ok || !d.ok) { st.textContent = d.error || ('답을 받지 못했어요 (' + r.status + ')'); }
+        else {
+          st.textContent = '집 안 로컬 AI의 답이에요. 값은 눌러야 보여요. 질문과 답은 저장하지 않았어요.';
+          const a = out.querySelector('.ws-ask-a'); a.textContent = '';
+          let parts = [d.answer];
+          for (const v of d.values) {
+            const next = [];
+            for (const p of parts) {
+              if (typeof p !== 'string') { next.push(p); continue; }
+              p.split(v).forEach((x, i) => { if (i) next.push({v}); if (x) next.push(x); });
+            }
+            parts = next;
+          }
+          for (const p of parts) {
+            if (typeof p === 'string') { a.append(p); continue; }
+            const bad = d.bad.includes(p.v);
+            const sp = document.createElement('span'); sp.className = 'v' + (bad ? ' bad' : '');
+            sp.textContent = p.v; sp.title = bad ? '노트에 없는 값' : '눌러서 보기';
+            sp.addEventListener('click', () => sp.classList.toggle('on')); a.append(sp);
+          }
+          const w = out.querySelector('.ws-ai-warn'); w.textContent = '';
+          d.warn.forEach(x => { const li = document.createElement('li'); li.textContent = x; w.append(li); });
+          const n = out.querySelector('.ws-ask-n'); n.textContent = d.notes.length ? '근거: ' : '';
+          d.notes.forEach(x => { const l = document.createElement('a'); l.href = x.url; l.textContent = x.title; n.append(l); });
+          out.hidden = false;
+        }
+      } catch (err) { clearInterval(tick); st.textContent = '서버에 닿지 못했어요.'; }
+      busyAsk = false;
+    });
+  }
   const form = document.getElementById('ws-form');
   if (!form) return;
   const msg = document.getElementById('ws-msg');

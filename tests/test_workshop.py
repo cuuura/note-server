@@ -281,3 +281,76 @@ def test_ai_edit_down_or_missing(vault, tmp_path):
     app.checker = LocalChecker("http://pc:11434", "m", opener=_EditAI([], down=True))
     r = ask()
     assert r.status_code == 503 and "바깥 AI로는 보내지 않았어요" in r.json()["error"]
+
+
+class _AskAI:
+    """노트 고르기·답하기에 정해진 답을 주는 가짜 로컬 모델."""
+
+    def __init__(self, answer, notes=(), pick=()):
+        self.answer, self.notes, self.pick, self.seen = answer, list(notes), list(pick), []
+
+    def __call__(self, req, timeout=None):
+        from .test_migrate import _Resp
+
+        body = json.loads(req.data)
+        text = body["messages"][0]["content"]
+        self.seen.append(text)
+        if "note" in body["format"]["properties"]["items"]["items"]["properties"]:
+            items = [{"note": n} for n in self.pick]
+        else:
+            items = [{"answer": self.answer, "notes": self.notes}]
+        return _Resp({"message": {"content": json.dumps({"items": items})}})
+
+
+def _ask(c, csrf, q):
+    return c.post("/collect/secret/ask", content=json.dumps({"question": q}),
+                  headers={"X-CSRF": csrf, "Content-Type": "application/json"})
+
+
+def test_ask_answers_from_notes_and_flags_made_up(vault, tmp_path):
+    from note_server.masking.llm import LocalChecker
+
+    app, _ = _app(vault, tmp_path)
+    app.private.create("me", "B사 VPN")
+    p = tmp_path / "private" / "B사 VPN.md"
+    p.write_text("---\ntype: secret\naccount: [vpnuser7]\n---\n- VPN 계정: `vpnuser7`\n", encoding="utf-8")
+    fake = _AskAI("B사 VPN 계정은 vpnuser7 이고 비밀번호는 `Made!Up9` 이에요.", notes=["B사 VPN"])
+    app.checker = LocalChecker("http://pc:11434", "m", opener=fake)
+    c = _client(app)
+    page = c.get("/collect/secret").text
+    assert "로컬 AI에게 묻기" in page
+    csrf = re.search(r'id="ws-ask" data-csrf="([^"]+)"', page).group(1)
+    r = _ask(c, csrf, "B사 VPN 계정 뭐였지?")
+    d = r.json()
+    assert r.status_code == 200 and d["ok"], d
+    assert "vpnuser7" in d["values"] and "Made!Up9" in d["bad"] and "vpnuser7" not in d["bad"] and d["warn"]
+    assert d["notes"] == [{"title": "B사 VPN", "url": "/collect/secret/edit?t=B%EC%82%AC%20VPN"}]
+    # 낱말로 노트를 바로 골랐다: 이름 고르기 없이 답하기 한 번, 다른 노트 값은 안 보냄
+    assert len(fake.seen) == 1 and "vpnuser7" in fake.seen[0] and "10.20.3.15" not in fake.seen[0]
+    # 질문·답은 기록하지 않는다
+    log = tmp_path / "private" / ".changes.jsonl"
+    assert "vpnuser7" not in (log.read_text(encoding="utf-8") if log.exists() else "")
+
+
+def test_ask_picks_by_name_when_no_word_match(vault, tmp_path):
+    from note_server.masking.llm import LocalChecker
+
+    app, _ = _app(vault, tmp_path)
+    fake = _AskAI("10.20.3.15 이에요", notes=[NOTE], pick=[NOTE, "없는 노트"])
+    app.checker = LocalChecker("http://pc:11434", "m", opener=fake)
+    c = _client(app)
+    csrf = re.search(r'id="ws-ask" data-csrf="([^"]+)"', c.get("/collect/secret").text).group(1)
+    d = _ask(c, csrf, "운영 서버 주소?").json()
+    assert d["ok"] and d["bad"] == [] and "10.20.3.15" in d["values"]
+    # 첫 호출(노트 고르기)에는 값이 없고 이름만 간다
+    assert "고르는" in fake.seen[0] and "10.20.3.15" not in fake.seen[0] and NOTE in fake.seen[0]
+    assert "10.20.3.15" in fake.seen[1]
+
+
+def test_ask_without_local_ai(vault, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    page = c.get("/collect/secret").text
+    assert "로컬 AI에게 묻기" not in page
+    _, _, csrf = _edit(c)
+    assert _ask(c, csrf, "계정?").status_code == 503
