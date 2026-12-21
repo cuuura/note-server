@@ -195,9 +195,12 @@ if ('serviceWorker' in navigator) {
     });
     dlg.showModal(); draw();
   }
+  // 맞추기 창이 뜨는 브라우저면 '올리기'는 적용 때 자동으로 눌리므로 숨긴다(창이 안 뜨는 브라우저·스크립트 꺼짐에서만 보임).
+  const canCrop = typeof DataTransfer !== 'undefined' && !!window.HTMLDialogElement;
+  if (canCrop) document.querySelectorAll('form.avform button[value=upload]').forEach(b => { b.style.display = 'none'; });
   document.querySelectorAll('form.avform input[type=file]').forEach(inp => inp.addEventListener('change', () => {
     const f = inp.files && inp.files[0];
-    if (!f || typeof DataTransfer === 'undefined' || !window.HTMLDialogElement) return;
+    if (!f || !canCrop) return;
     const url = URL.createObjectURL(f), img = new Image();
     img.onload = () => { URL.revokeObjectURL(url); open(inp, img); };
     img.onerror = () => { URL.revokeObjectURL(url); inp.value = ''; alert('그림 파일이 아니에요.'); };
@@ -2652,7 +2655,7 @@ class Viewer:
                 f'<form method="post" action="/notes/settings/avatar" enctype="multipart/form-data" class="avform">{csrf}'
                 '<label class="gh upl">사진 고르기<input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/*"></label>'
                 f'<button class="pri" name="action" value="upload">올리기</button>{rm}</form></div>'
-                '<p class="tiny">사진을 고르면 위치와 크기를 맞추는 창이 열려요. 동그라미 크기로 잘라 파일을 최대한 작게 줄여 올려요.</p>'
+                '<p class="tiny">사진을 고르면 위치와 크기를 맞추는 창이 열리고, 적용을 누르면 바로 올라가요. 동그라미 크기로 잘라 파일을 최대한 작게 줄여 올려요.</p>'
                 f'<form method="post" action="/notes/settings/profile" class="nickf">{csrf}'
                 f'<label for="nick">닉네임</label><input id="nick" name="nickname" value="{e(user.nickname)}" maxlength="20" '
                 f'placeholder="{e(user.username)}"><button class="pri">저장</button></form>'
