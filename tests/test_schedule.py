@@ -148,3 +148,29 @@ def test_schedule_base_is_valid_yaml():
 def test_tasks_are_not_in_review_queue(vault, full):
     vault.create(full, type="task", title="A사 점검", properties={"date": "2026-12-10"}, sections={"내용": "x"})
     assert "A사 점검" not in [d["title"] for d in vault.drafts()]
+
+
+def test_update_task_link_fields_progress_line(vault, full):
+    """영역·프로젝트·관련 노트를 바꿔도 진행 기록에 링크를 다시 쓰지 않아 저장이 막히지 않는다."""
+    me = full
+    vault.ensure_areas()
+    vault.create(me, type="task", title="링크 바꾸기", properties={"due": "2026-12-30"}, sections={"내용": "x"})
+    vault.update_task(me, task="링크 바꾸기", extra={"area": "개인"})
+    vault.update_task(me, task="링크 바꾸기", extra={"area": "", "project": "A사 차세대 시스템 구축"})
+    vault.update_task(me, task="링크 바꾸기", extra={"related": ["데이터베이스"]})
+    n = vault.read("링크 바꾸기")
+    assert n["properties"]["project"] == "[[A사 차세대 시스템 구축]]"
+    assert n["properties"]["related"] == ["[[데이터베이스]]"]
+    log = n["body"].split("## 진행 기록", 1)[1]
+    assert "[[" not in log and "area: 업무 → 개인" in log and "related: None → 데이터베이스" in log
+
+
+
+def test_ai_changes_verified_task_area(vault, full, drafter):
+    """검증된 일정도 AI가 영역을 승인 없이 바로 바꾼다(2026-12-21 사용자 결정)."""
+    vault.ensure_areas()
+    r = vault.create(full, type="task", title="검증 일정", properties={"due": "2026-12-30"}, sections={"내용": "x"})
+    vault.review("me", path=r["path"], base_hash=vault.read(r["path"])["version"], action="approve")
+    assert vault.read(r["path"])["properties"]["status"] == "verified"
+    assert vault.update_task(drafter, task=r["path"], extra={"area": "개인"})["ok"]
+    assert vault.read(r["path"])["properties"]["area"] == "[[개인]]"

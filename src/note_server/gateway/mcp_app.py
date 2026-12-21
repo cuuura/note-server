@@ -278,7 +278,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         """노트나 일정을 지운다(휴지통으로 옮김, 30일 안에 restore_note로 되돌릴 수 있음).
         note는 경로·제목·별칭·번호("#12"). 사용자가 지우라고 했을 때만 쓰고, 지울 노트가 맞는지 read_note로
         확인한 뒤 그 version을 base_hash로 보낸다. reason에 왜 지우는지 한 줄(휴지통 화면에 보인다).
-        일정은 누구 것이든 지울 수 있지만, 검증된(verified) 노트는 지울 수 없으니 사용자에게 웹에서 지우라고 안내한다.
+        일정은 누구 것이든 지울 수 있다. 그 밖의 노트는 자기가 만든 검증 전 노트만 지울 수 있고, 검증된 노트·남이 만든 노트·
+        영역 노트는 거부되니 사용자에게 웹에서 지우라고 안내한다.
         돌려주는 trash_id를 사용자에게 알려 주면 되돌리기 쉽다."""
         a, vault, _ = ctx("draft")
         return vault.delete(a, note=note, base_hash=base_hash, reason=reason)

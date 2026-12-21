@@ -52,7 +52,15 @@ def test_drafter_can_delete_tasks_and_drafts_not_verified(vault, full, drafter):
     t = _task(vault, full)
     assert vault.delete(drafter, note=t["path"])["ok"]
     other = vault.create(full, type="howto", title="다른 초안", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
-    assert vault.delete(drafter, note=other["path"])["ok"]
+    with pytest.raises(NoteError) as e:  # 남이 만든 노트는 초안이어도 못 지운다
+        vault.delete(drafter, note=other["path"])
+    assert e.value.code == "forbidden"
+    mine = vault.create(drafter, type="howto", title="내 초안", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    assert vault.delete(drafter, note=mine["path"])["ok"]
+    vault.ensure_areas()
+    with pytest.raises(NoteError) as e:  # 영역 노트(최상위 포함)는 AI가 못 지운다
+        vault.delete(drafter, note="업무")
+    assert e.value.code == "forbidden"
     v = vault.create(full, type="howto", title="검증 노트", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
     vault.review("me", path=v["path"], base_hash=v["version"], action="approve")
     with pytest.raises(NoteError) as e:
