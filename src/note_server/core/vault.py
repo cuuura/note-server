@@ -1249,6 +1249,41 @@ class Vault:
                     out["version"] = version_hash(full.read_bytes())
             return out
 
+    def edit_draft(self, agent: Agent, *, path: str, base_hash: str, sections: dict[str, str | None] | None = None,
+                   lead: str | None = None) -> dict[str, Any]:
+        """검증 전 노트의 섹션 내용을 통째로 바꾼다(검토 의견대로 다시 쓰기). sections는 {섹션 이름: 바꾼 뒤 내용 전체},
+        null이면 그 섹션을 지우고 없는 이름이면 새 섹션. lead는 첫 섹션 앞 본문. 검증된 노트는 propose_edit로."""
+        agent.require("draft")
+        if not sections and lead is None:
+            raise NoteError("bad_request", "바꿀 내용이 없습니다. sections나 lead를 주세요.")
+        with self._write_lock():
+            rel, full, note = self._load_for_edit(path, base_hash, agent)
+            before = note.render()
+            touched = set()
+            for name, content in (sections or {}).items():
+                name = name.strip().removeprefix("##").strip()
+                if not name:
+                    continue
+                sec = note.section(name)
+                if content is None or not str(content).strip():
+                    note.sections = [x for x in note.sections if x.name != name]
+                elif sec is not None:
+                    sec.content = str(content).strip("\n")
+                else:
+                    note.sections.append(Section(name, str(content).strip("\n")))
+                touched.add(name)
+            if lead is not None:
+                note.lead = lead.strip()
+            if note.render() == before:
+                raise NoteError("no_change", "바꾼 내용이 지금 노트와 같습니다.")
+            out = self._save_edit(rel, full, note, agent, "edit_draft")
+            if note.properties.get("type") == "meeting" and "할 일" in touched:
+                tasks = self._extract_tasks(rel, full, agent)
+                if tasks:
+                    out["tasks"] = tasks
+                    out["version"] = version_hash(full.read_bytes())
+            return out
+
     def set_properties(self, agent: Agent, *, path: str, base_hash: str, properties: dict[str, Any]) -> dict[str, Any]:
         agent.require("draft")
         allowed = AGENT_PROPS | {"status"}
@@ -1280,7 +1315,12 @@ class Vault:
                     note.properties.pop(k, None)
                 else:
                     note.properties[k] = v
-            return self._save_edit(rel, full, note, agent, "set_properties")
+            out = self._save_edit(rel, full, note, agent, "set_properties")
+            if properties.get("source"):
+                done = self._mark_inbox_done(properties["source"], PurePosixPath(rel).stem)
+                if done:
+                    out["inbox_done"] = done
+            return out
 
     def edit_body(self, agent: Agent, *, path: str, base_hash: str, base: str, body: str,
                   force: bool = False) -> dict[str, Any]:

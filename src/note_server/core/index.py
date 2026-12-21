@@ -196,6 +196,10 @@ class Index:
             row = self._db.execute(
                 "SELECT path FROM meta WHERE lower(title)=lower(?)", (title,)
             ).fetchone()
+            if not row:  # 끝 공백이 붙은 옛 제목(예: 잘린 수집함 제목)도 링크 이름으로 찾는다
+                row = self._db.execute(
+                    "SELECT path FROM meta WHERE lower(trim(title))=lower(trim(?))", (title,)
+                ).fetchone()
         return row[0] if row else None
 
     def by_number(self, n: int) -> list[str]:

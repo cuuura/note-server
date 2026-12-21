@@ -13,6 +13,7 @@
 | `read_note` | read | 경로·제목·별칭으로 읽기, 버전 해시와 백링크 |
 | `create_note` | draft | 새 노트를 draft로 생성. 폴더·날짜·작성자는 서버가 정함 |
 | `append_section` | draft | 섹션 끝에 덧붙이기 |
+| `edit_draft` | draft | 검증 전 노트의 섹션을 통째로 다시 쓰기(검토 의견 반영). 초안 등급은 자기가 만든 초안만 |
 | `set_properties` | draft | 속성 변경, outdated 표시 |
 | `propose_edit` | draft | 검증된(verified) 노트 수정 제안. 노트는 그대로 두고, 사람이 `/review`에서 바뀐 부분을 보고 반영·반려한다. 제안은 볼트의 `.note-server/proposals/`(git·WebDAV 밖) |
 | `delete_note` | draft | 노트·일정을 휴지통으로 옮김(30일 보관). 일정과 검증 전 노트만, 검증된 노트는 웹에서 사람이 지운다 |

@@ -238,6 +238,15 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         return vault.append_section(a, path=note, base_hash=base_hash, section=section, content=content)
 
     @tool
+    def edit_draft(note: str, base_hash: str, sections: dict[str, str | None] | None = None,
+                   lead: str | None = None) -> dict:
+        """검증 전(draft) 노트를 다시 쓴다. sections는 {섹션 이름: 고친 뒤 내용 전체}: null이면 그 섹션을 지우고,
+        없는 이름이면 새 섹션. lead는 첫 섹션 앞 본문. 사람이 '검토 의견'으로 다시 쓰라고 한 초안을 고칠 때 쓴다
+        (고친 뒤 그 섹션에 '- 반영함: ...' 한 줄을 append_section으로 덧붙인다). 검증된 노트는 propose_edit로."""
+        a, vault, _ = ctx("draft")
+        return vault.edit_draft(a, path=note, base_hash=base_hash, sections=sections, lead=lead)
+
+    @tool
     def set_properties(note: str, base_hash: str, properties: dict[str, Any]) -> dict:
         """속성을 바꾼다. 값을 null로 보내면 지운다. 틀린 노트는 status를 'outdated'로,
         replaced_by에 대체 노트 링크를 넣는다. verified 확정은 할 수 없다."""
