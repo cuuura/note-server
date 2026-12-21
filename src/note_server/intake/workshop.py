@@ -64,7 +64,7 @@ font-size:14px;width:100%;box-sizing:border-box}.ws-vals td.k{width:8.5em}.ws-va
 .ws-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.ws-form input,.ws-form select{width:auto;flex:1 1 12em}
 .ws-log{list-style:none;padding:0;margin:0;font-size:13px;color:var(--mut)}.ws-log li{padding:4px 0;border-bottom:1px dashed var(--line)}
 #ws-form.busy .pri{opacity:.6;pointer-events:none}#ws-form .wsdot{display:none;color:var(--draft-fg);font-size:16px;vertical-align:middle}#ws-form.dirty .wsdot{display:inline}
-#sedit{background:var(--card);border-radius:10px}#sedit .toastui-editor-defaultUI{border-color:var(--line);border-radius:10px}
+#sedit{background:var(--card);border-radius:10px;position:relative;z-index:0}#sedit .toastui-editor-defaultUI{border-color:var(--line);border-radius:10px}
 .ws-hint{font-size:12px;color:var(--mut);margin:4px 0 10px}
 .ws-diff{font:13px/1.5 ui-monospace,monospace;border:1px solid var(--line);border-radius:8px;padding:6px 0;
 background:var(--card);overflow-x:auto;white-space:pre}.ws-diff div{padding:0 10px}.ws-diff .add{background:var(--ok-bg)}
