@@ -81,6 +81,14 @@ def _fmt(v: Any) -> Any:
     return v.isoformat() if hasattr(v, "isoformat") else v
 
 
+def _plain(v: Any) -> Any:
+    """진행 기록에 적을 값: 링크 괄호를 벗긴다(속성 링크를 본문에 다시 쓰면 repeated_link로 저장이 막힌다)."""
+    if isinstance(v, list):
+        return ", ".join(str(_plain(x)) for x in v) or None
+    v = _fmt(v)
+    return re.sub(r"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]", r"\1", v) if isinstance(v, str) else v
+
+
 def _parse(data: bytes, rel: str) -> Note:
     try:
         return Note.parse(data.decode("utf-8"))
@@ -1452,7 +1460,7 @@ class Vault:
                     note.properties["completed"] = now.isoformat(timespec="minutes")
                 else:
                     note.properties.pop("completed", None)  # 완료 취소: 이전 완료는 진행 기록에 남는다
-            desc = ", ".join(f"{k}: {_fmt(before[k])} → {_fmt(note.properties.get(k))}" for k in changes)
+            desc = ", ".join(f"{k}: {_plain(before[k])} → {_plain(note.properties.get(k))}" for k in changes)
             line = f"- {now.strftime('%Y-%m-%d %H:%M')} {agent.name}: " + "; ".join(x for x in (desc, memo.strip()) if x)
             sec = note.section("진행 기록")
             if sec:
