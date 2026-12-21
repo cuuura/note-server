@@ -128,6 +128,9 @@ class IntakeApp(SecretWorkshop):
         self.private = PrivateStore(paths.private, paths.secret_hashes, self.tz)
         self.raw = paths.raw
         self.secure = settings.public_url.startswith("https://")
+        from ..gateway.passkey import rp_of
+
+        self.pk_origin = (rp_of(settings.public_url) or ("", ""))[1]  # 패스키 로그인은 창구(/review/passkey)가 처리
         self.private.export_hashes()
         self._checker = (LocalChecker(settings.llm_url, settings.llm_model, settings.llm_timeout)
                         if settings.llm_url and settings.llm_model else None)
@@ -196,7 +199,8 @@ class IntakeApp(SecretWorkshop):
     def _login(self, error: str = "", status: int = 200) -> Response:
         if not self.accounts.has_users():  # 새로 설치한 서버: 창구의 첫 관리자 만들기로
             return RedirectResponse("/setup", status_code=303)
-        return login_page("새로 넣기(수집)", "/collect/login", error=error, status=status)
+        return login_page("새로 넣기(수집)", "/collect/login", error=error, status=status, next_="/collect",
+                          passkey=self.pk_origin)
 
     def _user(self, request: Request):
         sid = _sid(self.accounts, request)
@@ -247,9 +251,23 @@ class IntakeApp(SecretWorkshop):
     async def login(self, request: Request) -> Response:
         form = await request.form()
         from ..gateway.accounts import DEVICE_COOKIE, client_ip, set_device_cookie
+        from ..gateway.review import totp_page
 
-        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")),
-                                               client_ip(request), request.cookies.get(DEVICE_COOKIE, ""))
+        ip, dev = client_ip(request), request.cookies.get(DEVICE_COOKIE, "")
+        mfa = str(form.get("mfa", ""))
+        if mfa:  # 2단계: 인증 앱 코드
+            user, why = self.accounts.finish_mfa(mfa, "web", str(form.get("code", "")), ip, dev)
+            if why == "expired":
+                return self._login("시간이 지났어요. 처음부터 다시 로그인해 주세요.", 401)
+            if not user:
+                return totp_page("새로 넣기(수집)", "/collect/login", mfa, status=401,
+                                 error="코드를 너무 많이 틀려 10분 동안 잠겼습니다." if why == "locked"
+                                 else "코드가 맞지 않아요. 인증 앱에 지금 보이는 6자리를 넣어 주세요.")
+        else:
+            user, why = self.accounts.authenticate(str(form.get("username", "")).strip(),
+                                                   str(form.get("password", "")), ip, dev)
+            if user and user.reviewer and self.accounts.needs_totp(user, mcp=False):
+                return totp_page("새로 넣기(수집)", "/collect/login", self.accounts.begin_mfa(user.username, "web"))
         if not user or not user.reviewer:
             return self._login("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
                                else "아이디나 비밀번호가 맞지 않거나, 수집 권한이 없는 계정입니다.", 401)

@@ -131,12 +131,24 @@ class LocalOAuthProvider:
             self.accounts.drop_pending(pid)
             return RedirectResponse(construct_redirect_uri(params["redirect_uri"], error="access_denied",
                                                            state=params.get("state"), iss=self.public_url), status_code=302)
-        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")),
-                                               client_ip(request), request.cookies.get(DEVICE_COOKIE, ""))
-        if not user:
-            msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
-                   else "아이디나 비밀번호가 맞지 않습니다.")
-            return self._page(pid, msg, status=401)
+        ip, dev = client_ip(request), request.cookies.get(DEVICE_COOKIE, "")
+        mfa = str(form.get("mfa", ""))
+        if mfa:  # 2단계: 인증 앱 코드(TOTP를 등록한 계정은 AI 앱 연결 때 항상 묻는다)
+            user, why = self.accounts.finish_mfa(mfa, f"mcp:{pid}", str(form.get("code", "")), ip, dev)
+            if why == "expired":
+                return self._page(pid, "시간이 지났어요. 아이디·비밀번호부터 다시 넣어 주세요.", status=401)
+            if not user:
+                return self._page(pid, "코드를 너무 많이 틀려 10분 동안 잠겼습니다." if why == "locked"
+                                  else "코드가 맞지 않아요. 인증 앱에 지금 보이는 6자리를 넣어 주세요.", status=401, mfa=mfa)
+        else:
+            user, why = self.accounts.authenticate(str(form.get("username", "")).strip(),
+                                                   str(form.get("password", "")), ip, dev)
+            if not user:
+                msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
+                       else "아이디나 비밀번호가 맞지 않습니다.")
+                return self._page(pid, msg, status=401)
+            if self.accounts.needs_totp(user, mcp=True):
+                return self._page(pid, "", mfa=self.accounts.begin_mfa(user.username, f"mcp:{pid}"))
         code = secrets.token_urlsafe(32)
         self.accounts.save_code(code, {
             "scopes": params.get("scopes") or [],
@@ -155,7 +167,7 @@ class LocalOAuthProvider:
         set_device_cookie(r, self.accounts, request, user.username, self.public_url.startswith("https://"))
         return r
 
-    def _page(self, pid: str, error: str, status: int = 200) -> Response:
+    def _page(self, pid: str, error: str, status: int = 200, mfa: str = "") -> Response:
         if not self.accounts.has_users():
             error, status, pid = (f"아직 계정이 없습니다. 먼저 {self.public_url.rstrip('/')}/setup 에서 "
                                   "관리자 계정을 만든 뒤 앱에서 다시 연결해 주세요."), 503, ""
@@ -165,13 +177,17 @@ class LocalOAuthProvider:
         client = self.accounts.load_client(pending[0]) if pending else None
         name = html.escape((client or {}).get("client_name") or (pending[0] if pending else ""))
         redirect = html.escape(pending[1]["redirect_uri"]) if pending else ""
+        fields = (f"""<input type="hidden" name="mfa" value="{html.escape(mfa)}">
+  <label>인증 앱의 6자리 코드<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" required autofocus></label>
+  <p class="who"><small>휴대폰을 잃어버렸으면 복구 코드(xxxxx-xxxxx)를 넣어도 돼요. 5분 안에 넣어 주세요.</small></p>"""
+                  if mfa else """
+  <label>아이디<input name="username" autocomplete="username" required autofocus></label>
+  <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>""")
         form = "" if not pending else f"""
 <p class="who"><b>{name}</b> 앱이 노트 서버 접근을 요청합니다.<br><small>돌아갈 주소: {redirect}</small></p>
 <form method="post" action="/login">
-  <input type="hidden" name="req" value="{html.escape(pid)}">
-  <label>아이디<input name="username" autocomplete="username" required autofocus></label>
-  <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
-  <button name="action" value="login" type="submit">로그인하고 허용</button>
+  <input type="hidden" name="req" value="{html.escape(pid)}">{fields}
+  <button name="action" value="login" type="submit">{"확인하고 허용" if mfa else "로그인하고 허용"}</button>
   <button name="action" value="cancel" type="submit" formnovalidate class="ghost">거부</button>
 </form>"""
         err = f'<p class="err">{html.escape(error)}</p>' if error else ""

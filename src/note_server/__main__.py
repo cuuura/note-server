@@ -157,7 +157,7 @@ def _user(settings, args) -> int:
         if sub == "list":
             for u in acc.list_users():
                 print(f"{u.username}\t{u.grade}\t에이전트={u.agent}\t공간={u.space or settings.default_space}"
-                      + ("\t검토자" if u.reviewer else "") + ("\t관리자" if u.admin else "") + ("\tWebDAV" if acc.has_dav(u.username) else "")
+                      + ("\t검토자" if u.reviewer else "") + ("\t관리자" if u.admin else "") + ("\tWebDAV" if acc.has_dav(u.username) else "") + ("\tTOTP" if u.totp else "")
                       + ("\t꺼짐" if u.disabled else ""))
         elif sub == "add" and len(rest) == 2:
             space_arg = args.space
@@ -202,13 +202,18 @@ def _user(settings, args) -> int:
                 print(f"WebDAV 비밀번호({rest[0]}): {pw}\n"
                       f"동기화 앱에는 서버 주소 .../dav, 아이디 {rest[0]}, 이 비밀번호, 원격 기본 폴더 {folder}.\n"
                       "이 비밀번호는 다시 보여 주지 않습니다. 잃어버리면 같은 명령으로 새로 만듭니다.")
+        elif sub == "totp-reset" and len(rest) == 1:
+            acc.totp_disable(rest[0])
+            print(f"TOTP를 껐습니다: {rest[0]} (비밀번호만으로 로그인한 뒤 설정 › 로그인 보안에서 다시 켭니다)")
+        elif sub == "passkeys-clear" and len(rest) == 1:
+            print(f"패스키 {acc.passkey_clear(rest[0])}개를 지웠습니다: {rest[0]}")
         elif sub == "del" and len(rest) == 1:
             acc.delete_user(rest[0])
             print(f"삭제함: {rest[0]}")
         else:
             print("사용법: note-server user list | add 이름 등급 [--reviewer] [--space 공간] | passwd 이름 "
                   "| grade 이름 등급 | space 이름 공간 | reviewer 이름 on|off | admin 이름 on|off "
-                  "| disable 이름 | enable 이름 | webdav 이름 [off] | del 이름",
+                  "| disable 이름 | enable 이름 | webdav 이름 [off] | totp-reset 이름 | passkeys-clear 이름 | del 이름",
                   file=sys.stderr)
             return 2
     except ValueError as e:

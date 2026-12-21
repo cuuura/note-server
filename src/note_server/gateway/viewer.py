@@ -2657,9 +2657,12 @@ class Viewer:
                 f'<label for="nick">닉네임</label><input id="nick" name="nickname" value="{e(user.nickname)}" maxlength="20" '
                 f'placeholder="{e(user.username)}"><button class="pri">저장</button></form>'
                 '<p class="tiny">화면에 보이는 이름이에요. 비워 두면 아이디가 보여요. 로그인은 계속 아이디로 해요.</p></section>')
-        if qp.get("at") == "profile":
+        from .security_page import security_box
+
+        sec = security_box(self.r, request, user, notice if qp.get("at") == "security" else "")
+        if qp.get("at") in ("profile", "security"):
             notice = ""
-        main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}
+        main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}{sec}
 <section class="setbox sched-set" id="areas"><h2>영역</h2><p class="lead">노트·일정을 개인/업무와 그 아래 소속·주제로 나눠요.</p>
 {notice if qp.get("at") == "areas" else ""}{areas}</section>
 <section class="setbox sched-set" id="sched"><h2>일정</h2><p class="lead">내 계정에 저장돼 모든 기기에 같이 적용돼요.</p>
@@ -2889,6 +2892,9 @@ class Viewer:
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
         server.custom_route("/notes/settings/avatar", methods=["POST"], include_in_schema=False)(self.avatar_save)
         server.custom_route("/notes/settings/profile", methods=["POST"], include_in_schema=False)(self.profile_save)
+        from .security_page import SecurityPage
+
+        SecurityPage(self.r).mount(server)
 
 
 # 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 점 끌기(놓은 자리 고정, 이웃이 따라옴)·정렬(원형·동심원·종류별·격자), 빈 곳 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)

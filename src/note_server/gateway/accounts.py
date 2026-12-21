@@ -71,6 +71,15 @@ create table if not exists tokens (
   expires real,
   pair text
 );
+create table if not exists passkeys (
+  cred_id text primary key,
+  username text not null references users(username) on delete cascade,
+  public_key blob not null,
+  sign_count integer not null default 0,
+  name text not null default '',
+  created real not null,
+  last_used real
+);
 """
 
 USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
@@ -143,6 +152,8 @@ class User:
     mcp_grade: str = "draft"  # 사람 계정을 AI 앱(MCP)으로 연결할 때의 등급
     avatar: int = 0  # 프로필 사진 버전(바꿀 때마다 오름). 0이면 사진 없음(첫 글자 동그라미)
     nickname: str = ""  # 화면에 보이는 이름(비면 아이디). 로그인·작성자 기록에는 쓰지 않는다
+    totp: bool = False  # TOTP(인증 앱 6자리)를 등록했다. MCP(AI 앱) 연결 때는 항상 묻는다
+    totp_web: bool = True  # 웹 화면에 비밀번호로 로그인할 때도 TOTP를 묻는다(본인이 끌 수 있다)
 
     @property
     def display(self) -> str:
@@ -179,6 +190,12 @@ class Accounts:
             self.db.execute("alter table users add column avatar_ver integer not null default 0")
         if "nickname" not in cols:
             self.db.execute("alter table users add column nickname text not null default ''")
+        if "totp_secret" not in cols:  # 2단계 인증(TOTP)·패스키
+            self.db.execute("alter table users add column totp_secret text")
+            self.db.execute("alter table users add column totp_web integer not null default 1")
+            self.db.execute("alter table users add column totp_last integer not null default 0")
+            self.db.execute("alter table users add column totp_recovery text not null default '[]'")
+            self.db.execute("alter table users add column webauthn_id text")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -301,12 +318,13 @@ class Accounts:
         self.revoke_user_tokens(username)
         self._x("delete from users where username=?", (username,))
 
-    _COLS = "username, grade, agent, disabled, reviewer, space, admin, created, mcp_grade, avatar_ver, nickname"
+    _COLS = ("username, grade, agent, disabled, reviewer, space, admin, created, mcp_grade, avatar_ver, nickname, "
+             "totp_secret is not null, totp_web")
 
     @staticmethod
     def _row(r: tuple) -> User:
         return User(r[0], r[1], r[2], bool(r[3]), bool(r[4]), r[5] or "", bool(r[6]), r[7] or 0.0, r[8] or "draft",
-                    r[9] or 0, r[10] or "")
+                    r[9] or 0, r[10] or "", bool(r[11]), bool(r[12]))
 
     def get_user(self, username: str) -> User | None:
         r = self._x(f"select {self._COLS} from users where username=?", (username,))
@@ -456,6 +474,156 @@ class Accounts:
         d = self.load_token(sid, "session") if sid else None
         u = self.get_user(d["username"]) if d else None
         return u if u and u.reviewer and not u.disabled else None
+
+    # --- 2단계 인증: TOTP(인증 앱 6자리) ---
+    MFA_TTL = 300  # 비밀번호 단계를 지나고 코드를 넣기까지
+
+    def totp_setup(self, username: str) -> tuple[str, str]:
+        """켜기 전 준비: 새 비밀 키를 만들어 (준비 번호, 키). 코드를 한 번 맞혀야(totp_enable) 켜진다."""
+        from .mfa import new_secret
+
+        self._require(username)
+        secret = new_secret()
+        return self.save_pending(f"totp-setup:{username}", {"secret": secret}, ttl=900), secret
+
+    def totp_setup_secret(self, username: str, pid: str) -> str | None:
+        p = self.load_pending(pid) if pid else None
+        return p[1].get("secret") if p and p[0] == f"totp-setup:{username}" else None
+
+    def totp_enable(self, username: str, pid: str, code: str) -> list[str]:
+        """준비한 키로 만든 코드가 맞으면 켜고, 복구 코드(한 번만 보여 줌)를 돌려준다."""
+        from .mfa import hash_recovery, match_step, new_recovery_codes
+
+        secret = self.totp_setup_secret(username, pid)
+        if not secret:
+            raise ValueError("설정 시간이 지났어요. 처음부터 다시 해 주세요.")
+        step = match_step(secret, code)
+        if step is None:
+            raise ValueError("코드가 맞지 않아요. 인증 앱에 지금 보이는 6자리를 넣어 주세요(휴대폰 시계가 맞는지도 확인).")
+        codes = new_recovery_codes()
+        self._x("update users set totp_secret=?, totp_last=?, totp_recovery=?, totp_web=1 where username=?",
+                (secret, step, json.dumps([hash_recovery(c) for c in codes]), username))
+        self.drop_pending(pid)
+        return codes
+
+    def totp_disable(self, username: str) -> None:
+        self._require(username)
+        self._x("update users set totp_secret=null, totp_last=0, totp_recovery='[]' where username=?", (username,))
+
+    def set_totp_web(self, username: str, on: bool) -> None:
+        self._require(username)
+        self._x("update users set totp_web=? where username=?", (int(on), username))
+
+    def new_recovery_codes(self, username: str) -> list[str]:
+        from .mfa import hash_recovery, new_recovery_codes
+
+        if not self._require(username).totp:
+            raise ValueError("TOTP가 꺼져 있어요.")
+        codes = new_recovery_codes()
+        self._x("update users set totp_recovery=? where username=?",
+                (json.dumps([hash_recovery(c) for c in codes]), username))
+        return codes
+
+    def recovery_left(self, username: str) -> int:
+        r = self._x("select totp_recovery from users where username=?", (username,))
+        return len(json.loads(r[0][0] or "[]")) if r else 0
+
+    def check_totp(self, username: str, code: str) -> bool:
+        """6자리(재사용 막음) 또는 복구 코드(쓰면 사라짐). 잠금 횟수는 세지 않는다(finish_mfa가 센다)."""
+        from .mfa import hash_recovery, match_step, norm_recovery
+
+        with self._lock:
+            r = self.db.execute("select totp_secret, totp_last, totp_recovery from users where username=?",
+                                (username,)).fetchall()
+            if not r or not r[0][0]:
+                return False
+            secret, last, rec = r[0]
+            step = match_step(secret, code, last or 0)
+            if step is not None:
+                self.db.execute("update users set totp_last=? where username=?", (step, username))
+                return True
+            if len(norm_recovery(code)) == 10:
+                hashes = json.loads(rec or "[]")
+                h = hash_recovery(code)
+                if h in hashes:
+                    hashes.remove(h)
+                    self.db.execute("update users set totp_recovery=? where username=?", (json.dumps(hashes), username))
+                    return True
+            return False
+
+    @staticmethod
+    def needs_totp(user: User, mcp: bool) -> bool:
+        """AI 앱(MCP) 연결은 TOTP를 등록했으면 항상, 웹 비밀번호 로그인은 본인이 켰을 때만."""
+        return user.totp and (mcp or user.totp_web)
+
+    def begin_mfa(self, username: str, where: str) -> str:
+        """비밀번호 단계를 지난 표시. where('web' 또는 'mcp:<요청>')가 같은 곳에서만 쓸 수 있다."""
+        tok = secrets.token_urlsafe(32)
+        self.save_token(tok, "mfa", where, username, [], None, time.time() + self.MFA_TTL, None)
+        return tok
+
+    def finish_mfa(self, token: str, where: str, code: str, ip: str = "", device: str = "") -> tuple[User | None, str]:
+        """(계정, 실패 사유: expired·locked·invalid). 틀린 횟수는 로그인 잠금 규칙으로 센다."""
+        d = self.load_token(token, "mfa") if token else None
+        if not d or d["client_id"] != where:
+            return None, "expired"
+        username = d["username"]
+        keys = self._limit_keys("totp", username, ip, device)
+        if self._limited(keys):
+            return None, "locked"
+        u = self.get_user(username)
+        if not u or u.disabled or not self.check_totp(username, code):
+            self._count_failure(keys)
+            return None, "invalid"
+        self._clear_failures(keys)
+        self.drop_token(token)
+        return u, ""
+
+    def confirm_password(self, username: str, password: str, ip: str = "") -> bool:
+        """보안 설정을 바꾸기 전 본인 확인. 틀리면 로그인 실패로 센다."""
+        u, _ = self.authenticate(username, password, ip)
+        return u is not None
+
+    # --- 패스키(WebAuthn) ---
+    def webauthn_user_id(self, username: str) -> bytes:
+        """패스키에 넣는 사용자 번호(아이디와 무관한 무작위 값, 계정마다 고정)."""
+        self._require(username)
+        r = self._x("select webauthn_id from users where username=?", (username,))
+        if r and r[0][0]:
+            return bytes.fromhex(r[0][0])
+        uid = os.urandom(32)
+        self._x("update users set webauthn_id=? where username=? and webauthn_id is null", (uid.hex(), username))
+        return bytes.fromhex(self._x("select webauthn_id from users where username=?", (username,))[0][0])
+
+    def passkey_add(self, username: str, cred_id: str, public_key: bytes, sign_count: int, name: str) -> None:
+        self._require(username)
+        name = " ".join("".join(c for c in name if c.isprintable()).split())[:40] or "패스키"
+        self._x("insert into passkeys (cred_id, username, public_key, sign_count, name, created) values (?,?,?,?,?,?)",
+                (cred_id, username, public_key, sign_count, name, time.time()))
+
+    def passkeys(self, username: str) -> list[dict]:
+        return [{"id": r[0], "name": r[1], "created": r[2], "last_used": r[3]}
+                for r in self._x("select cred_id, name, created, last_used from passkeys where username=? "
+                                 "order by created", (username,))]
+
+    def passkey(self, cred_id: str) -> dict | None:
+        r = self._x("select username, public_key, sign_count from passkeys where cred_id=?", (cred_id,))
+        return {"username": r[0][0], "public_key": bytes(r[0][1]), "sign_count": r[0][2]} if r else None
+
+    def passkey_used(self, cred_id: str, sign_count: int) -> None:
+        self._x("update passkeys set sign_count=?, last_used=? where cred_id=?", (sign_count, time.time(), cred_id))
+
+    def passkey_delete(self, username: str, cred_id: str) -> bool:
+        with self._lock:
+            return self.db.execute("delete from passkeys where username=? and cred_id=?",
+                                   (username, cred_id)).rowcount == 1
+
+    def passkey_clear(self, username: str) -> int:
+        with self._lock:
+            return self.db.execute("delete from passkeys where username=?", (username,)).rowcount
+
+    def passkey_counts(self) -> dict[str, int]:
+        return dict(self._x("select username, count(*) from passkeys group by username"))
 
     # --- 외부 계정 연결 (authentik 등, 추후) ---
     def link_identity(self, provider: str, subject: str, username: str) -> None:

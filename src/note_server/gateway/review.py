@@ -27,7 +27,7 @@ from .links import note_url, ref_q, target
 from .obsidian_md import render as md_render
 
 COOKIE = "note_review"
-NEXT_PAGES = ("/review", "/schedule", "/notes", "/alerts", "/admin")  # 로그인 뒤 돌아갈 수 있는 곳
+NEXT_PAGES = ("/review", "/schedule", "/notes", "/alerts", "/admin", "/notes/settings", "/collect")  # 로그인 뒤 돌아갈 수 있는 곳
 TYPE_KO = {
     "howto": "절차", "troubleshooting": "장애", "decision": "결정", "reference": "참고", "project": "프로젝트",
     "log": "일지", "meeting": "회의", "entity": "서버·시스템", "customer": "고객사", "concept": "개념",
@@ -107,7 +107,7 @@ def _csrf(sid: str) -> str:
     return hashlib.sha256(("csrf:" + sid).encode()).hexdigest()[:32]
 
 
-def _auth_card(title: str, sub: str, error: str, form: str, foot: str, status: int) -> HTMLResponse:
+def _auth_card(title: str, sub: str, error: str, form: str, foot: str, status: int, *, script: bool = False) -> HTMLResponse:
     """로그인·첫 관리자 만들기 화면 공통 틀."""
     err = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
     page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
@@ -128,23 +128,58 @@ button{{width:100%;height:48px;border:0;border-radius:10px;background:var(--acc)
 cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 16px}}
 .hint{{color:var(--mut);font-size:12px;margin:-10px 0 16px}}
 .foot{{color:var(--mut);font-size:12px;text-align:center;margin:20px 0 0}}
+.or{{display:flex;align-items:center;gap:10px;color:var(--mut);font-size:12px;margin:18px 0}}
+.or::before,.or::after{{content:"";flex:1;border-top:1px solid var(--line)}}
+button.pk{{background:transparent;color:var(--fg);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;gap:8px}}
+button.pk svg{{width:20px;height:20px}}button:disabled{{opacity:.6;cursor:wait}}
+.code{{font-size:22px;letter-spacing:.3em;text-align:center}}
 </style></head><body><main class="box"><div class="brand">{BRAND_ICON}<h1>NeuroNote</h1></div>
 <p class="sub">{sub}</p>{err}{form}<p class="foot">{foot}</p></main></body></html>"""
     return HTMLResponse(page, status_code=status, headers={
         "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src 'self'",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; img-src 'self'"
+                                   + ("; script-src 'self'; connect-src 'self'" if script else ""),
     })
 
 
-def login_page(where: str, action: str, *, error: str = "", status: int = 200, next_: str = "") -> HTMLResponse:
-    """사람 화면 공통 로그인 화면(노트 보기·승인·일정은 창구, 수집은 수집 컨테이너가 띄운다)."""
+I_KEY = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+         'stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3m-3 3 2 2m-4 0 2 2"/></svg>')
+
+
+def passkey_button(origin: str, next_: str) -> str:
+    """패스키 로그인 버튼. 브라우저가 패스키를 못 쓰거나 공개 주소가 아니면 스크립트가 숨긴 채로 둔다."""
+    if not origin:
+        return ""
+    return (f'<div data-passkey-box hidden><div class="or">또는</div>'
+            f'<button type="button" class="pk" data-passkey-login data-origin="{html.escape(origin)}" '
+            f'data-next="{html.escape(next_)}">{I_KEY}패스키로 로그인</button>'
+            '<p class="err" data-passkey-msg role="alert" hidden></p></div>'
+            '<script src="/review/passkey.js" defer></script>')
+
+
+def totp_page(where: str, action: str, mfa: str, *, error: str = "", status: int = 200, next_: str = "") -> HTMLResponse:
+    """비밀번호 다음 단계: 인증 앱의 6자리(또는 복구 코드)."""
+    hidden = f'<input type="hidden" name="next" value="{html.escape(next_)}">' if next_ else ""
+    form = f"""<form method="post" action="{action}">{hidden}<input type="hidden" name="mfa" value="{html.escape(mfa)}">
+<label for="c">인증 앱의 6자리 코드</label><input id="c" name="code" class="code" inputmode="numeric" autocomplete="one-time-code"
+ maxlength="12" required autofocus>
+<p class="hint">휴대폰을 잃어버렸으면 복구 코드(xxxxx-xxxxx)를 넣어도 돼요.</p>
+<button>확인</button></form>"""
+    return _auth_card("2단계 인증", f"{where} · 2단계 인증", error, form,
+                      "5분 안에 넣어 주세요. 지나면 처음부터 다시 로그인해요", status)
+
+
+def login_page(where: str, action: str, *, error: str = "", status: int = 200, next_: str = "",
+               passkey: str = "") -> HTMLResponse:
+    """사람 화면 공통 로그인 화면(노트 보기·승인·일정은 창구, 수집은 수집 컨테이너가 띄운다).
+    passkey는 패스키를 쓸 수 있는 공개 주소(origin). 비면 패스키 버튼을 그리지 않는다."""
     hidden = f'<input type="hidden" name="next" value="{html.escape(next_)}">' if next_ else ""
     form = f"""<form method="post" action="{action}">{hidden}
 <label for="u">아이디</label><input id="u" name="username" autocomplete="username" required autofocus>
 <label for="p">비밀번호</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-<button>로그인</button></form>"""
+<button>로그인</button></form>{passkey_button(passkey, next_ or '/review')}"""
     return _auth_card("로그인", f"{where} · 로그인이 필요해요", error, form,
-                      "노트 보기 · 승인 · 일정 · 수집이 같은 계정을 써요", status)
+                      "노트 보기 · 승인 · 일정 · 수집이 같은 계정을 써요", status, script=bool(passkey))
 
 
 def setup_page(*, error: str = "", username: str = "", status: int = 200) -> HTMLResponse:
@@ -168,6 +203,9 @@ class ReviewApp:
         self.spaces = spaces
         self.accounts = accounts
         self.secure = public_url.startswith("https://")
+        from .passkey import rp_of
+
+        self.rp = rp_of(public_url)  # (rp_id, origin) 패스키를 쓸 수 있는 주소일 때만
         self.shell = None  # 노트 보기(Viewer)가 자기를 넣는다. 사람 화면이 모두 같은 틀을 쓴다.
         self.push = None  # 알림함(AlertsPage)이 넣는다. 화면 틀의 알림 배지에 쓴다.
 
@@ -191,8 +229,23 @@ class ReviewApp:
         if not self.accounts.has_users():  # 새로 설치한 서버: 첫 관리자부터 만든다
             return RedirectResponse("/setup", status_code=303)
         nxt = next_ if next_ in NEXT_PAGES else "/review"
-        where = {"/notes": "노트 보기", "/schedule": "일정", "/review": "노트 검토", "/alerts": "알림", "/admin": "회원 관리"}.get(nxt, "노트 보기")
-        return login_page(where, "/review/login", error=error, status=status, next_=nxt)
+        return login_page(self._where(nxt), "/review/login", error=error, status=status, next_=nxt,
+                          passkey=self.rp[1] if self.rp else "")
+
+    @staticmethod
+    def _where(nxt: str) -> str:
+        return {"/notes": "노트 보기", "/schedule": "일정", "/review": "노트 검토", "/alerts": "알림", "/admin": "회원 관리",
+                "/notes/settings": "설정", "/collect": "새로 넣기"}.get(nxt, "노트 보기")
+
+    def start_session(self, request: Request, user: User, nxt: str) -> Response:
+        """로그인 성공: 세션 쿠키(노트 보기·승인·일정·수집 공통)와 아는 기기 쿠키를 주고 nxt로 보낸다."""
+        return self.set_session(RedirectResponse(nxt, status_code=303), request, user)
+
+    def set_session(self, r: Response, request: Request, user: User) -> Response:
+        sid = self.accounts.new_session(user.username)
+        r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure, samesite="lax")
+        set_device_cookie(r, self.accounts, request, user.username, self.secure)
+        return r
 
     def _check_csrf(self, sid: str, form) -> bool:
         return hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid))
@@ -396,19 +449,27 @@ class ReviewApp:
         form = await request.form()
         nxt = str(form.get("next", "/review"))
         nxt = nxt if nxt in NEXT_PAGES else "/review"
-        user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")),
-                                               client_ip(request), request.cookies.get(DEVICE_COOKIE, ""))
+        ip, dev = client_ip(request), request.cookies.get(DEVICE_COOKIE, "")
+        mfa = str(form.get("mfa", ""))
+        if mfa:  # 2단계: 인증 앱 코드
+            user, why = self.accounts.finish_mfa(mfa, "web", str(form.get("code", "")), ip, dev)
+            if why == "expired":
+                return self._login_page("시간이 지났어요. 처음부터 다시 로그인해 주세요.", 401, nxt)
+            if not user:
+                msg = ("코드를 너무 많이 틀려 10분 동안 잠겼습니다." if why == "locked"
+                       else "코드가 맞지 않아요. 인증 앱에 지금 보이는 6자리를 넣어 주세요.")
+                return totp_page(self._where(nxt), "/review/login", mfa, error=msg, status=401, next_=nxt)
+        else:
+            user, why = self.accounts.authenticate(str(form.get("username", "")).strip(), str(form.get("password", "")),
+                                                   ip, dev)
+            if user and user.reviewer and self.accounts.needs_totp(user, mcp=False):
+                return totp_page(self._where(nxt), "/review/login", self.accounts.begin_mfa(user.username, "web"),
+                                 next_=nxt)
         if not user or not user.reviewer:
             msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
                    else "아이디나 비밀번호가 맞지 않거나, 검토 권한이 없는 계정입니다.")
             return self._login_page(msg, 401, nxt)
-        sid = self.accounts.new_session(user.username)
-        r = RedirectResponse(nxt, status_code=303)
-        # 승인 화면과 일정 페이지가 같은 로그인을 쓴다
-        r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure,
-                     samesite="lax")
-        set_device_cookie(r, self.accounts, request, user.username, self.secure)
-        return r
+        return self.start_session(request, user, nxt)
 
     async def setup(self, request: Request) -> Response:
         """계정이 없을 때만 열린다. 처음 들어온 사람이 관리자가 되고 바로 로그인된다."""

@@ -111,6 +111,10 @@ class AdminPage:
             p.append('<span class="pill">에이전트</span>')
         if has_dav:
             p.append('<span class="pill">WebDAV</span>')
+        if u.totp:
+            p.append('<span class="pill">TOTP</span>')
+        if self.acc.passkey_counts().get(u.username):
+            p.append('<span class="pill">패스키</span>')
         if u.disabled:
             p.append('<span class="pill off">꺼짐</span>')
         return '<span class="pills">' + "".join(p) + "</span>"
@@ -338,6 +342,14 @@ class AdminPage:
                    + f'<form method="post" action="/admin/user" class="form">{hid}<input type="hidden" name="action" value="mcp_grade">'
                    f'<label for="mg">AI 등급</label><select id="mg" name="grade">{mg}</select>'
                    '<div class="row2"><button class="gh">AI 등급 저장</button></div></form></div>')
+        npk = len(self.acc.passkeys(u.username))
+        mfa = ""
+        if u.reviewer or u.totp or npk:
+            mfa = ('<div class="box"><h3>로그인 보안</h3><p class="tiny">'
+                   f'인증 앱(TOTP): {"켜짐" + (" (웹 비밀번호 로그인에도 물음)" if u.totp_web else " (AI 앱 연결 때만 물음)") if u.totp else "꺼짐"}'
+                   f' · 패스키 {npk}개. 회원이 휴대폰·기기를 잃어버렸을 때 여기서 풀어 주세요. 본인은 설정 › 로그인 보안에서 다시 등록해요.</p>'
+                   '<div class="row2">' + (btn("totp_reset", "TOTP 끄기") if u.totp else "")
+                   + (btn("passkey_clear", "패스키 모두 지우기") if npk else "") + "</div></div>")
         conn = ('<div class="box"><h3>연결 끊기</h3><p class="tiny">로그인한 기기와 MCP로 연결한 AI 앱을 모두 끊어요. '
                 '비밀번호는 그대로라 다시 로그인하면 돼요.</p><div class="row2">' + btn("logout", "모두 끊기") + "</div></div>")
         if me_self:
@@ -352,7 +364,7 @@ class AdminPage:
                       f'<div class="row2"><button class="gh">계정 삭제</button></div></form></div>')
         body = (f'<a class="crumb" href="/admin">← 회원 관리</a>'
                 f'<div class="phead"><h1 class="title">{html.escape(u.username)}</h1>{self._pills(u, has_dav)}</div>'
-                f'{self._flash(request.query_params)}{info}{perms}{space}{pw}{mcp}{dav}{conn}{danger}')
+                f'{self._flash(request.query_params)}{info}{perms}{space}{pw}{mfa}{mcp}{dav}{conn}{danger}')
         return self._page(request, me, u.username, body)
 
     # --- 공간 설정: 민감정보 필터·작성 요령 ---
@@ -477,6 +489,12 @@ class AdminPage:
             if action == "webdav_off":
                 self.acc.clear_dav(name)
                 return self._back(ok="WebDAV를 껐어요.", u=name)
+            if action == "totp_reset":
+                self.acc.totp_disable(name)
+                return self._back(ok="TOTP를 껐어요. 비밀번호만으로 로그인한 뒤 설정에서 다시 켤 수 있어요.", u=name)
+            if action == "passkey_clear":
+                n = self.acc.passkey_clear(name)
+                return self._back(ok=f"패스키 {n}개를 지웠어요.", u=name)
             if action == "logout":
                 self.acc.revoke_user_tokens(name)
                 return self._back(ok="연결을 모두 끊었어요.", u=name)
