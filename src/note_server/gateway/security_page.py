@@ -34,7 +34,7 @@ border-top:1px solid var(--line);padding:8px 0;flex-wrap:wrap}.sec .pk li:first-
 
 
 def _day(ts: float | None) -> str:
-    return time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else "아직 안 씀"
+    return time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else "없음"
 
 
 def _pw(i: str) -> str:
@@ -58,37 +58,31 @@ def security_box(review, request: Request, user: User, notice: str = "") -> str:
     if secret:
         uri = otpauth_uri(secret, user.username)
         totp = (f'<h3>인증 앱(TOTP) <span class="st">설정 중</span></h3>'
-                '<p class="tiny">휴대폰의 인증 앱(Google Authenticator, Microsoft Authenticator, Authy, 1Password 등)으로 '
-                'QR 코드를 찍고, 앱에 나온 6자리를 넣어 주세요. 찍을 수 없으면 아래 키를 직접 넣어요.</p>'
-                f'<div class="qrw">{qr_svg(uri)}<div><p class="tiny">직접 넣는 키</p><code class="key">{e(group(secret))}</code>'
-                '<p class="tiny">종류: 시간 기준 · 6자리 · 30초</p></div></div>'
+                '<p class="tiny">인증 앱으로 QR을 찍고 6자리를 넣어 주세요.</p>'
+                f'<div class="qrw">{qr_svg(uri)}<div><p class="tiny">직접 입력 키</p><code class="key">{e(group(secret))}</code>'
+                '</div></div>'
                 + form("totp_enable", f'<input type="hidden" name="pid" value="{e(setup)}">'
                        '<label for="tc">6자리 코드</label><input id="tc" name="code" inputmode="numeric" '
                        'autocomplete="one-time-code" maxlength="6" required autofocus>', "확인하고 켜기")
                 + '<p class="tiny"><a href="/notes/settings?at=security#security">그만두기</a></p>')
     elif user.totp:
         left = acc.recovery_left(user.username)
-        web = ("켜짐: 비밀번호로 로그인하면 6자리도 물어요." if user.totp_web
-               else "꺼짐: 웹은 비밀번호만으로 로그인해요(AI 앱 연결은 그래도 물어요).")
-        totp = (f'<h3>인증 앱(TOTP) <span class="st on">켜짐</span></h3>'
-                '<p class="tiny">AI 앱(MCP)을 연결할 때는 항상 6자리를 물어요.</p>'
-                f'<p class="tiny"><b>웹 비밀번호 로그인에도 묻기</b> — {web}</p>'
-                + form("totp_web", f'<input type="hidden" name="on" value="{0 if user.totp_web else 1}">',
-                       "웹에서는 묻지 않기" if user.totp_web else "웹에서도 묻기", "gh")
-                + f'<p class="tiny">남은 복구 코드 {left}개. 휴대폰을 잃었을 때 6자리 대신 한 번씩 써요.</p>'
+        totp = ('<h3>인증 앱(TOTP) <span class="st on">✓ 활성화됨</span></h3>'
+                + form("totp_web", f'<input type="hidden" name="on" value="{0 if user.totp_web else 1}">'
+                       f'<span>웹 로그인에도 묻기 <b>{"켬" if user.totp_web else "끔"}</b></span>',
+                       "끄기" if user.totp_web else "켜기", "gh")
+                + f'<p class="tiny">AI 앱 연결 때는 항상 물어요 · 복구 코드 {left}개 남음</p>'
                 + '<details><summary>복구 코드 새로 받기 · TOTP 끄기</summary>'
                 + form("recovery", _pw("rp"), "복구 코드 새로 받기", "gh")
-                + '<p class="tiny">새로 받으면 예전 복구 코드는 모두 안 돼요.</p>'
                 + form("totp_off", _pw("op"), "TOTP 끄기", "gh") + "</details>")
     else:
         totp = ('<h3>인증 앱(TOTP) <span class="st">꺼짐</span></h3>'
-                '<p class="tiny">비밀번호 다음에 휴대폰 인증 앱의 6자리를 한 번 더 넣게 해요. 켜면 AI 앱(MCP) 연결 때는 '
-                '항상 묻고, 웹 비밀번호 로그인 때 물을지는 켠 뒤에 고를 수 있어요.</p>'
+                '<p class="tiny">비밀번호 다음에 인증 앱 6자리를 한 번 더 넣어요.</p>'
                 + form("totp_start", _pw("sp"), "TOTP 켜기"))
 
     # --- 패스키 ---
     rows = "".join(
-        f'<li><span><b>{e(p["name"])}</b><small>추가 {_day(p["created"])} · 마지막 사용 {_day(p["last_used"])}</small></span>'
+        f'<li><span><b>{e(p["name"])}</b><small>추가 {_day(p["created"])} · 사용 {_day(p["last_used"])}</small></span>'
         f'<details><summary>지우기</summary>{form("passkey_del", _pw("dp" + str(i)) + f"""<input type="hidden" name="id" value="{e(p["id"])}">""", "지우기", "gh")}</details></li>'
         for i, p in enumerate(acc.passkeys(user.username)))
     origin = review.rp[1] if review.rp else ""
@@ -99,9 +93,8 @@ def security_box(review, request: Request, user: User, notice: str = "") -> str:
                '<p class="msg" data-passkey-msg role="alert" hidden></p></form>'
                '<script src="/review/passkey.js" defer></script>')
     else:
-        add = '<p class="tiny">서버 공개 주소(NOTE_PUBLIC_URL)가 https일 때만 패스키를 쓸 수 있어요.</p>'
-    pk = ('<h3>패스키</h3><p class="tiny">지문·얼굴·PIN으로 잠금을 푸는 것만으로 웹 화면에 로그인해요(아이디·비밀번호·6자리 없이). '
-          '기기마다 하나씩 추가하세요. 휴대폰 패스키는 PC 로그인 화면의 QR로도 쓸 수 있어요. AI 앱(MCP) 연결에는 쓰지 않아요.</p>'
+        add = '<p class="tiny">https 공개 주소에서만 쓸 수 있어요.</p>'
+    pk = ('<h3>패스키</h3><p class="tiny">지문·얼굴·PIN만으로 웹에 로그인해요.</p>'
           + (f'<ul class="pk">{rows}</ul>' if rows else '<p class="tiny">아직 없어요.</p>') + add)
     return f'<section class="setbox sec" id="security"><h2>로그인 보안</h2>{CSS}{notice}{totp}{pk}</section>'
 
@@ -110,8 +103,7 @@ def _codes_page(review, request: Request, user: User, codes: list[str], title: s
     items = "".join(f"<span>{html.escape(c)}</span>" for c in codes)
     main = (f'<div class="inner"><div class="phead"><h1 class="title">{html.escape(title)}</h1></div>'
             f'<section class="setbox sec">{CSS}<h2>복구 코드</h2>'
-            '<p class="lead">휴대폰을 잃어버렸을 때 6자리 대신 넣는 코드예요. 하나씩 한 번만 쓸 수 있어요. '
-            '<b>이 화면을 닫으면 다시 볼 수 없으니</b> 비밀번호 관리자나 종이에 적어 두세요.</p>'
+            '<p class="lead">휴대폰 분실 때 6자리 대신 한 번씩 써요. <b>다시 볼 수 없으니</b> 적어 두세요.</p>'
             f'<div class="codes">{items}</div>'
             '<p><a class="pri btn" href="/notes/settings?at=security#security">적어 두었어요</a></p></section></div>')
     return review.ui(request, user, title, main, tab="settings")
@@ -154,17 +146,16 @@ class SecurityPage:
             if action == "totp_web":
                 on = form.get("on") == "1"
                 self.acc.set_totp_web(name, on)
-                return self._back(ok="웹 비밀번호 로그인 때도 6자리를 물어요." if on
-                                  else "웹은 비밀번호만으로 로그인해요. AI 앱 연결 때는 계속 6자리를 물어요.")
+                return self._back(ok="웹 로그인에도 6자리를 물어요." if on else "웹 로그인에서는 6자리를 묻지 않아요.")
             if action == "totp_off":
                 self.acc.totp_disable(name)
-                return self._back(ok="TOTP를 껐어요. 복구 코드도 모두 지웠어요.")
+                return self._back(ok="TOTP를 껐어요.")
             if action == "recovery":
                 codes = self.acc.new_recovery_codes(name)
                 return _codes_page(self.r, request, user, codes, "복구 코드를 새로 만들었어요")
             if action == "passkey_del":
                 if self.acc.passkey_delete(name, str(form.get("id", ""))):
-                    return self._back(ok="패스키를 지웠어요. 기기(또는 비밀번호 관리자)에 남은 패스키도 지워 주세요.")
+                    return self._back(ok="패스키를 지웠어요.")
                 return self._back(err="이미 지워진 패스키예요.")
         except ValueError as ex:
             return self._back(err=str(ex))

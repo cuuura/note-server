@@ -96,7 +96,7 @@ def test_web_login_with_totp_and_settings(vault, tmp_path):
     bad = c.post("/notes/settings/security", data={"csrf": tok, "action": "totp_start", "password": "wrong"})
     assert "비밀번호가 맞지 않아요" in bad.text
     r = c.post("/notes/settings/security", data={"csrf": tok, "action": "totp_start", "password": PW})
-    assert "<svg" in r.text and "직접 넣는 키" in r.text
+    assert "<svg" in r.text and "직접 입력 키" in r.text
     pid = re.search(r'name="pid" value="([^"]+)"', r.text).group(1)
     secret = acc.totp_setup_secret("me", pid)
     done = c.post("/notes/settings/security", data={"csrf": tok, "action": "totp_enable", "pid": pid,
