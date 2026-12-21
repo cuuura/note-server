@@ -1,4 +1,5 @@
 """누가 노트를 만들고 고쳤는지(AI 앱 구분) 기록과 이력."""
+import os
 import subprocess
 
 from note_server.core.actors import ai_app, stamp, what_of
@@ -68,7 +69,8 @@ def test_old_ai_commits_marked(vault, vault_dir):
     vault.create(Agent("me-ai", "full"), type="howto", title="옛 노트", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
     # 앱 이름 없이 기록된 예전 커밋처럼 만든다
     subprocess.run(["git", "-C", str(vault_dir), "commit", "-q", "--amend", "-m", "create_note: 10-notes/옛 노트.md"],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True,
+                   env={**os.environ, "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
     assert vault.history("옛 노트")[0]["who"] == "AI(구분 전)"
 
 
