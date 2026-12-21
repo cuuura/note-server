@@ -38,6 +38,7 @@ from ..core.colors import SUGGEST_JS
 from ..core.errors import NoteError, Problems
 from ..core.numbers import title_key
 from ..core.schema import (
+    AREAS,
     CONCEPTS,
     CUSTOMERS,
     HUBS,
@@ -64,7 +65,7 @@ from .review import BRAND_ICON as ICON
 
 _WIKI = re.compile(r"(!?)\[\[([^\]|#\n]{1,300})(#[^\]|\n]{0,300})?(?:\|([^\]\n]{1,300}))?\]\]")
 FOLDERS = [
-    (NOTES, "노트"), (CONCEPTS, "개념"), (PROJECTS, "프로젝트"), (CUSTOMERS, "고객사"), (HUBS, "허브"),
+    (AREAS, "영역"), (NOTES, "노트"), (CONCEPTS, "개념"), (PROJECTS, "프로젝트"), (CUSTOMERS, "고객사"), (HUBS, "허브"),
     (LOGS, "일지"), (SCHEDULE, "일정"), (INBOX, "수집함"), (META, "관리"),
 ]
 FOLDER_KO = dict(FOLDERS)
@@ -84,7 +85,7 @@ def _tucked(it: dict) -> bool:
     return it.get("status") == "done" and it["path"].startswith(INBOX + "/")
 KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 노트"}
 # 그래프 점 색 묶음(CSS 클래스 g-<묶음>)
-FOLDER_GROUP = {NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS: "customer", HUBS: "hub",
+FOLDER_GROUP = {AREAS: "hub", NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS: "customer", HUBS: "hub",
                 LOGS: "log", SCHEDULE: "task", INBOX: "inbox", META: "inbox"}
 
 # 설정 화면에 보여 줄 단축키 목록(실제 동작은 각 요소의 data-key)
@@ -1240,7 +1241,8 @@ PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "
            "priority": "중요도", "category": "구분", "links": "링크", "internal_due": "내부 마감",
            "condition": "마감 조건", "done_check": "완료 확인 문구", "due_basis": "마감 근거", "estimated": "추정 기한",
            "number": "번호", "completed": "완료 시각", "remind": "알림",
-           "created_by": "만든이", "updated_by": "고친이"}
+           "created_by": "만든이", "updated_by": "고친이", "area": "영역", "parent": "상위 영역", "kind": "영역 종류",
+           "summary": "요약"}
 # 일정 속성 값의 한국어 표시
 TASK_VALUE_KO = {
     "state": {"todo": "할 일", "doing": "진행 중", "done": "끝남", "hold": "보류"},
@@ -1248,6 +1250,8 @@ TASK_VALUE_KO = {
     "due_basis": {"user": "사용자 지정", "source": "원문 명시", "rule": "반복 규칙", "unknown": "출처 미확인"},
     "estimated": {True: "예", False: "아니요"},
 }
+# 영역 노트 속성 값의 한국어 표시
+AREA_VALUE_KO = {"kind": {"org": "소속(회사·단체)", "topic": "주제"}, "state": {"active": "지금", "past": "지난 소속"}}
 _EMBED = re.compile(r"!\[\[[^\]\n]{0,600}\]\]")
 
 
@@ -1679,7 +1683,7 @@ class Viewer:
         sid = request.cookies.get(COOKIE, "")
         vault = self.r.vault_for(user)
         try:
-            drafts = len(vault.drafts()) + len(vault.pending_proposals())
+            drafts = len(vault.drafts()) + len(vault.pending_proposals()) + len(vault.area_requests.pending())
         except Exception:  # noqa: BLE001 - 숫자 하나 때문에 화면이 죽지 않게
             drafts = 0
         badge = f'<span class="badge">{drafts}</span>' if drafts else ""
@@ -1770,9 +1774,11 @@ class Viewer:
         recent = "".join(self._card(d, vault) for d in [d for d in vault.index.recent(60) if not _tucked(d)][:30]) or '<p class="empty">아직 노트가 없습니다.</p>'
         drafts = vault.drafts()
         props = vault.pending_proposals()
+        areq = vault.area_requests.pending()
         total = sum(counts.values())
         waiting = "·".join(x for x in (f"초안 {len(drafts)}건" if drafts else "",
-                                       f"수정 제안 {len(props)}건" if props else "") if x)
+                                       f"수정 제안 {len(props)}건" if props else "",
+                                       f"영역 변경 요청 {len(areq)}건" if areq else "") if x)
         banner = (f'<div class="banner"><span>승인을 기다리는 {waiting}이 있어요</span>'
                   f'<a href="/review">승인하러 가기 →</a></div>' if waiting else "")
         stats = (f'<div class="stats"><div><b>{total}</b><span>전체 노트</span></div>'
@@ -1896,6 +1902,8 @@ class Viewer:
         def _val(k, v):
             if is_task and k in TASK_VALUE_KO:
                 v = TASK_VALUE_KO[k].get(v, v)
+            if props_d.get("type") == "area" and k in AREA_VALUE_KO:
+                v = AREA_VALUE_KO[k].get(v, v)
             if k == "number":
                 v = f"#{v}"
             return ", ".join(map(str, v)) if isinstance(v, list) else str(v)

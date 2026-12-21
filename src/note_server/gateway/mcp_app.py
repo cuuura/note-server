@@ -452,25 +452,45 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
                                              "summary", "aliases")} for x in view.tree()]}
 
     @tool
-    def create_area(name: str, parent: str, kind: str = "topic", summary: str = "",
-                    aliases: list[str] | None = None) -> dict:
-        """영역을 새로 만든다. 사용자가 만들라고 할 때만 쓴다(애매하면 보고에 '하위 영역 제안'으로 남긴다).
-        parent는 상위 영역 이름(최상위는 '업무'·'개인'), kind는 org(회사·단체 같은 소속) 또는 topic(주제),
-        summary는 한 줄 설명, aliases는 AI가 알아볼 다른 이름·약칭(예: 회사 영문명)."""
-        a, vault, space = ctx("draft")
-        props: dict[str, Any] = {"parent": parent if parent.startswith("[[") else f"[[{parent}]]", "kind": kind,
-                                 "state": "active"}
-        if summary.strip():
-            props["summary"] = summary.strip()
-        if aliases:
-            props["aliases"] = [str(x) for x in aliases if str(x).strip()]
+    def request_area_changes(changes: list[dict[str, Any]], reason: str) -> dict:
+        """영역 나무를 바꾸자고 요청한다. 바로 바뀌지 않고, 사용자가 승인 화면에서 묶음으로 보고 전부 또는 골라서 반영한다.
+        여러 변경을 한 요청에 담고(순서대로 반영, 앞에서 만든 영역을 뒤에서 써도 됨), reason에 왜 바꾸는지 적는다.
+        changes의 한 줄은 {"op": 종류, ...}:
+        - {"op":"create","name":"회사","parent":"업무","kind":"org","summary":"한 줄 설명","aliases":["영문명"]}
+          kind는 org(회사·단체 같은 소속) 또는 topic(주제, 기본). 개인 주제는 parent '개인' 아래.
+        - {"op":"rename","area":"옛 이름","to":"새 이름"}  예전 이름은 별칭으로 남는다
+        - {"op":"move","area":"영역","parent":"새 상위 영역"}
+        - {"op":"merge","area":"없앨 영역","into":"합칠 영역"}  노트·하위 영역은 into로, 영역 노트는 휴지통
+        - {"op":"delete","area":"영역"}  노트·하위 영역은 바로 위 영역으로(노트는 지우지 않는다)
+        - {"op":"convert","customer":"고객사 이름 또는 #번호","parent":"업무","kind":"org"}  자기 회사를 고객사로 적어 둔 경우
+        - {"op":"default","area":"소속"}  AI가 영역을 못 정한 업무 노트를 넣을 기본 소속('업무' 아래 kind=org)
+        - {"op":"close","area":"소속"} / {"op":"reopen","area":"소속"}  지난 소속으로 닫기·다시 열기(노트는 그대로)
+        - {"op":"set_area","notes":["#12","제목"],"area":"영역"}  검증된 노트도 이것으로 영역을 바꾼다
+        최상위 '업무'·'개인'은 바꾸거나 지울 수 없다. 문제가 있으면 problems를 보고 고쳐 요청 전체를 다시 보낸다.
+        사용자가 바꾸라고 하지 않았는데 새 영역을 만들자고 할 때는 reason에 근거(노트 몇 개가 어디에 몰리는지)를 적는다.
+        결과는 list_area_requests로 확인한다."""
+        from ..core import area_requests as ar
+
+        a, vault, _ = ctx("draft")
+        vault.maybe_sync()
+        vault.ensure_areas()
         try:
-            r = vault.create(a, type="area", title=name, properties=props, sections={})
-        except Problems as p:
-            r = p.to_dict()
+            req = ar.new_request(vault, a.name, a.via, changes, reason)
         except NoteError as e:
-            r = e.to_dict()
-        return nudge(a, space, r)
+            return e.to_dict()
+        return {"ok": True, "id": req["id"], "status": "pending", "changes": len(req["ops"]),
+                "message": "승인 대기에 올렸습니다. 사용자가 승인 화면(/review)에서 반영하면 바뀝니다. "
+                           "사용자에게 승인해 달라고 알리세요."}
+
+    @tool
+    def list_area_requests(status: str = "") -> dict:
+        """영역 변경 요청 목록(최근 것 먼저 20개). status: pending(승인 대기)·applied(반영)·failed·rejected(반려), 비우면 전부.
+        처리된 요청은 변경마다 state(applied·failed·rejected)와 result, 사용자가 남긴 comment가 있다."""
+        from ..core import area_requests as ar
+
+        _, vault, _ = ctx("read")
+        reqs = [r for r in vault.area_requests.all() if not status or r.get("status") == status]
+        return {"ok": True, "requests": [ar.summary(r) for r in reqs[:20]]}
 
     @tool
     def list_categories() -> dict:

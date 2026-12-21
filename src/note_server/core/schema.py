@@ -118,7 +118,7 @@ TYPES: dict[str, TypeSpec] = {
         description=(
             "영역(개인/업무와 그 아래 소속·주제). 최상위는 '업무'와 '개인' 둘뿐이고, 나머지는 parent(상위 영역 링크)가 꼭 있다. "
             "kind는 org(회사·단체 같은 소속)·topic(주제), state는 active(지금)·past(지난 소속). "
-            "영역은 사용자가 만들라고 할 때만 create_area로 만든다."
+            "영역 나무는 AI가 직접 만들거나 고치지 않고 request_area_changes로 요청한다(사용자가 승인)."
         ),
         link_props={"parent": AREAS},
     ),

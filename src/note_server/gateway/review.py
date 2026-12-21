@@ -31,7 +31,7 @@ NEXT_PAGES = ("/review", "/schedule", "/notes", "/alerts", "/admin", "/notes/set
 TYPE_KO = {
     "howto": "절차", "troubleshooting": "장애", "decision": "결정", "reference": "참고", "project": "프로젝트",
     "log": "일지", "meeting": "회의", "entity": "서버·시스템", "customer": "고객사", "concept": "개념",
-    "hub": "허브", "person": "사람",
+    "hub": "허브", "person": "사람", "area": "영역",
 }
 
 
@@ -259,17 +259,18 @@ class ReviewApp:
         vault = self.vault_for(user)
         all_items = vault.drafts()
         proposals = vault.pending_proposals()
+        area_reqs = vault.area_requests.pending()
         notice = self._bulk_notice(request.query_params) + self._approved_notice(request.query_params, sid, vault)
         kind = request.query_params.get("type", "")
         counts: dict[str, int] = {}
         for d in all_items:
             counts[d["type"] or ""] = counts.get(d["type"] or "", 0) + 1
         items = [d for d in all_items if not kind or (d["type"] or "") == kind]
-        head = (f'<div class="phead"><h1 class="title">승인 대기</h1><span class="cnt">{len(all_items) + len(proposals)}건</span></div>'
+        head = (f'<div class="phead"><h1 class="title">승인 대기</h1><span class="cnt">{len(all_items) + len(proposals) + len(area_reqs)}건</span></div>'
                 '<p class="lead">에이전트가 쓴 초안이에요. 읽어 보고 승인하면 \'검증됨\'이 되고, 의견을 남기면 에이전트가 고쳐요.</p>')
-        notice += self._proposal_notice(request.query_params)
-        prop_block = self._proposal_cards(proposals)
-        if not all_items and proposals:
+        notice += self._proposal_notice(request.query_params) + self._area_notice(request.query_params)
+        prop_block = self._area_cards(area_reqs) + self._proposal_cards(proposals)
+        if not all_items and (proposals or area_reqs):
             return self.ui(request, user, "승인 대기", f'<div class="inner">{head}{notice}{prop_block}</div>', tab="review")
         if not all_items:
             body = (f'<div class="inner">{head}{notice}<div class="emptybox">{_EMPTY_ICON}'
@@ -316,6 +317,112 @@ class ReviewApp:
         return (f'<section class="props-sec"><h2 class="sub">검증된 노트 수정 제안 {len(items)}건</h2>'
                 '<p class="tiny">에이전트가 검증된 노트를 고치자고 제안했어요. 바뀐 부분을 보고 반영하거나 반려하세요.</p>'
                 f'{cards}</section>')
+
+    @staticmethod
+    def _area_cards(items: list) -> str:
+        if not items:
+            return ""
+        cards = "".join(
+            f'<a class="card prop" href="/review/areas?id={quote(r["id"])}"><div class="row"><b>영역 변경 {len(r["ops"])}건</b>'
+            f'<span class="pill verified">영역</span></div>'
+            f'<div class="sm">{html.escape(_plain(r.get("reason", ""))[:140])}</div>'
+            f'<div class="tiny">{html.escape(r.get("by", "") + (" · " + r["via"] if r.get("via") else ""))} · '
+            f'{html.escape(_ago(r.get("at", "")))}</div></a>'
+            for r in items
+        )
+        return (f'<section class="props-sec"><h2 class="sub">영역 변경 요청 {len(items)}건</h2>'
+                '<p class="tiny">AI가 영역(개인/업무·소속·주제)을 바꾸자고 요청했어요. 열어서 전부 또는 골라서 반영하거나 반려하세요.</p>'
+                f'{cards}</section>')
+
+    @staticmethod
+    def _area_notice(q) -> str:
+        done = q.get("areas", "")
+        msg = {"applied": "영역 변경을 반영했어요.", "failed": "고른 변경을 반영하지 못했어요. 요청을 열어 이유를 확인하세요.",
+               "rejected": "영역 변경 요청을 반려했어요."}
+        if done not in msg:
+            return ""
+        return f'<p class="flash" role="status">✓ {msg[done]}</p>'
+
+    async def area_request(self, request: Request) -> Response:
+        """AI의 영역 변경 요청 하나: 변경 목록을 보고 골라서 반영하거나 반려한다."""
+        from ..core import area_requests as ar
+
+        user = self._user(request)
+        if not user:
+            return RedirectResponse("/review", status_code=303)
+        sid = request.cookies.get(COOKIE, "")
+        vault = self.vault_for(user)
+        error = ""
+        if request.method == "POST":
+            form = await request.form()
+            rid = str(form.get("id", ""))
+            if not self._check_csrf(sid, form):
+                error = "요청이 만료됐습니다. 다시 시도해 주세요."
+            else:
+                action = str(form.get("action", ""))
+                try:
+                    picks = None if action == "reject" else [int(x) for x in form.getlist("pick") if str(x).isdigit()]
+                    if action != "reject" and not picks:
+                        raise NoteError("bad_request", "반영할 변경을 하나 이상 고르세요. 모두 싫으면 반려하세요.")
+                    res = ar.decide(vault, user.username, rid, picks, str(form.get("comment", "")))
+                    if res["status"] == "failed" or res["failed"]:
+                        return RedirectResponse(f"/review/areas?id={quote(rid)}", status_code=303)
+                    return RedirectResponse(f"/review?areas={res['status']}", status_code=303)
+                except NoteError as e:
+                    error = e.message
+        else:
+            rid = request.query_params.get("id", "")
+        req = vault.area_requests.get(rid) if rid else None
+        if req is None:
+            return self.ui(request, user, "없는 요청", '<div class="inner"><p class="empty">처리할 영역 변경 요청이 없습니다. '
+                           '이미 처리됐을 수 있어요.</p><a href="/review">돌아가기</a></div>', tab="review", status=404)
+        pending = req.get("status") == "pending"
+        state_ko = {"applied": "반영함", "failed": "반영 못 함", "rejected": "반려함"}
+        rows = []
+        for i, op in enumerate(req["ops"]):
+            try:
+                head, detail = ar.describe(vault, op)
+            except Exception:  # noqa: BLE001 - 설명 하나 때문에 화면이 죽지 않게
+                head, detail = op.get("op", "?"), ""
+            res = ""
+            if not pending:
+                st = op.get("state", "")
+                res = (f'<div class="tiny"><span class="pill {"verified" if st == "applied" else "late" if st == "failed" else "draft"}">'
+                       f'{state_ko.get(st, st)}</span> {html.escape(str(op.get("result", "")))}</div>')
+            box = (f'<input type="checkbox" name="pick" value="{i}" id="op{i}" checked aria-label="{html.escape(head)} 고르기">'
+                   if pending else "")
+            rows.append(f'<div class="card pick">{box}<label class="pk" for="op{i}"><b>{i + 1}. {html.escape(head)}</b>'
+                        + (f'<div class="sm">{html.escape(detail)}</div>' if detail else "") + f'{res}</label></div>')
+        err = f'<p class="flash err">{html.escape(error)}</p>' if error else ""
+        meta = (f'<div class="meta"><span class="pill verified">영역 변경</span>'
+                f'<span>{html.escape(req.get("by", "") + (" · " + req["via"] if req.get("via") else ""))}</span>'
+                f'<span>{html.escape(_ago(req.get("at", "")))}</span></div>')
+        reason = (f'<div class="reason"><b>바꾸는 이유</b><p>{html.escape(req.get("reason", "") or "(없음)")}</p></div>')
+        hidden = (f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                  f'<input type="hidden" name="id" value="{html.escape(req["id"])}">')
+        if pending:
+            main = (f'<div class="inner"><a class="crumb" href="/review">← 승인 대기</a>{err}'
+                    f'<h1 class="title">영역 변경 {len(req["ops"])}건</h1>{meta}{reason}'
+                    f'<form method="post" action="/review/areas" id="arf">{hidden}'
+                    '<h2 class="sub">바꿀 것</h2><p class="tiny">위에서부터 차례로 반영해요. 빼고 싶은 변경은 체크를 끄세요. '
+                    '뒤 변경이 앞 변경에 기대면(예: 만든 영역을 기본 소속으로) 앞 변경도 함께 골라야 해요.</p>'
+                    f'{"".join(rows)}</form></div>')
+            side = f"""<aside class="side rvside"><div class="rvwrap">
+<div class="rvbox rv-c"><h3>반려</h3><label for="cm">반려 이유</label>
+<textarea id="cm" name="comment" form="arf" rows="4" placeholder="이유를 적으면 AI가 보고 다시 요청해요"></textarea>
+<button class="gh" name="action" value="reject" form="arf" formnovalidate>전부 반려</button>
+<p class="tiny">영역은 그대로 남아요.</p></div>
+<div class="rvbox rv-a"><h3>반영</h3><p class="tiny">고른 변경을 반영해요. 노트는 지우지 않고, 없앤 영역 노트는 휴지통에서 30일 안에 되돌릴 수 있어요.</p>
+<button class="pri approve" name="action" value="apply" form="arf">✓ 고른 것 반영</button></div></div></aside>"""
+        else:
+            main = (f'<div class="inner"><a class="crumb" href="/review">← 승인 대기</a>{err}'
+                    f'<h1 class="title">영역 변경 {len(req["ops"])}건</h1>{meta}{reason}'
+                    f'<h2 class="sub">결과</h2>{"".join(rows)}</div>')
+            why = f'<p class="tiny">{html.escape(req["comment"])}</p>' if req.get("comment") else ""
+            side = (f'<aside class="side rvside"><div class="rvbox"><h3>처리됨</h3>'
+                    f'<p class="tiny">{html.escape(state_ko.get(req.get("status", ""), ""))} · '
+                    f'{html.escape(req.get("decided_by", ""))}</p>{why}</div></aside>')
+        return self.ui(request, user, "영역 변경 요청", main, tab="review", right=side)
 
     @staticmethod
     def _proposal_notice(q) -> str:
@@ -594,3 +701,4 @@ class ReviewApp:
         server.custom_route("/review/bulk", methods=["POST"], include_in_schema=False)(self.bulk)
         server.custom_route("/review/note", methods=["GET", "POST"], include_in_schema=False)(self.note)
         server.custom_route("/review/proposal", methods=["GET", "POST"], include_in_schema=False)(self.proposal)
+        server.custom_route("/review/areas", methods=["GET", "POST"], include_in_schema=False)(self.area_request)

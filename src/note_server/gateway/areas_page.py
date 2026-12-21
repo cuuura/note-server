@@ -1,4 +1,4 @@
-"""회원 설정 화면의 '영역' 칸: 영역 나무 보기, 영역 추가, 기본 소속, 고객사 소속 지정, 고객사 → 소속 바꾸기, 소속 닫기.
+"""회원 설정 화면의 '영역' 칸: 영역 나무 보기, 영역 추가·고치기(이름·옮기기·합치기·지우기), 기본 소속, 고객사 소속 지정, 고객사 → 소속 바꾸기, 소속 닫기.
 
 저장은 POST /notes/areas가 받고 설정 화면(#areas)으로 돌려보낸다. 사람이 하는 일이라 검증된 노트도 바로 바뀐다
 (2026-12-20 사용자 결정: AI가 바꾼 것만 승인을 거친다).
@@ -94,7 +94,23 @@ def area_forms(vault, sid: str) -> str:
                  + '</select><button class="gh" name="action" value="past">지난 소속으로</button>'
                  '<button class="gh" name="action" value="active">다시 지금 소속으로</button></div>'
                  '<p class="tiny">지난 소속의 노트는 그대로 남고 찾아볼 수 있어요. AI는 지난 소속에 새로 쓰지 못해요.</p></form>')
-    return table + default + add + cust_block + close
+    edit = ""
+    if orgs:
+        edit = (f'<form {act}><h3>영역 고치기</h3>{csrf}<div class="row"><select name="area" aria-label="고칠 영역">'
+                + "".join(opt(x) for x in orgs) + '</select></div>'
+                '<div class="row"><input name="to" maxlength="80" placeholder="새 이름">'
+                '<button class="gh" name="action" value="rename">이름 바꾸기</button></div>'
+                '<div class="row"><select name="target" aria-label="상위·합칠 영역">'
+                + "".join(opt(x) for x in tree) + '</select>'
+                '<button class="gh" name="action" value="move">이 영역 아래로 옮기기</button>'
+                '<button class="gh" name="action" value="merge">이 영역에 합치기</button></div>'
+                '<div class="row"><button class="gh" name="action" value="delete">지우기(노트는 바로 위 영역으로)</button></div>'
+                '<p class="tiny">예전 이름은 별칭으로 남아요. 합치거나 지운 영역 노트는 휴지통으로 가고(30일 안에 되돌리기), '
+                '그 안의 노트는 지우지 않고 옮겨요.</p></form>')
+    reqs = vault.area_requests.pending()
+    req_note = (f'<p class="flash" role="status">AI가 올린 영역 변경 요청 {len(reqs)}건이 <a href="/review">승인 대기</a>에 있어요.</p>'
+                if reqs else "")
+    return req_note + table + default + add + edit + cust_block + close
 
 
 class AreasPage:
@@ -146,6 +162,18 @@ class AreasPage:
         if action in ("past", "active"):
             r = vault.set_area_state(who, str(form.get("area", "")), action)
             return f"{r['area']}: {STATE_KO[action]}"
+        if action == "rename":
+            r = vault.rename_area(who, str(form.get("area", "")), str(form.get("to", "")))
+            return f"이름 바꿈: {r['area']}"
+        if action == "move":
+            r = vault.move_area(who, str(form.get("area", "")), str(form.get("target", "")))
+            return f"옮김: {r['area']}"
+        if action == "merge":
+            r = vault.merge_area(who, str(form.get("area", "")), str(form.get("target", "")))
+            return f"합침: → {r['into']} (노트 {r['notes_updated']}개 옮김)"
+        if action == "delete":
+            r = vault.delete_area(who, str(form.get("area", "")))
+            return f"지움: 노트 {r['notes_updated']}개는 {r['into']}로"
         raise ValueError("알 수 없는 동작입니다.")
 
     def mount(self, server) -> None:

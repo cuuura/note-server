@@ -28,6 +28,7 @@ from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
 from .risky import risky_commands
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
+from .area_requests import RequestStore
 from .areas import AreaSettings, AreaView
 from .areas import build as build_areas
 from .schedule_settings import ScheduleSettings, holidays_between
@@ -162,6 +163,7 @@ class Vault:
         self.profile = SpaceProfile(self.root)  # 공간 설정: 필터 정책·작성 요령
         self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 노트 번호
         self.area_settings = AreaSettings(self.root)  # 영역 설정: 기본 소속
+        self.area_requests = RequestStore(self.root)  # AI의 영역 변경 요청(사람이 승인)
         self._areas: tuple[Any, AreaView | None] = (None, None)
         self._refs: tuple[Any, dict[str, str], dict[str, str]] = (None, {}, {})
         self._refs_lock = threading.Lock()
@@ -188,7 +190,7 @@ class Vault:
         if node is None:
             raise NoteError("unknown_area", f"없는 영역입니다: {name}",
                             fix="get_guidelines의 vault.areas나 list_areas에 있는 이름을 쓰세요. "
-                                "새 영역은 사용자가 만들라고 할 때만 create_area로 만듭니다.")
+                                "새 영역은 request_area_changes로 만들자고 요청합니다(사용자가 승인).")
         return node.name
 
     def _area_for_new(self, type: str, props: dict[str, Any], agent: Agent, filled: dict[str, Any]) -> None:
@@ -236,6 +238,9 @@ class Vault:
             filled["area_from"] = how
 
     def _check_new_area(self, title: str, props: dict[str, Any], agent: Agent, filled: dict[str, Any]) -> None:
+        if agent.grade != "full":
+            raise NoteError("forbidden", "영역은 AI가 직접 만들 수 없습니다.",
+                            fix="request_area_changes로 {\"op\": \"create\", ...}를 요청하세요(사용자가 승인 화면에서 반영).")
         view = self.areas()
         from .schema import AREA_ROOTS
 
@@ -444,6 +449,149 @@ class Vault:
             return False
         self._write(rel, full, text, Agent(who, "full"), message)
         return True
+
+    # --- 영역 고치기(사람 화면·승인한 AI 요청) ---
+    def _relink_area(self, old: str, new: str, who: str, message: str) -> int:
+        """area·parent 속성에서 old 영역을 가리키던 값을 new로 바꾼다. 잠금 안에서 부른다. 바꾼 노트 수."""
+        n = 0
+        for m in self.index.list():
+            rel = m["path"]
+            _, full = self._resolve(rel)
+            try:
+                pr = _parse(full.read_bytes(), rel).properties
+            except (NoteError, OSError):
+                continue
+            set_: dict[str, Any] = {}
+            for key in ("area", "parent"):
+                ts = link_targets(pr.get(key))
+                if ts and ts[0].lower() == old.lower():
+                    set_[key] = f"[[{new}]]"
+            if set_ and self._system_props_as(rel, set_, (), who, f"{message}: {rel}"):
+                n += 1
+        return n
+
+    def _add_aliases(self, rel: str, names: list[str], who: str, message: str) -> None:
+        _, full = self._resolve(rel)
+        title = PurePosixPath(rel).stem.lower()
+        cur = [str(a) for a in (_parse(full.read_bytes(), rel).properties.get("aliases") or []) if str(a).strip()]
+        out = cur + [x for x in names if x and x.lower() != title and x.lower() not in {c.lower() for c in cur}]
+        if out != cur:
+            self._system_props_as(rel, {"aliases": out}, (), who, message)
+
+    def _area_not_root(self, name: str, what: str) -> str:
+        from .schema import AREA_ROOTS
+
+        n = self._resolve_area(name)
+        if n in AREA_ROOTS:
+            raise NoteError("bad_request", f"최상위 영역({', '.join(AREA_ROOTS)})은 {what} 수 없습니다.")
+        return n
+
+    def create_area_as(self, who: str, name: str, parent: str, kind: str = "topic", summary: str = "",
+                       aliases: list[str] | None = None) -> dict[str, Any]:
+        """영역을 만든다(사람이 만들거나 AI 요청을 승인했을 때)."""
+        from .schema import AREA_KINDS
+
+        if kind not in AREA_KINDS:
+            raise NoteError("bad_request", f"kind는 {', '.join(AREA_KINDS)} 중 하나입니다.")
+        props: dict[str, Any] = {"parent": f"[[{self._resolve_area(parent)}]]", "kind": kind, "state": "active"}
+        if summary.strip():
+            props["summary"] = summary.strip()
+        al = [str(x).strip() for x in (aliases or []) if str(x).strip()]
+        if al:
+            props["aliases"] = al
+        try:
+            r = self.create(Agent(who, "full"), type="area", title=name.strip(), properties=props, sections={})
+        except Problems as p:
+            raise NoteError("bad_request", " / ".join(e.message for e in p.items)) from None
+        return {"ok": True, "path": r.get("path"), "area": self.areas().path_of(name.strip())}
+
+    def rename_area(self, who: str, name: str, to: str) -> dict[str, Any]:
+        """영역 이름을 바꾼다. 영역 노트 파일 이름·이 영역을 가리키는 area·parent 값·기본 소속을 함께 바꾸고,
+        예전 이름은 별칭으로 남긴다(본문의 예전 링크도 계속 열린다). 번호는 그대로."""
+        from .schema import AREAS
+
+        to = (to or "").strip()
+        errs = check_title(to, dated=False)
+        if errs:
+            raise errs[0]
+        with self._write_lock():
+            self.index.sync()
+            n = self._area_not_root(name, "이름을 바꿀")
+            node = self.areas().node(n)
+            if to == n:
+                raise NoteError("bad_request", "지금 이름과 같습니다.")
+            other = self.index.titles().get(to.lower())
+            if other and other != node.path:
+                raise NoteError("duplicate", f"같은 이름(또는 별칭)의 노트가 있습니다: {other}")
+            old_rel, full = self._resolve(node.path)
+            new_rel, new_full = self._resolve(f"{AREAS}/{to}.md")
+            note = _parse(full.read_bytes(), old_rel)
+            al = [str(a) for a in (note.properties.get("aliases") or []) if str(a).strip() and str(a).lower() != to.lower()]
+            if n.lower() not in {a.lower() for a in al}:
+                al.append(n)
+            note.properties["aliases"] = al
+            msg = f"영역 이름 바꾸기: {n} → {to}"
+            if new_rel.lower() == old_rel.lower():  # 대소문자만 바뀜
+                tmp = full.with_name(f".tmp-{os.urandom(3).hex()}.md")
+                os.replace(full, tmp)
+                full = tmp
+            self._write(new_rel, new_full, note.render(), Agent(who, "full"), msg)
+            if full.exists():
+                full.unlink()
+            if old_rel != new_rel:
+                self.index.update(old_rel)
+                self._git_untrack(old_rel, who, msg)
+            moved = self._relink_area(n, to, who, msg)
+        if self.area_settings.default.lower() == n.lower():
+            self.area_settings.set(default=to)
+        return {"ok": True, "area": self.areas().path_of(to), "path": new_rel, "notes_updated": moved}
+
+    def move_area(self, who: str, name: str, parent: str) -> dict[str, Any]:
+        """영역을 다른 상위 영역 아래로 옮긴다. 자기 아래로는 못 옮긴다."""
+        with self._write_lock():
+            self.index.sync()
+            n = self._area_not_root(name, "옮길")
+            p = self._resolve_area(parent)
+            view = self.areas()
+            if p.lower() in view.descendants(n):
+                raise NoteError("bad_request", f"'{p}'은 '{n}'의 하위(또는 자신)라 그 아래로 옮길 수 없습니다.")
+            changed = self._system_props_as(view.node(n).path, {"parent": f"[[{p}]]"}, (), who,
+                                            f"영역 옮기기: {n} → {p} 아래")
+        view = self.areas()
+        if (self.area_settings.default.lower() == n.lower()
+                and (view.root_of(n) != "업무" or view.node(n).kind != "org")):
+            self.area_settings.set(default="")
+        return {"ok": True, "area": view.path_of(n), "changed": changed}
+
+    def merge_area(self, who: str, name: str, into: str, *, how: str = "합치기") -> dict[str, Any]:
+        """영역 name을 into에 합친다: name에 직접 단 노트와 하위 영역을 into로 옮기고, name의 이름·별칭을 into의
+        별칭으로 남긴 뒤 name 영역 노트는 휴지통으로(30일 안에 되돌릴 수 있음)."""
+        with self._write_lock():
+            self.index.sync()
+            n = self._area_not_root(name, "합치거나 지울")
+            t = self._resolve_area(into)
+            view = self.areas()
+            if t.lower() in view.descendants(n):
+                raise NoteError("bad_request", f"'{t}'은 '{n}'의 하위(또는 자신)라 거기로 합칠 수 없습니다.")
+            src = view.node(n)
+            msg = f"영역 {how}: {n} → {t}"
+            moved = self._relink_area(n, t, who, msg)
+            self._add_aliases(view.node(t).path, [n, *src.aliases], who, msg)
+            src_path = src.path
+        r = self.delete(Agent(who, "full"), note=src_path, reason=msg)
+        if self.area_settings.default.lower() == n.lower():
+            v2 = self.areas()
+            ok = v2.root_of(t) == "업무" and v2.node(t).kind == "org" and not v2.is_past(t)
+            self.area_settings.set(default=t if ok else "")
+        return {"ok": True, "into": self.areas().path_of(t), "notes_updated": moved, "trash_id": r["trash_id"]}
+
+    def delete_area(self, who: str, name: str) -> dict[str, Any]:
+        """영역을 지운다. 노트와 하위 영역은 바로 위 영역으로 옮긴다(노트는 하나도 지우지 않는다)."""
+        n = self._area_not_root(name, "지울")
+        parent = self.areas().node(n).parent
+        if not parent or self.areas().node(parent) is None:
+            raise NoteError("bad_request", f"'{n}'의 상위 영역을 찾지 못했습니다.")
+        return self.merge_area(who, n, self.areas().node(parent).name, how="지우기")
 
     # --- 공통 ---
     def _check_category(self, value: Any) -> list[NoteError]:
@@ -1318,6 +1466,9 @@ class Vault:
                 properties.get("replaced_by") or note.properties.get("replaced_by")
             ):
                 raise NoteError("missing_property", "outdated로 바꿀 때는 replaced_by에 대체 노트 링크를 넣으세요.")
+            if agent.grade != "full" and (note.properties.get("type") == "area" or "parent" in properties):
+                raise NoteError("forbidden", "영역 노트는 AI가 직접 고칠 수 없습니다.",
+                                fix="request_area_changes로 바꿀 것을 요청하세요(사용자가 승인 화면에서 반영).")
             properties = dict(properties)
             for key in ("area", "parent"):
                 if properties.get(key) not in (None, "", []):

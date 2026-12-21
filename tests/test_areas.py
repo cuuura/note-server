@@ -144,3 +144,122 @@ def test_settings_page_area_forms(vault, full, tmp_path):
     assert vault.read("A사 차세대 시스템 구축")["area"] == "업무/D회사"
     page = c.get("/schedule", params={"area": "D회사"}).text
     assert 'name="area"' in page and "D회사" in page
+
+
+def test_ai_cannot_edit_area_tree_directly(vault, full, drafter):
+    vault.ensure_areas()
+    with pytest.raises(Problems) as p:
+        vault.create(drafter, type="area", title="몰래", properties={"parent": "[[업무]]"}, sections={})
+    assert any(x.code == "forbidden" for x in p.value.items)
+    vault.create(full, type="area", title="E회사", properties={"parent": "[[업무]]", "kind": "org"}, sections={})
+    a = vault.read("E회사")
+    with pytest.raises(NoteError):
+        vault.set_properties(drafter, path="E회사", base_hash=a["version"], properties={"parent": "[[개인]]"})
+
+
+def test_rename_move_merge_delete(vault, full):
+    vault.ensure_areas()
+    vault.create(full, type="area", title="F회사", properties={"parent": "[[업무]]", "kind": "org"}, sections={})
+    vault.create(full, type="area", title="F팀", properties={"parent": "[[F회사]]"}, sections={})
+    vault.create(full, type="area", title="취미", properties={"parent": "[[개인]]"}, sections={})
+    vault.set_default_area("F회사")
+    _task(vault, full, "F 일", area="F회사")
+    _task(vault, full, "팀 일", area="F팀")
+    no = vault.read("F회사")["number"]
+    # 이름 바꾸기: 파일·링크·기본 소속이 따라가고 예전 이름은 별칭
+    r = vault.rename_area("jspark", "F회사", "G회사")
+    assert r["area"] == "업무/G회사" and r["path"] == "05-areas/G회사.md"
+    g = vault.read("G회사")
+    assert g["number"] == no and "F회사" in g["properties"]["aliases"]
+    assert not (vault.root / "05-areas/F회사.md").exists()
+    assert vault.read("F 일")["area"] == "업무/G회사" and vault.read("팀 일")["area"] == "업무/G회사/F팀"
+    assert vault.areas().default_org() == "G회사"
+    with pytest.raises(NoteError):
+        vault.rename_area("jspark", "업무", "일")
+    with pytest.raises(NoteError):
+        vault.rename_area("jspark", "G회사", "A사")  # 다른 노트 이름
+    # 옮기기: 자기 하위로는 안 됨
+    with pytest.raises(NoteError):
+        vault.move_area("jspark", "G회사", "F팀")
+    vault.move_area("jspark", "F팀", "업무")
+    assert vault.read("팀 일")["area"] == "업무/F팀"
+    # 합치기: 노트가 옮겨 가고 영역 노트는 휴지통
+    r = vault.merge_area("jspark", "F팀", "G회사")
+    assert r["notes_updated"] == 1 and vault.read("팀 일")["area"] == "업무/G회사"
+    assert vault.areas().node("F팀") is None and "F팀" in vault.read("G회사")["properties"]["aliases"]
+    assert any(t["title"] == "F팀" for t in vault.trash())
+    # 지우기: 노트는 바로 위로, 기본 소속은 업무 아래 소속이 아니면 비운다
+    r = vault.delete_area("jspark", "G회사")
+    assert vault.read("F 일")["area"] == "업무" and vault.read("팀 일")["area"] == "업무"
+    assert vault.area_settings.default == ""
+    with pytest.raises(NoteError):
+        vault.delete_area("jspark", "개인")
+
+
+def test_area_request_flow(vault, full, drafter):
+    from note_server.core import area_requests as ar
+
+    vault.ensure_areas()
+    vault.create(full, type="customer", title="우리회사", properties={}, sections={"개요": "a", "요청·접근 절차": "b"})
+    _task(vault, full, "회사 행사", customer="[[우리회사]]")
+    t = _task(vault, full, "기타 레슨")  # 검증된 노트(사람이 씀)
+    # 문제가 있으면 요청 전체를 받지 않는다(변경 번호와 함께)
+    with pytest.raises(NoteError) as e:
+        ar.new_request(vault, drafter.name, "", [{"op": "create", "name": "H회사", "parent": "없는곳"},
+                                                 {"op": "delete", "area": "업무"}, {"op": "fly"}], "x")
+    probs = e.value.details["problems"]
+    assert [x["change"] for x in probs] == [1, 2, 3]
+    # 앞 변경을 뒤에서 쓸 수 있다
+    req = ar.new_request(vault, drafter.name, "Claude", [
+        {"op": "convert", "customer": "우리회사", "parent": "업무"},
+        {"op": "default", "area": "우리회사"},
+        {"op": "create", "name": "moon", "parent": "[[업무]]", "kind": "org", "aliases": ["달"]},
+        {"op": "create", "name": "취미", "parent": "개인"},
+        {"op": "create", "name": "기타연주", "parent": "취미"},
+        {"op": "set_area", "notes": [t["path"]], "area": "기타연주"},
+        {"op": "rename", "area": "moon", "to": "moonline"},
+    ], "통화 결과 반영")
+    assert req["status"] == "pending" and vault.area_requests.pending()
+    assert vault.areas().node("moon") is None  # 아직 안 바뀜
+    # 마지막 이름 바꾸기만 빼고 반영
+    res = ar.decide(vault, "jspark", req["id"], [0, 1, 2, 3, 4, 5], "이름은 그대로")
+    assert res["status"] == "applied" and res["applied"] == 6 and res["failed"] == 0
+    assert vault.areas().default_org() == "우리회사"
+    assert vault.read("회사 행사")["area"] == "업무/우리회사"
+    assert vault.areas().path_of("moon") == "업무/moon"
+    assert vault.read("기타 레슨")["area"] == "개인/취미/기타연주"
+    done = vault.area_requests.get(req["id"])
+    assert [o["state"] for o in done["ops"]][-1] == "rejected" and done["comment"] == "이름은 그대로"
+    assert not vault.area_requests.pending()
+    with pytest.raises(NoteError):
+        ar.decide(vault, "jspark", req["id"], [6])
+    # 전부 반려
+    r2 = ar.new_request(vault, drafter.name, "", [{"op": "close", "area": "moon"}], "안 씀")
+    ar.decide(vault, "jspark", r2["id"], None, "아직 씀")
+    assert vault.area_requests.get(r2["id"])["status"] == "rejected" and not vault.areas().is_past("moon")
+
+
+def test_area_request_review_page(vault, full, drafter, tmp_path):
+    import re
+
+    from note_server.core import area_requests as ar
+
+    from .test_review import PW, _client
+
+    vault.ensure_areas()
+    req = ar.new_request(vault, drafter.name, "Claude", [
+        {"op": "create", "name": "J회사", "parent": "업무", "kind": "org"},
+        {"op": "default", "area": "J회사"},
+    ], "새 소속")
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/review"})
+    s = c.get("/review").text
+    assert "영역 변경 요청 1건" in s and f"/review/areas?id={req['id']}" in s
+    d = c.get(f"/review/areas?id={req['id']}").text
+    assert "영역 만들기: 업무/J회사" in d and "기본 소속: J회사" in d and "새 소속" in d
+    csrf = re.search(r'name="csrf" value="([^"]+)"', d).group(1)
+    r = c.post("/review/areas", data={"csrf": csrf, "id": req["id"], "action": "apply", "pick": ["0", "1"]})
+    assert "영역 변경을 반영했어요" in r.text
+    assert vault.areas().default_org() == "J회사"
+    assert "반영함" in c.get(f"/review/areas?id={req['id']}").text
+
