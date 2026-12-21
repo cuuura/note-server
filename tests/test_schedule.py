@@ -163,3 +163,14 @@ def test_update_task_link_fields_progress_line(vault, full):
     assert n["properties"]["related"] == ["[[데이터베이스]]"]
     log = n["body"].split("## 진행 기록", 1)[1]
     assert "[[" not in log and "area: 업무 → 개인" in log and "related: None → 데이터베이스" in log
+
+
+
+def test_ai_changes_verified_task_area(vault, full, drafter):
+    """검증된 일정도 AI가 영역을 승인 없이 바로 바꾼다(2026-12-21 사용자 결정)."""
+    vault.ensure_areas()
+    r = vault.create(full, type="task", title="검증 일정", properties={"due": "2026-12-30"}, sections={"내용": "x"})
+    vault.review("me", path=r["path"], base_hash=vault.read(r["path"])["version"], action="approve")
+    assert vault.read(r["path"])["properties"]["status"] == "verified"
+    assert vault.update_task(drafter, task=r["path"], extra={"area": "개인"})["ok"]
+    assert vault.read(r["path"])["properties"]["area"] == "[[개인]]"

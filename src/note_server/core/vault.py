@@ -44,6 +44,7 @@ from .schedule import (
 )
 from .schema import (
     AGENT_PROPS,
+    AREAS,
     DATE_PROPS,
     EMBEDS,
     INBOX,
@@ -849,11 +850,20 @@ class Vault:
             return
         if note.properties.get("type") == "task":
             return  # 일정은 진행 상황이라 update_task처럼 draft 등급이면 지울 수 있다
+        if note.properties.get("type") == "area" or rel.startswith(AREAS + "/"):
+            raise NoteError("forbidden", "영역 노트는 AI가 지울 수 없습니다.",
+                            fix="영역 정리는 사용자에게 웹 설정 화면의 '영역'에서 하도록 안내하세요.")
         if note.properties.get("status") == "verified":
             raise NoteError(
                 "verified_note", "검증된(verified) 노트는 AI가 지울 수 없습니다.",
                 fix="사용자에게 웹 노트 화면의 '삭제' 버튼으로 지우라고 안내하세요. 내용이 틀린 노트면 "
                     "propose_edit로 status='outdated'를 제안할 수 있습니다.",
+            )
+        if note.properties.get("author") != agent.name:
+            raise NoteError(
+                "forbidden", "AI는 자기가 만든 노트(와 일정)만 지울 수 있습니다.",
+                fix="사용자에게 웹 노트 화면의 '삭제' 버튼으로 지우라고 안내하세요. 내용이 틀린 노트면 "
+                    "status='outdated'로 바꾸도록 알리세요.",
             )
 
     def delete(self, agent: Agent, *, note: str, base_hash: str | None = None, reason: str = "") -> dict[str, Any]:
@@ -1434,10 +1444,7 @@ class Vault:
             if base_hash and base_hash != version_hash(full.read_bytes()):
                 raise NoteError("conflict", "그사이 다른 곳(에이전트 등)에서 이 일정이 바뀌었습니다.",
                                 fix="다시 열어 바뀐 내용을 확인한 뒤 고치세요.")
-            if ("area" in changes and agent.grade != "full" and note.properties.get("status") == "verified"
-                    and not _same(note.properties.get("area"), changes["area"])):
-                raise NoteError("verified_note", "검증된 일정의 영역은 AI가 바로 바꿀 수 없습니다.",
-                                fix="사용자에게 웹 화면에서 바꾸도록 알려 주세요(영역 변경은 사람이 확인).")
+            # 일정은 진행 상황이라 검증된 일정의 영역도 AI가 승인 없이 바꾼다(2026-12-21 사용자 결정)
             if "category" in changes:
                 cat_errs = self._check_category(changes["category"])
                 if cat_errs:
