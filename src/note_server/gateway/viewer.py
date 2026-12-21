@@ -1216,7 +1216,9 @@ padding:8px 12px 3px!important;position:sticky;top:-4px;background:var(--card)}.
 .combo-none{color:var(--mut)}
 .tform .fbar{margin-top:20px}.tform .sec{margin:22px 0 10px}
 .sched-set .card{margin:0 0 16px;padding:16px 18px;box-shadow:none}.sched-set h3{margin:0 0 10px}.sched-set .row{justify-content:flex-start;gap:8px}
-.sched-set select{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--card);color:inherit;font:inherit}
+.sched-set select,.sched-set input:not([type=checkbox]):not([type=color]):not([type=hidden]):not([type=file]){height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--card);color:inherit;font:inherit;box-sizing:border-box}
+#areas .row{flex-wrap:wrap;align-items:center}#areas .row input[name=name]{flex:1 1 220px;min-width:0}
+#areas .cname{min-width:120px;font-weight:600}#areas td.n{text-align:right}
 .crow{display:flex;gap:8px;align-items:center;margin:0 0 8px}.crow .cdice{padding:4px 8px;min-width:0}.crow input[type=color]{width:46px;padding:2px}
 @media (max-width:760px){.tform .frow{grid-template-columns:1fr}.tform .frow>label{padding:0}.sfilter input[type=search]{flex:1}}
 .cb{margin:14px 0;border-radius:8px;overflow:hidden;background:var(--code-bg)}
