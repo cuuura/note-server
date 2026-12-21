@@ -35,15 +35,7 @@ def area_forms(vault, sid: str) -> str:
         label = EM * x["depth"] + x["name"] + (" (지난 소속)" if x["state"] == "past" else "")
         return f'<option value="{e(x["name"])}"{" selected" if x["name"] == sel else ""}>{e(label)}</option>'
 
-    rows = "".join(
-        f'<tr><td>{EM * x["depth"]}<b>{e(x["name"])}</b>{" ★" if x["default"] else ""}</td>'
-        f'<td>{e(KIND_KO.get(x["kind"], x["kind"]))}</td><td>{e(STATE_KO.get(x["state"], x["state"]))}</td>'
-        f'<td class="n">{x["notes"]}</td><td class="n">{x["notes_with_children"]}</td></tr>'
-        for x in tree)
-    table = ('<div class="card"><h3>영역 나무</h3><table class="ktable"><thead><tr><th>영역</th><th>종류</th><th>상태</th>'
-             '<th>노트</th><th>하위 포함</th></tr></thead><tbody>' + rows + '</tbody></table>'
-             '<p class="tiny">★는 기본 소속이에요. AI가 영역을 정할 단서가 없는 업무 노트를 여기에 넣고 "영역 추정"으로 알려 줘요. '
-             '고객사·프로젝트에 단 영역은 거기 딸린 일지·회의록·일정이 따라가요.</p></div>')
+    table = area_tree(vault, view, tree, csrf, opt)
     parents = "".join(opt(x) for x in tree if x["state"] == "active")
     add = (f'<form {act}><h3>영역 추가</h3>{csrf}'
            '<div class="row"><input name="name" maxlength="80" placeholder="이름 (예: 회사 이름, 기타연주)" required>'
@@ -86,31 +78,97 @@ def area_forms(vault, sid: str) -> str:
                 '<p class="tiny">자기 회사·단체를 고객사로 적어 둔 경우에 써요. 노트가 영역으로 옮겨 가고(번호 그대로), '
                 '그 고객사를 가리키던 노트는 이 소속으로 들어가요.</p></form>')
         cust_block += conv
-    orgs = [x for x in tree if x["name"] not in AREA_ROOTS]
-    close = ""
-    if orgs:
-        close = (f'<form {act}><h3>지난 소속으로 닫기 / 다시 열기</h3>{csrf}<div class="row"><select name="area">'
-                 + "".join(opt(x) for x in orgs)
-                 + '</select><button class="gh" name="action" value="past">지난 소속으로</button>'
-                 '<button class="gh" name="action" value="active">다시 지금 소속으로</button></div>'
-                 '<p class="tiny">지난 소속의 노트는 그대로 남고 찾아볼 수 있어요. AI는 지난 소속에 새로 쓰지 못해요.</p></form>')
-    edit = ""
-    if orgs:
-        edit = (f'<form {act}><h3>영역 고치기</h3>{csrf}<div class="row"><select name="area" aria-label="고칠 영역">'
-                + "".join(opt(x) for x in orgs) + '</select></div>'
-                '<div class="row"><input name="to" maxlength="80" placeholder="새 이름">'
-                '<button class="gh" name="action" value="rename">이름 바꾸기</button></div>'
-                '<div class="row"><select name="target" aria-label="상위·합칠 영역">'
-                + "".join(opt(x) for x in tree) + '</select>'
-                '<button class="gh" name="action" value="move">이 영역 아래로 옮기기</button>'
-                '<button class="gh" name="action" value="merge">이 영역에 합치기</button></div>'
-                '<div class="row"><button class="gh" name="action" value="delete">지우기(노트는 바로 위 영역으로)</button></div>'
-                '<p class="tiny">예전 이름은 별칭으로 남아요. 합치거나 지운 영역 노트는 휴지통으로 가고(30일 안에 되돌리기), '
-                '그 안의 노트는 지우지 않고 옮겨요.</p></form>')
     reqs = vault.area_requests.pending()
     req_note = (f'<p class="flash" role="status">AI가 올린 영역 변경 요청 {len(reqs)}건이 <a href="/review">승인 대기</a>에 있어요.</p>'
                 if reqs else "")
-    return req_note + table + default + add + edit + cust_block + close
+    return req_note + table + default + add + cust_block
+
+
+def area_tree(vault, view, tree: list[dict], csrf: str, opt) -> str:
+    """영역 나무. 손잡이(⠿)를 끌어 다른 영역에 놓으면 그 아래로 옮긴다(마우스·터치).
+    줄마다 '고치기'를 열면 이름 바꾸기·옮기기(끌기 대신)·합치기·지우기·지난 소속으로 닫기를 한다."""
+    e = html.escape
+    rows = []
+    for x in tree:
+        name = x["name"]
+        root = name in AREA_ROOTS
+        below = view.descendants(name)
+        chips = (("" if root else f'<span class="chip">{e(KIND_KO.get(x["kind"], x["kind"]))}</span>')
+                 + ('<span class="chip past">지난 소속</span>' if x["state"] == "past" else "")
+                 + ('<span class="chip star" title="기본 소속">★ 기본 소속</span>' if x["default"] else ""))
+        cnt = f'노트 {x["notes"]}' + (f' · 하위 포함 {x["notes_with_children"]}' if x["notes_with_children"] != x["notes"] else "")
+        edit = ""
+        if not root:
+            targets = "".join(opt(y, x["parent"] or "") for y in tree if y["name"].lower() not in below)
+            into = "".join(opt(y) for y in tree if y["name"].lower() not in below)
+            state_btn = ('<button class="gh" name="action" value="active">다시 지금 소속으로</button>' if x["state"] == "past"
+                         else '<button class="gh" name="action" value="past">지난 소속으로 닫기</button>')
+            edit = (f'<details class="aed"><summary>✎ 고치기</summary>'
+                    f'<form method="post" action="/notes/areas">{csrf}<input type="hidden" name="area" value="{e(name)}">'
+                    f'<div class="row"><input name="to" value="{e(name)}" maxlength="80" aria-label="새 이름">'
+                    '<button class="pri" name="action" value="rename">이름 바꾸기</button></div>'
+                    f'<div class="row"><select name="target" aria-label="상위 영역">{targets}</select>'
+                    '<button class="gh" name="action" value="move">이 아래로 옮기기</button></div>'
+                    f'<div class="row"><select name="into" aria-label="합칠 영역">{into}</select>'
+                    '<button class="gh" name="action" value="merge">여기에 합치기</button></div>'
+                    f'<div class="row">{state_btn}<button class="gh" name="action" value="delete">지우기</button></div>'
+                    '<p class="tiny">예전 이름은 별칭으로 남아요. 합치거나 지우면 노트는 옮겨지고(지우기는 바로 위 영역으로) '
+                    '영역 노트만 휴지통에 가요(30일 안에 되돌리기).</p></form></details>')
+        grip = ('<span class="grip" title="끌어서 다른 영역 위에 놓으면 그 아래로 옮겨요" aria-hidden="true">⠿</span>'
+                if not root else '<span class="grip none" aria-hidden="true"></span>')
+        rows.append(f'<li class="an{" root" if root else ""}" data-name="{e(name)}" data-parent="{e(x["parent"] or "")}" '
+                    f'data-depth="{x["depth"]}" style="--d:{x["depth"]}"><div class="ar">{grip}'
+                    f'<b class="anm">{e(name)}</b>{chips}<span class="acnt">{cnt}</span>{edit}</div></li>')
+    return ('<div class="card"><h3>영역 나무</h3>'
+            '<p class="tiny">⠿ 손잡이를 끌어 다른 영역 위에 놓으면 그 아래로 옮겨요. 이름 바꾸기·합치기·지우기는 줄 끝 ✎에서 해요.</p>'
+            f'<ul class="atree">{"".join(rows)}</ul>'
+            f'<form method="post" action="/notes/areas" id="amove" hidden>{csrf}'
+            '<input type="hidden" name="action" value="move"><input type="hidden" name="area">'
+            '<input type="hidden" name="target"></form>'
+            '<p class="tiny">★ 기본 소속: AI가 영역을 정할 단서가 없는 업무 노트를 여기에 넣고 "영역 추정"으로 알려 줘요. '
+            '고객사·프로젝트에 단 영역은 거기 딸린 일지·회의록·일정이 따라가요.</p></div>')
+
+
+# 영역 나무 끌어 옮기기. 포인터 이벤트라 마우스·터치 둘 다 된다. 자기 자신·자기 하위·지금 상위에는 놓을 수 없다.
+AREAS_JS = r"""
+(() => {
+  const t = document.querySelector('.atree'), f = document.getElementById('amove');
+  if (!t || !f) return;
+  let src = null, ghost = null, over = null;
+  const rows = () => [...t.querySelectorAll('.an')];
+  const bad = (li, s = src) => {
+    if (!li || li === s || li.dataset.name === s.dataset.parent) return true;
+    const all = rows(), i = all.indexOf(s), d = +s.dataset.depth;
+    for (let k = i + 1; k < all.length && +all[k].dataset.depth > d; k++) if (all[k] === li) return true;
+    return false;
+  };
+  const clear = () => { if (over) over.classList.remove('over', 'bad'); over = null; };
+  const move = (e) => {
+    ghost.style.left = (e.clientX + 14) + 'px'; ghost.style.top = (e.clientY + 10) + 'px';
+    const el = document.elementFromPoint(e.clientX, e.clientY), li = el && el.closest('.atree .an');
+    if (li !== over) { clear(); over = li; if (li && li !== src) li.classList.add(bad(li) ? 'bad' : 'over'); }
+  };
+  const end = (ok) => {
+    if (!src) return;
+    const s = src, target = over; ghost.remove(); s.classList.remove('drag'); clear(); src = null;
+    document.body.classList.remove('adragging');
+    if (ok && target && !bad(target, s)) {
+      f.elements.area.value = s.dataset.name; f.elements.target.value = target.dataset.name; f.submit();
+    }
+  };
+  t.addEventListener('pointerdown', (e) => {
+    const g = e.target.closest('.grip'); if (!g || g.classList.contains('none') || e.button > 0) return;
+    e.preventDefault(); src = g.closest('.an'); g.setPointerCapture(e.pointerId);
+    src.classList.add('drag'); document.body.classList.add('adragging');
+    ghost = document.createElement('div'); ghost.className = 'aghost'; ghost.textContent = src.dataset.name;
+    document.body.appendChild(ghost); move(e);
+  });
+  t.addEventListener('pointermove', (e) => { if (src) move(e); });
+  t.addEventListener('pointerup', () => end(true));
+  t.addEventListener('pointercancel', () => end(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') end(false); });
+})();
+"""
 
 
 class AreasPage:
@@ -169,7 +227,7 @@ class AreasPage:
             r = vault.move_area(who, str(form.get("area", "")), str(form.get("target", "")))
             return f"옮김: {r['area']}"
         if action == "merge":
-            r = vault.merge_area(who, str(form.get("area", "")), str(form.get("target", "")))
+            r = vault.merge_area(who, str(form.get("area", "")), str(form.get("into") or form.get("target", "")))
             return f"합침: → {r['into']} (노트 {r['notes_updated']}개 옮김)"
         if action == "delete":
             r = vault.delete_area(who, str(form.get("area", "")))

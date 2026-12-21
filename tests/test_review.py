@@ -130,6 +130,19 @@ def test_verified_note_needs_proposal(vault, full, vault_dir, tmp_path):
     assert log.startswith("me 수정 제안 반영")
 
 
+def test_bulk_apply_proposals(vault, full, vault_dir, tmp_path):
+    path, ver = _verified(vault, full)
+    vault.propose_edit(full, note=path, base_hash=ver, reason="보강", sections={"참고": "한꺼번에 반영"})
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/review").text
+    assert "전체 반영 (1건)" in page
+    r = c.post("/review/bulk", data={"csrf": _csrf(page), "kind": "proposal", "action": "all",
+                                     "all": [vault.pending_proposals()[0].id]})
+    assert "수정 제안 1건 반영했습니다" in r.text
+    assert "한꺼번에 반영" in (vault_dir / path).read_text(encoding="utf-8") and vault.pending_proposals() == []
+
+
 def test_proposal_reject_and_stale(vault, full, vault_dir, tmp_path):
     from note_server.core.errors import NoteError
     from note_server.core.vault import Agent

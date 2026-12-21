@@ -441,7 +441,9 @@ def test_web_tree_groupings(vault_dir, tmp_path):
     for k in ("tv-f", "tv-t", "tv-c", "tv-p"):
         assert f'id="{k}"' in tree
     cust = tree.split('class="tp tp-c"', 1)[1].split('class="tp tp-p"', 1)[0]
-    assert "<span>A사</span>" in cust and "A사 접속 장애" in cust and "지정 안 됨" in cust
+    assert "<span>A사</span>" in cust and "A사 접속 장애" in cust
+    # 허브·참고 자료처럼 고객사에 소속될 필요가 없는 노트는 '지정 안 됨'에 넣지 않는다
+    assert "지정 안 됨" not in cust and "일반 메모" not in cust
     kinds = tree.split('class="tp tp-t"', 1)[1].split('class="tp tp-c"', 1)[0]
     assert "<span>장애</span>" in kinds and "<span>참고</span>" in kinds
     proj = tree.split('class="tp tp-p"', 1)[1]

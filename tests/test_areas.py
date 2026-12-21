@@ -263,3 +263,28 @@ def test_area_request_review_page(vault, full, drafter, tmp_path):
     assert vault.areas().default_org() == "J회사"
     assert "반영함" in c.get(f"/review/areas?id={req['id']}").text
 
+
+
+def test_settings_area_tree(vault, full, tmp_path):
+    import re
+
+    from .test_review import PW, _client
+
+    vault.ensure_areas()
+    vault.create(full, type="area", title="K회사", properties={"parent": "[[업무]]", "kind": "org"}, sections={})
+    vault.create(full, type="area", title="K팀", properties={"parent": "[[K회사]]"}, sections={})
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/notes/settings"})
+    s = c.get("/notes/settings").text
+    csrf = re.search(r'name="csrf" value="([^"]+)"', s).group(1)
+    assert 'class="atree"' in s and 'data-name="K팀"' in s and 'id="amove"' in s and "⠿" in s
+    k = s.split('data-name="K회사"')[1].split("</li>")[0]
+    assert '<option value="K팀"' not in k.split('name="target"')[1].split("</select>")[0]  # 자기 하위로는 못 옮김
+    assert "pointerdown" in c.get("/notes/app.js").text
+    # 끌어 놓기와 같은 요청
+    c.post("/notes/areas", data={"csrf": csrf, "action": "move", "area": "K팀", "target": "개인"})
+    assert vault.areas().path_of("K팀") == "개인/K팀"
+    r = c.post("/notes/areas", data={"csrf": csrf, "action": "rename", "area": "K팀", "to": "L팀"})
+    assert "이름 바꿈" in r.text and vault.areas().node("L팀")
+    c.post("/notes/areas", data={"csrf": csrf, "action": "merge", "area": "L팀", "into": "K회사", "target": "개인"})
+    assert vault.areas().node("L팀") is None and "L팀" in vault.read("K회사")["properties"]["aliases"]

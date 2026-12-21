@@ -60,6 +60,7 @@ from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
 from .obsidian_md import render as md_render
+from .areas_page import AREAS_JS
 from .review import APP_HEAD, COOKIE, TYPE_KO, ReviewApp, _csrf
 from .review import BRAND_ICON as ICON
 
@@ -84,6 +85,9 @@ def _tucked(it: dict) -> bool:
     """정리가 끝난(done) 수집함 노트. 목록·트리·그래프에서는 숨기고, 수집함 화면의 '정리된 노트 보기'로만 본다."""
     return it.get("status") == "done" and it["path"].startswith(INBOX + "/")
 KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 노트"}
+# 노트 목록 '고객사·프로젝트로 묶기'에서 '지정 안 됨'에 넣을 종류. 허브·개념·사람·참고 자료·영역처럼
+# 고객사·프로젝트보다 위에 있어 소속될 필요가 없는 노트(일정 포함)는 빈 칸이어도 넣지 않는다(2026-12-21 사용자 요청).
+BELONGS = {"customer": {"project", "entity"}, "project": {"log", "meeting"}}
 # 그래프 점 색 묶음(CSS 클래스 g-<묶음>)
 FOLDER_GROUP = {AREAS: "hub", NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS: "customer", HUBS: "hub",
                 LOGS: "log", SCHEDULE: "task", INBOX: "inbox", META: "inbox"}
@@ -593,6 +597,7 @@ CATS_JS = r"""
 })();
 """
 APP_JS += SUGGEST_JS + CATS_JS
+APP_JS += AREAS_JS
 
 # 네트워크 우선. 실패(오프라인)할 때만 기기 사본을 보여 준다. 로그인 화면으로 돌려보내진 응답은 저장하지 않는다.
 SW_JS = """'use strict';
@@ -1220,6 +1225,19 @@ padding:8px 12px 3px!important;position:sticky;top:-4px;background:var(--card)}.
 .sched-set select,.sched-set input:not([type=checkbox]):not([type=color]):not([type=hidden]):not([type=file]){height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--card);color:inherit;font:inherit;box-sizing:border-box}
 #areas .row{flex-wrap:wrap;align-items:center}#areas .row input[name=name]{flex:1 1 220px;min-width:0}
 #areas .cname{min-width:120px;font-weight:600}#areas td.n{text-align:right}
+.atree{list-style:none;margin:6px 0 10px;padding:0}.atree .an{margin:0;padding-left:calc(var(--d) * 22px)}
+.atree .ar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 8px;border-radius:8px;border:1px solid transparent}
+.atree .an.over>.ar{border-color:var(--acc);background:var(--soft)}.atree .an.bad>.ar{border-color:#c2410c55;opacity:.6}
+.atree .an.drag>.ar{opacity:.4}.atree .anm{font-weight:600}.atree .acnt{margin-left:auto;font-size:13px;color:var(--mut)}
+.atree .grip{cursor:grab;touch-action:none;user-select:none;color:var(--mut);font-size:18px;width:22px;text-align:center;line-height:1}
+.atree .grip.none{cursor:default}.atree .chip.past{color:#c2410c}.atree .chip.star{color:var(--acc)}
+.atree .aed>summary{cursor:pointer;font-size:13px;color:var(--mut);padding:2px 4px;list-style:none;white-space:nowrap}
+.atree .aed>summary::-webkit-details-marker{display:none}.atree .aed[open]{flex-basis:100%;min-width:0;max-width:100%}.atree .aed form{box-sizing:border-box;max-width:100%}.atree .aed select{max-width:100%;min-width:0}.atree .ar{min-width:0}.atree .aed[open]>summary{color:var(--acc)}
+.atree .aed form{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:6px}.atree .aed .row{margin:0 0 8px}
+.atree .aed input[name=to]{flex:1 1 200px;min-width:0}
+.aghost{position:fixed;z-index:99;pointer-events:none;background:var(--card);border:1px solid var(--acc);border-radius:8px;
+padding:4px 10px;font-weight:600;box-shadow:0 6px 20px #0003}body.adragging{user-select:none;cursor:grabbing}
+.atree .an.root>.ar{background:var(--soft)}
 .crow{display:flex;gap:8px;align-items:center;margin:0 0 8px}.crow .cdice{padding:4px 8px;min-width:0}.crow input[type=color]{width:46px;padding:2px}
 @media (max-width:760px){.tform .frow{grid-template-columns:1fr}.tform .frow>label{padding:0}.sfilter input[type=search]{flex:1}}
 .cb{margin:14px 0;border-radius:8px;overflow:hidden;background:var(--code-bg)}
@@ -1625,7 +1643,7 @@ class Viewer:
                 targets = list(r[key])
                 if r["type"] == own_type:
                     targets.append(r["title"])
-                if not targets:
+                if not targets and (r["type"] or "") in BELONGS[key]:
                     rest.append(r)
                 for t in dict.fromkeys(x.strip() for x in targets if x.strip()):
                     g.setdefault(t.lower(), []).append(r)

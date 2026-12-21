@@ -269,7 +269,7 @@ class ReviewApp:
         head = (f'<div class="phead"><h1 class="title">승인 대기</h1><span class="cnt">{len(all_items) + len(proposals) + len(area_reqs)}건</span></div>'
                 '<p class="lead">에이전트가 쓴 초안이에요. 읽어 보고 승인하면 \'검증됨\'이 되고, 의견을 남기면 에이전트가 고쳐요.</p>')
         notice += self._proposal_notice(request.query_params) + self._area_notice(request.query_params)
-        prop_block = self._area_cards(area_reqs) + self._proposal_cards(proposals)
+        prop_block = self._area_cards(area_reqs) + self._proposal_cards(proposals, sid)
         if not all_items and (proposals or area_reqs):
             return self.ui(request, user, "승인 대기", f'<div class="inner">{head}{notice}{prop_block}</div>', tab="review")
         if not all_items:
@@ -303,20 +303,26 @@ class ReviewApp:
         return self.ui(request, user, "승인 대기", body, tab="review")
 
     @staticmethod
-    def _proposal_cards(items: list) -> str:
+    def _proposal_cards(items: list, sid: str = "") -> str:
         if not items:
             return ""
         cards = "".join(
-            f'<a class="card prop" href="/review/proposal?id={quote(p.id)}"><div class="row"><b>{html.escape(p.title)}</b>'
+            f'<div class="card pick"><input type="checkbox" name="sel" value="{html.escape(p.id)}" '
+            f'aria-label="{html.escape(p.title)} 선택"><input type="hidden" name="all" value="{html.escape(p.id)}">'
+            f'<a class="pk" href="/review/proposal?id={quote(p.id)}"><div class="row"><b>{html.escape(p.title)}</b>'
             f'<span class="pill verified">수정 제안</span></div>'
             f'<div class="sm">{html.escape(_plain(p.reason)[:140])}</div>'
             f'<div class="tiny">{html.escape(p.author + (f" · {p.via}" if p.via else ""))} · {html.escape(p.path.rsplit("/", 1)[0])} · '
-            f'{html.escape(_ago(p.created))}</div></a>'
+            f'{html.escape(_ago(p.created))}</div></a></div>'
             for p in items
         )
+        bar = ('<div class="bulk"><span class="bl">고른 제안을 한 번에 반영할 수 있어요</span>'
+               '<button class="pri" name="action" value="selected">선택한 제안 반영</button>'
+               f'<button class="gh" name="action" value="all">전체 반영 ({len(items)}건)</button></div>')
         return (f'<section class="props-sec"><h2 class="sub">검증된 노트 수정 제안 {len(items)}건</h2>'
                 '<p class="tiny">에이전트가 검증된 노트를 고치자고 제안했어요. 바뀐 부분을 보고 반영하거나 반려하세요.</p>'
-                f'{cards}</section>')
+                f'<form method="post" action="/review/bulk"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                f'<input type="hidden" name="kind" value="proposal">{bar}{cards}</form></section>')
 
     @staticmethod
     def _area_cards(items: list) -> str:
@@ -517,6 +523,15 @@ class ReviewApp:
 
     @staticmethod
     def _bulk_notice(q) -> str:
+        if "pdone" in q:
+            try:
+                done, skip = int(q.get("pdone", "0")), int(q.get("pskip", "0"))
+            except ValueError:
+                return ""
+            msg = f"수정 제안 {done}건 반영했습니다." if done or skip else "선택한 제안이 없습니다."
+            if skip:
+                msg += f" {skip}건은 노트가 바뀌었거나 이미 처리돼 건너뛰었습니다. 열어서 확인해 주세요."
+            return f'<p class="flash" role="status">✓ {html.escape(msg)}</p>'
         try:
             done, skip = int(q.get("done", "-1")), int(q.get("skip", "0"))
         except ValueError:
@@ -541,6 +556,15 @@ class ReviewApp:
         picked = form.getlist("all" if form.get("action") == "all" else "sel")
         vault = self.vault_for(user)
         done = skip = 0
+        if form.get("kind") == "proposal":  # 검증된 노트 수정 제안 여러 개 반영. 노트가 바뀌어 못 얹으면 건너뛴다
+            for pid in dict.fromkeys(map(str, picked)):
+                try:
+                    res = vault.decide_proposal(user.username, pid=pid, action="apply")
+                    done += res.get("state") == "applied"
+                    skip += res.get("state") != "applied"
+                except NoteError:
+                    skip += 1
+            return RedirectResponse(f"/review?pdone={done}&pskip={skip}", status_code=303)
         for item in dict.fromkeys(map(str, picked)):
             version, _, path = item.partition(":")
             if not version or not path:
