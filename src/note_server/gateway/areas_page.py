@@ -51,12 +51,20 @@ def area_forms(vault, sid: str) -> str:
            '<select name="kind" aria-label="종류"><option value="org">소속(회사·단체)</option>'
            '<option value="topic" selected>주제</option></select>'
            '<button class="pri" name="action" value="add">추가</button></div></form>')
-    work = [x for x in tree if view.root_of(x["name"]) == "업무" and x["state"] == "active"]
+    # 기본 소속은 회사·단체(kind=org)만 고른다. 아직 없으면 AI는 '업무'(업무 공통)에 넣는다.
+    orgs_now = [x for x in tree if view.root_of(x["name"]) == "업무" and x["kind"] == "org" and x["state"] == "active"]
     cur = view.default_org() or ""
-    default = (f'<form {act}><h3>기본 소속</h3>{csrf}<div class="row"><select name="area">'
-               + "".join(opt(x, cur) for x in work)
-               + '</select><button class="pri" name="action" value="default">저장</button></div>'
-               '<p class="tiny">이직하면 여기만 새 회사로 바꾸면 돼요.</p></form>')
+    if orgs_now:
+        default = (f'<form {act}><h3>기본 소속</h3>{csrf}<div class="row"><select name="area">'
+                   + ('<option value="" selected>(정하지 않음: 업무 공통에 넣기)</option>'
+                      if cur not in {x["name"] for x in orgs_now} else "")
+                   + "".join(opt(x, cur) for x in orgs_now)
+                   + '</select><button class="pri" name="action" value="default">저장</button></div>'
+                   '<p class="tiny">AI가 어느 소속인지 모를 때 넣는 회사·단체예요. 이직하면 여기만 새 회사로 바꾸면 돼요.</p></form>')
+    else:
+        default = ('<div class="card"><h3>기본 소속</h3><p class="tiny">아직 소속(회사·단체)이 없어요. 아래 '
+                   '\'고객사 노트를 소속으로 바꾸기\'나 \'영역 추가\'(종류: 소속)로 먼저 만들면 여기서 고를 수 있어요. '
+                   '그때까지 AI는 영역을 모르는 업무 노트를 \'업무\'(업무 공통)에 넣어요.</p></div>')
     custs = vault.index.list(folder=CUSTOMERS)
     cust_block = ""
     if custs:
@@ -122,6 +130,9 @@ class AreasPage:
             r = vault.create(Agent(who, "full"), type="area", title=name, properties=props, sections={})
             return f"영역 추가: {r['filled_by_server'].get('area') or name}"
         if action == "default":
+            if not str(form.get("area", "")).strip():
+                vault.area_settings.set(default="")
+                return "기본 소속: 정하지 않음(업무 공통)"
             return "기본 소속: " + vault.set_default_area(str(form.get("area", "")))
         if action == "customers":
             n = 0

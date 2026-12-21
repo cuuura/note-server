@@ -89,6 +89,8 @@ def test_area_rules(vault, full, drafter):
         vault.set_default_area("옛회사")
     with pytest.raises(NoteError):
         vault.set_default_area("개인")
+    with pytest.raises(NoteError):
+        vault.set_default_area("업무")  # 소속(회사·단체)만
     # 고객사 없는 프로젝트는 영역을 받는다(안 주면 기본 소속을 추정으로)
     g = vault.create(full, type="project", title="사내 도구", properties={"state": "active", "period": "2026"},
                      sections={"범위": "a", "대상 서버": "b"})
@@ -131,8 +133,11 @@ def test_settings_page_area_forms(vault, full, tmp_path):
     s = c.get("/notes/settings").text
     csrf = re.search(r'name="csrf" value="([^"]+)"', s).group(1)
     assert 'id="areas"' in s and "영역 나무" in s and "고객사 소속" in s
+    assert "아직 소속(회사·단체)이 없어요" in s  # 소속이 없으면 '업무'를 기본 소속처럼 보이지 않는다
     r = c.post("/notes/areas", data={"csrf": csrf, "action": "add", "name": "D회사", "parent": "업무", "kind": "org"})
     assert "영역 추가" in r.text
+    s = c.get("/notes/settings").text
+    assert "(정하지 않음: 업무 공통에 넣기)" in s and '<option value="업무"' not in s.split("기본 소속")[1].split("</form>")[0]
     c.post("/notes/areas", data={"csrf": csrf, "action": "default", "area": "D회사"})
     assert vault.areas().default_org() == "D회사"
     c.post("/notes/areas", data={"csrf": csrf, "action": "customers", "cust": ["25-customers/A사.md"], "carea": ["D회사"]})

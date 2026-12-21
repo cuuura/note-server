@@ -325,8 +325,8 @@ class Vault:
         """AI가 영역을 못 정한 업무 노트를 넣을 기본 소속. '업무'나 그 아래 지금 영역만."""
         view = self.areas()
         n = self._resolve_area(name)
-        if view.root_of(n) != "업무" or view.is_past(n):
-            raise NoteError("bad_request", "기본 소속은 '업무'나 그 아래의 지금(active) 영역이어야 합니다.")
+        if view.root_of(n) != "업무" or view.node(n).kind != "org" or view.is_past(n):
+            raise NoteError("bad_request", "기본 소속은 '업무' 아래의 지금(active) 회사·단체(kind=org) 영역이어야 합니다.")
         self.area_settings.set(default=n)
         return view.path_of(n)
 
