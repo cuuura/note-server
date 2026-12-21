@@ -79,4 +79,4 @@ def qr_svg(text: str) -> str:
     """QR 코드 SVG(화면에 바로 넣는 조각)."""
     import segno
 
-    return segno.make(text, error="m").svg_inline(scale=5, border=2, dark="#000", light="#fff")
+    return segno.make(text, error="m").svg_inline(border=4, dark="#000", light="#fff", omitsize=True)

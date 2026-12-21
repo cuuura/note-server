@@ -22,7 +22,7 @@ CSS = """<style>
 .sec .st{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;margin-left:6px;vertical-align:1px;
 background:var(--line);color:var(--mut)}.sec .st.on{background:var(--acc);color:var(--acc-fg,#fff)}
 .sec .qrw{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start;margin:10px 0}
-.sec .qrw svg{width:180px;height:180px;border-radius:8px;flex:none}
+.sec .qrw svg{width:200px;height:200px;max-width:100%;border-radius:8px;flex:none;shape-rendering:crispEdges}
 .sec code.key{font-size:15px;letter-spacing:.06em;word-break:break-all}
 .sec .codes{display:grid;grid-template-columns:repeat(2,max-content);gap:6px 24px;font:16px/1.5 ui-monospace,monospace;
 background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:10px 0}
