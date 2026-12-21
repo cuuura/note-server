@@ -32,6 +32,7 @@ class Proposal:
     decided_by: str = ""
     decided: str = ""
     comment: str = ""
+    via: str = ""  # 제안한 AI 앱 이름(사람 계정으로 연결한 경우)
     base_text: str = ""  # 제안할 때의 노트 원문. 그 뒤 노트가 바뀌면 이것을 기준으로 바뀐 점만 다시 얹는다
 
     @classmethod
@@ -43,7 +44,7 @@ class Proposal:
         return self.path.rsplit("/", 1)[-1].removesuffix(".md")
 
     def summary(self) -> dict:
-        out = {"id": self.id, "state": self.state, "author": self.author, "created": self.created,
+        out = {"id": self.id, "state": self.state, "author": self.author, "via": self.via, "created": self.created,
                "reason": self.reason}
         if self.state != "pending":
             out.update({"decided_by": self.decided_by, "decided": self.decided, "comment": self.comment})

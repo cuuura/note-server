@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .actors import AI_OLD, SYSTEM_ACTORS, actor_of, stamp, what_of
 from .checks import check_note, check_title, note_too_large
 from .errors import NoteError, Problems
 from .index import Index
@@ -62,6 +63,12 @@ TRASH_DAYS = 30
 class Agent:
     name: str
     grade: str = "read"
+    via: str = ""  # 사람 계정으로 연결한 AI 앱 이름(Claude·ChatGPT 등). 작성·수정 이력에 남는다
+
+    @property
+    def actor(self) -> str | None:
+        """이력에 남길 '누가'. 서버 정리 작업이면 None."""
+        return actor_of(self.name, self.via)
 
     def require(self, grade: str) -> None:
         if GRADES.index(self.grade) < GRADES.index(grade):
@@ -690,8 +697,14 @@ class Vault:
         body, n = link_known(body, secrets, excluded)
         return head + body, n
 
-    def _write(self, rel: str, full: Path, text: str, agent: Agent, message: str) -> str:
+    def _write(self, rel: str, full: Path, text: str, agent: Agent, message: str, *, actor: str | None = None,
+               trail: str | None = None, stamp_by: bool = True) -> str:
+        """actor: 속성(만든이·고친이)에 남길 '누가'(기본: 에이전트). trail: 커밋 이력에 남길 말(기본: actor).
+        stamp_by=False면 속성은 그대로 둔다(검증·검토 의견처럼 내용을 바꾸지 않는 일)."""
         text = self._numbered_text(rel, full, text)
+        actor = actor or agent.actor
+        if actor and stamp_by and rel.endswith(".md") and not rel.startswith(("80-private/", "90-meta/")):
+            text = stamp(text, actor, created_by=None if full.exists() else actor)
         if not rel.startswith(("80-private/", "90-meta/")):
             text, n = self.link_secrets(text)
             if n:
@@ -707,15 +720,55 @@ class Vault:
             raise
         self.index.update(rel)
         if self.git:
-            self._commit(rel, agent, message)
+            self._commit(rel, agent, message, actor=trail or actor)
         return version_hash(text.encode("utf-8"))
 
-    def _commit(self, rel: str, agent: Agent, message: str) -> None:
+    @staticmethod
+    def _trailer(message: str, actor: str | None) -> str:
+        """커밋 메시지 끝에 'Note-Actor: <누가>' 줄. 이력 화면이 이것으로 AI 앱을 가른다."""
+        actor = (actor or "").replace("\n", " ").strip()
+        return f"{message}\n\nNote-Actor: {actor}" if actor else message
+
+    def history(self, rel: str, limit: int = 30) -> list[dict[str, str]]:
+        """노트의 작성·수정 이력(최근 것부터). 서버 정리 작업(번호·린터 등)은 뺀다.
+        who: 누가(Claude·ChatGPT·사람 계정 이름·'AI(구분 전)'), what: 무엇을, when: ISO 시각."""
+        if not self.git:
+            return []
+        try:
+            rel, _ = self._resolve(self.locate(rel))
+        except NoteError:
+            return []
+        try:
+            out = subprocess.run(
+                ["git", "-C", str(self.root), "log", "--follow", f"-n{max(1, limit) * 3}",
+                 "--format=%aI%x1f%an%x1f%s%x1f%(trailers:key=Note-Actor,valueonly,separator=%x20)%x1e", "--", rel],
+                capture_output=True, text=True, check=True,
+            ).stdout
+        except (subprocess.CalledProcessError, OSError):
+            return []
+        rows: list[dict[str, str]] = []
+        for rec in out.split("\x1e"):
+            parts = rec.strip("\n").split("\x1f")
+            if len(parts) < 4:
+                continue
+            when, author, subject, trailer = (x.strip() for x in parts[:4])
+            if author in SYSTEM_ACTORS and not trailer:
+                continue
+            who = trailer or actor_of(author) or author
+            if not trailer and author.endswith("-ai"):
+                who = AI_OLD  # 사람 계정으로 연결했지만 어느 AI인지 남기기 전 기록
+            rows.append({"when": when, "who": who, "what": what_of(subject), "account": author})
+            if len(rows) >= limit:
+                break
+        return rows
+
+    def _commit(self, rel: str, agent: Agent, message: str, *, actor: str | None = None) -> None:
         env = {**os.environ, "GIT_COMMITTER_NAME": "note-server", "GIT_COMMITTER_EMAIL": "note-server@vault.local"}
         subprocess.run(["git", "-C", str(self.root), "add", "--", rel], check=True, env=env, capture_output=True)
         subprocess.run(
             ["git", "-C", str(self.root), "commit", "-q", "--author",
-             f"{agent.name} <{agent.name}@agent.vault.local>", "-m", message, "--", rel],
+             f"{agent.name} <{agent.name}@agent.vault.local>", "-m", self._trailer(message, actor or agent.actor),
+             "--", rel],
             check=True, env=env, capture_output=True,
         )
 
@@ -760,7 +813,7 @@ class Vault:
     # --- 지우기(휴지통) ---
     # 지운 노트는 볼트의 .note-server/trash/<id>/ 로 옮긴다(git·WebDAV·색인 밖). TRASH_DAYS가 지나면 비운다.
     # 되돌리면 원래 경로·번호 그대로 돌아온다. git 기록에도 지운 커밋·되돌린 커밋이 남는다.
-    def _git_untrack(self, rel: str, author: str, message: str) -> None:
+    def _git_untrack(self, rel: str, author: str, message: str, actor: str | None = None) -> None:
         if not self.git:
             return
         env = {**os.environ, "GIT_COMMITTER_NAME": "note-server", "GIT_COMMITTER_EMAIL": "note-server@vault.local"}
@@ -770,7 +823,8 @@ class Vault:
             subprocess.run(["git", "-C", str(self.root), "rm", "-q", "--cached", "--", rel],
                            check=True, env=env, capture_output=True)
             subprocess.run(["git", "-C", str(self.root), "commit", "-q", "--author",
-                            f"{author} <{author}@agent.vault.local>", "-m", message, "--", rel],
+                            f"{author} <{author}@agent.vault.local>", "-m",
+                            self._trailer(message, actor or actor_of(author)), "--", rel],
                            check=True, env=env, capture_output=True)
 
     def _check_deletable(self, rel: str, note: Note, agent: Agent) -> None:
@@ -818,7 +872,8 @@ class Vault:
             self.index.update(rel)
             for p in self.proposals.for_note(rel):
                 self.proposals.remove(p.id)
-            self._git_untrack(rel, agent.name, f"삭제: {rel}" + (f" ({meta['reason']})" if meta["reason"] else ""))
+            self._git_untrack(rel, agent.name, f"삭제: {rel}" + (f" ({meta['reason']})" if meta["reason"] else ""),
+                              agent.actor)
         self.purge_trash()
         return {"ok": True, "deleted": rel, "trash_id": tid, "number": meta["number"],
                 "message": f"휴지통으로 옮겼습니다. {TRASH_DAYS}일 안에 restore_note('{tid}')로 되돌릴 수 있습니다."}
@@ -1647,7 +1702,7 @@ class Vault:
                     raise NoteError("not_verified", "검증됨(verified) 노트만 되돌릴 수 있습니다.")
                 note.properties["status"] = "draft"
                 note.properties["updated"] = now
-                version = self._write(rel, full, note.render(), who, f"승인 취소: {rel}")
+                version = self._write(rel, full, note.render(), who, f"승인 취소: {rel}", stamp_by=False)
                 return {"ok": True, "path": rel, "version": version, "status": "draft"}
             if note.properties.get("status") != "draft":
                 raise NoteError("not_draft", "초안(draft)만 검토할 수 있습니다.")
@@ -1668,7 +1723,7 @@ class Vault:
             else:
                 raise NoteError("bad_action", "approve, comment, reopen만 됩니다.")
             note.properties["updated"] = now
-            version = self._write(rel, full, note.render(), who, msg)
+            version = self._write(rel, full, note.render(), who, msg, stamp_by=False)
         return {"ok": True, "path": rel, "version": version, "status": note.properties["status"]}
 
 
@@ -1746,7 +1801,7 @@ class Vault:
             if after == before:
                 raise NoteError("no_change", "제안한 내용이 지금 노트와 같습니다.")
             p = self.proposals.add(Proposal.new(
-                path=rel, author=agent.name, reason=reason, base_version=current, text=after,
+                path=rel, author=agent.name, via=agent.via, reason=reason, base_version=current, text=after,
                 created=self._now().isoformat(timespec="seconds"), base_text=data.decode("utf-8"),
             ))
         return {"ok": True, "proposal": p.id, "path": rel, "state": "pending",
@@ -1826,7 +1881,9 @@ class Vault:
             n.properties["updated"] = now
             self._validate(n)
             reason = p.reason.splitlines()[0][:80]
-            version = self._write(rel, full, n.render(), who, f"수정 제안 반영: {rel} ({p.author}: {reason})")
+            proposer = actor_of(p.author, p.via) or p.author
+            version = self._write(rel, full, n.render(), who, f"수정 제안 반영: {rel} ({proposer}: {reason})",
+                                  actor=proposer, trail=f"{proposer} 제안 → {reviewer} 승인")
             self.proposals.remove(p.id)
             for other in self.proposals.for_note(rel):  # 같은 노트의 다른 대기 제안: 겹치지 않으면 그대로 둔다
                 if other.state == "pending" and self.proposal_target(other)[1] is None:

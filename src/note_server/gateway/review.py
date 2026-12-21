@@ -256,7 +256,7 @@ class ReviewApp:
             f'<a class="card prop" href="/review/proposal?id={quote(p.id)}"><div class="row"><b>{html.escape(p.title)}</b>'
             f'<span class="pill verified">수정 제안</span></div>'
             f'<div class="sm">{html.escape(_plain(p.reason)[:140])}</div>'
-            f'<div class="tiny">{html.escape(p.author)} · {html.escape(p.path.rsplit("/", 1)[0])} · '
+            f'<div class="tiny">{html.escape(p.author + (f" · {p.via}" if p.via else ""))} · {html.escape(p.path.rsplit("/", 1)[0])} · '
             f'{html.escape(_ago(p.created))}</div></a>'
             for p in items
         )
@@ -314,7 +314,7 @@ class ReviewApp:
         after = target if target is not None else p.text
         main = (f'<div class="inner"><a class="crumb" href="/review">← 승인 대기</a>{err}{warn}'
                 f'<h1 class="title">{html.escape(p.title)}</h1>'
-                f'<div class="meta"><span class="pill verified">수정 제안</span><span>{html.escape(p.author)}</span>'
+                f'<div class="meta"><span class="pill verified">수정 제안</span><span>{html.escape(p.author + (f" · {p.via}" if p.via else ""))}</span>'
                 f'<span>{html.escape(_ago(p.created))}</span><span>{html.escape(p.path)}</span></div>'
                 f'<div class="reason"><b>고치는 이유</b><p>{html.escape(p.reason)}</p></div>'
                 f'{risky_box(_parse_body(after)) if p.state == "pending" else ""}'

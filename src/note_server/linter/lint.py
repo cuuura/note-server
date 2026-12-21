@@ -33,7 +33,7 @@ EXCLUDE_PATH = f"{META}/자동 링크 제외어.md"
 PROP_ORDER = (
     "type", "aliases", "tags", "hubs", "applies_to", "related", "project", "customer",
     "state", "period", "date", "end", "due", "owner", "remind", "source", "credentials", "replaced_by",
-    "status", "author", "created", "updated",
+    "status", "author", "created", "updated", "created_by", "updated_by",
 )
 LIST_PROPS = ("aliases", "tags", "hubs", "applies_to", "related")
 SKIP_FOLDERS = {INBOX, PRIVATE, META}

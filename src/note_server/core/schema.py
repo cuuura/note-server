@@ -151,7 +151,7 @@ TASK_TEXT_PROPS = {"priority": 0, "category": 30, "condition": 500, "done_check"
 MAX_TASK_LINKS = 10
 
 # 서버만 쓰는 속성
-SERVER_PROPS = {"type", "status", "created", "updated", "author", "completed", "number"}
+SERVER_PROPS = {"type", "status", "created", "updated", "author", "completed", "number", "created_by", "updated_by"}
 # 에이전트가 쓸 수 있는 속성 (종류와 무관)
 AGENT_PROPS = {
     "summary", "aliases", "tags", "hubs", "applies_to", "related", "source",
@@ -163,7 +163,7 @@ ALL_PROPS = SERVER_PROPS | AGENT_PROPS
 # 날짜·작성자·상태는 링크로 만들지 않는다
 NO_LINK_PROPS = {"kind", "summary", "date", "end", "due", "remind", "period", "state", "credentials", "tags", "aliases",
                  "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated",
-                 "completed", "number"}
+                 "completed", "number", "created_by", "updated_by"}
 
 
 # 서버가 노트 맨 앞에 넣는 Bases 뷰 (90-meta/*.base). 목록은 손으로 쓰지 않는다.

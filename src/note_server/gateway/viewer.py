@@ -738,6 +738,10 @@ details.props{margin:20px 0;border:1px solid var(--line);border-radius:10px;back
 details.props summary{padding:10px 16px;font-size:13px;font-weight:500;cursor:pointer}
 details.props dl{display:grid;grid-template-columns:110px 1fr;gap:6px 16px;margin:0;padding:4px 16px 14px;font-size:14px}
 details.props dt{color:var(--mut)}details.props dd{margin:0;overflow-wrap:anywhere}
+details.hist table{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 6px}
+details.hist th,details.hist td{text-align:left;padding:6px 16px;border-top:1px solid var(--line);vertical-align:top}
+details.hist th{color:var(--mut);font-weight:500}details.hist td.hw{white-space:nowrap;color:var(--mut)}
+details.hist .who{white-space:nowrap}
 .body{font-size:16px;line-height:1.8;overflow-wrap:anywhere}.body h1,.body h2{font-size:22px;margin:28px 0 8px}
 .body h3{font-size:18px;margin:22px 0 6px}.body p{margin:0 0 14px}
 .body pre{background:var(--code-bg);color:var(--code-fg);padding:14px 16px;border-radius:8px;overflow-x:auto;font-size:13px}
@@ -1230,7 +1234,8 @@ PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "
            "owner": "담당", "due": "기한", "date": "날짜", "end": "끝", "state": "상태", "author": "작성",
            "priority": "중요도", "category": "구분", "links": "링크", "internal_due": "내부 마감",
            "condition": "마감 조건", "done_check": "완료 확인 문구", "due_basis": "마감 근거", "estimated": "추정 기한",
-           "number": "번호", "completed": "완료 시각", "remind": "알림"}
+           "number": "번호", "completed": "완료 시각", "remind": "알림",
+           "created_by": "만든이", "updated_by": "고친이"}
 # 일정 속성 값의 한국어 표시
 TASK_VALUE_KO = {
     "state": {"todo": "할 일", "doing": "진행 중", "done": "끝남", "hold": "보류"},
@@ -1932,7 +1937,7 @@ class Viewer:
                 f'<h1 class="title">{no_html}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{sens}'
                 + (f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
                    if props else "")
-                + f'<article class="body">{rendered}</article></div>')
+                + f'<article class="body">{rendered}</article>{self._history_html(vault, path)}</div>')
         # 오른쪽: 연결 그래프(PC), 목차, 백링크
         g = self._subgraph(user, vault, path, depth=1)
         toc_html = "".join(f'<a class="l{lv}" href="#{hid}">{html.escape(tx)}</a>' for lv, hid, tx in toc if lv <= 3)
@@ -1956,6 +1961,43 @@ class Viewer:
                  f'<a href="/notes/graph?{nq}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
         return self._shell(request, user, data["title"], main, left=self._tree(vault, current=path), right=right,
                            mhead=mhead)
+
+    def _who_html(self, who: str, cache: dict[str, str]) -> str:
+        """이력의 '누가': 사람 계정이면 👤 화면 이름, 아니면 🤖 AI 앱 이름."""
+        if who not in cache:
+            u = None
+            try:
+                u = self.r.accounts.get_user(who) if getattr(self.r, "accounts", None) else None
+            except Exception:  # noqa: BLE001 - 이력 표시는 계정 조회가 안 돼도 보여 준다
+                u = None
+            if u is not None and u.reviewer:
+                cache[who] = f'<span class="who human" title="사람">👤 {html.escape(u.display)}</span>'
+            else:
+                cache[who] = f'<span class="who ai" title="AI">🤖 {html.escape(who)}</span>'
+        return cache[who]
+
+    def _history_html(self, vault, path: str) -> str:
+        """노트 아래 '작성·수정 이력' 표. 서버가 git 기록에서 만든다(노트 본문에는 넣지 않는다)."""
+        if path.startswith(PRIVATE + "/"):
+            return ""
+        rows = vault.history(path)
+        if not rows:
+            return ""
+        cache: dict[str, str] = {}
+        trs = []
+        for r in rows:
+            who = r["who"]
+            if " 제안 → " in who and who.endswith(" 승인"):
+                a, b = who[: -len(" 승인")].split(" 제안 → ", 1)
+                who_html = f'{self._who_html(a, cache)} 제안 → {self._who_html(b, cache)} 승인'
+            else:
+                who_html = self._who_html(who, cache)
+            w = r["when"]
+            when = f"{w[:10].replace('-', '.')} {w[11:16]}" if len(w) >= 16 else html.escape(w)
+            trs.append(f'<tr><td class="hw">{when}</td><td>{who_html}</td><td>{html.escape(r["what"])}</td></tr>')
+        return (f'<details class="props hist"><summary>작성·수정 이력 {len(rows)}</summary>'
+                '<table><thead><tr><th>언제</th><th>누가</th><th>무엇</th></tr></thead><tbody>'
+                + "".join(trs) + "</tbody></table></details>")
 
     # --- 내보내기(MD 파일·복사)와 공개 링크 ---
     def _shares(self, vault) -> Shares:

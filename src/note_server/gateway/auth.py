@@ -15,6 +15,7 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 
 from ..config import Settings
+from ..core.actors import account_ai, ai_app
 from ..core.errors import NoteError
 from ..core.vault import GRADES, Agent
 
@@ -99,6 +100,12 @@ class QueryKeyMiddleware:
         await self.app(scope, receive, send)
 
 
+def client_app(accounts, client_id: str | None) -> str:
+    """토큰을 받은 AI 앱이 연결할 때 등록한 이름(client_name)으로 'Claude'·'ChatGPT' 같은 앱 이름."""
+    info = accounts.load_client(client_id) if accounts and client_id else None
+    return ai_app((info or {}).get("client_name"))
+
+
 def current_agent(settings: Settings, accounts=None) -> Agent:
     return current_identity(settings, accounts)[0]
 
@@ -115,8 +122,8 @@ def current_identity(settings: Settings, accounts=None) -> tuple[Agent, str]:
         if user is None or user.disabled:
             raise NoteError("unauthenticated", "계정이 없거나 꺼져 있습니다.")
         if user.reviewer:  # 사람 계정으로 연결한 AI: 따로 정한 등급과 이름(<에이전트>-ai)
-            return Agent(user.ai_name, user.mcp_grade), user.space
-        return Agent(user.agent, user.grade), user.space
+            return Agent(user.ai_name, user.mcp_grade, via=client_app(accounts, token.client_id)), user.space
+        return Agent(user.agent, user.grade, via=account_ai(user.agent)), user.space
     claims = dict(token.claims or {})
     if settings.auth_mode == "token":
         name, _, space = claims["note_agent"].partition("@")
