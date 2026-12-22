@@ -72,6 +72,15 @@ _RRN = re.compile(r"(?<!\d)\d{6}-?[1-8]\d{6}(?!\d)")
 _PHONE = re.compile(r"(?<!\d)(?:01[016789]|0[2-6]\d?)-?\d{3,4}-?\d{4}(?!\d)")
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[A-Za-z0-9가-힣-]+(?:\.[A-Za-z0-9-]+)+")
 
+CONTACT_KINDS = frozenset({"phone", "email"})  # 연락처. 공간 설정으로 일반 노트에 그대로 둘 수 있다
+
+
+def is_contact(value: str) -> bool:
+    """값 전체가 전화번호나 이메일인가."""
+    v = value.strip()
+    return bool(_EMAIL.fullmatch(v) or _PHONE.fullmatch(re.sub(r"[\s.()-]", "", v)))
+
+
 # 버전 번호나 예시로 흔한 값은 IP로 보지 않는다
 _IP_ALLOW = {"0.0.0.0", "127.0.0.1", "255.255.255.255", "255.255.255.0"}
 

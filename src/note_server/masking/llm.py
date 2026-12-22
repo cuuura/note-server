@@ -56,9 +56,12 @@ def find_prompt(off: set[str] | frozenset[str] = frozenset(), extra: str = "") -
     """공간 설정(끈 종류, 추가 지시)을 반영한 검사 지시문. 둘 다 없으면 FIND_PROMPT 그대로."""
     head, _, tail = FIND_PROMPT.rpartition("텍스트:\n")
     add = ""
+    contact = "contact" in off
     off = [k for k in FIND_KINDS if k in off]
     if off:
         add += "이 공간에서는 다음 종류를 뽑지 마라: " + ", ".join(_KIND_NAME.get(k, k) for k in off) + "\n"
+    if contact:
+        add += "전화번호와 이메일 주소는 뽑지 마라(말로 불러 준 것도).\n"
     extra = (extra or "").strip()
     if extra:
         add += ("이 공간의 추가 지침(위 규칙과 부딪히면 이 지침을 따르되, 비밀번호·키는 늘 뽑는다):\n"

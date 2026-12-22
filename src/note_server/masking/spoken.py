@@ -36,6 +36,11 @@ _PHONE = re.compile(rf"(?<!\w)공일{_D}[\s,-]*{_D}{{3,4}}[\s,-]*{_D}{{4}}(?={EN
                     r"|(?<!\d)01[016789][ .]\d{3,4}[ .]\d{4}(?!\d)")
 
 
+def spoken_phone(text: str) -> bool:
+    """이 글 전체가 말로 부른 휴대전화 번호인가."""
+    return bool(_PHONE.fullmatch(text.strip()))
+
+
 def spoken_spans(text: str) -> list[tuple[int, int, str]]:
     """(시작, 끝, 종류) 목록. 종류는 password·account·ip·id."""
     out = [(m.start(), m.end(), "ip") for m in _IP.finditer(text)]

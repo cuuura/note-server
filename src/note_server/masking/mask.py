@@ -1,7 +1,8 @@
 """원본 텍스트 가리기. 입력 처리기(수집)가 쓴다.
 
-가리는 것: IP, 계정 ID, 비밀번호(접속 문자열·개인키 포함), 고유식별정보(주민번호·사번·전화·이메일),
+가리는 것: IP, 계정 ID, 비밀번호(접속 문자열·개인키 포함), 고유식별정보(주민번호·사번),
 사용자가 올린 핵심 로직. 서버명(호스트)·경로·DB 이름(SID)은 가리지 않는다.
+전화번호·이메일은 공간 설정(off_kinds의 contact)에 따른다. 기본은 가리지 않는다.
 
 1. 사전 대조: 80-private 비밀 노트에 적힌 값과 핵심 로직이 나오면 자리표시자로 바꾼다.
 2. 형식 감지: 처음 보는 IP, 비밀번호 줄, 접속 문자열, 개인키, 주민번호, 전화, 이메일도 자리표시자로 바꾼다.
@@ -32,10 +33,11 @@ from .detect import (
     _PHONE,
     _RRN,
     _is_ip,
+    is_contact,
     account_value,
     masked_at,
 )
-from .spoken import ENDING, spoken_spans
+from .spoken import ENDING, spoken_phone, spoken_spans
 
 # 비밀 노트 속성으로 적는 종류(마스킹 사전). logic은 노트 본문이 값이다.
 DICT_KINDS = ("ip", "account", "password", "id", "key", "conn")
@@ -153,7 +155,7 @@ class Masker:
     secrets: list[Secret] = field(default_factory=list)
     allow: frozenset[str] | set[str] = frozenset()
     excluded: frozenset[str] | set[str] = frozenset()  # AI가 비밀이 아니라고 뺀 값(norm)
-    off_kinds: frozenset[str] | set[str] = frozenset()  # 공간 설정으로 끈 종류(ip·account·id). 사전 값은 계속 가린다
+    off_kinds: frozenset[str] | set[str] = frozenset()  # 공간 설정으로 끈 종류(ip·account·contact·id). 사전 값은 계속 가린다
     mapping: dict[str, tuple[str, str]] = field(default_factory=dict)  # "IP-1" -> (종류, 원래 값)
     counts: dict[str, int] = field(default_factory=dict)
 
@@ -180,6 +182,15 @@ class Masker:
 
     def _skip(self, value: str) -> bool:
         return value in self.allow or norm(value) in self.excluded
+
+    def _off(self, kind: str, value: str) -> bool:
+        """공간 설정으로 가리지 않는 값인가. 주민등록번호는 종류를 꺼도 늘 가린다."""
+        if kind == "id":
+            if _RRN.fullmatch(value):
+                return False
+            if is_contact(value) or spoken_phone(value):
+                return "contact" in self.off_kinds
+        return kind in self.off_kinds
 
     def mask(self, text: str) -> str:
         spans: list[tuple[int, int, str, str, bool]] = []  # (시작, 끝, 종류, 값, 사전 여부)
@@ -231,8 +242,7 @@ class Masker:
                     spans.append((m.start(), m.end(), kind, m.group(0), False))
 
         if self.off_kinds:
-            # 주민등록번호는 종류를 꺼도 늘 가린다
-            spans = [sp for sp in spans if sp[4] or sp[2] not in self.off_kinds or _RRN.fullmatch(sp[3])]
+            spans = [sp for sp in spans if sp[4] or not self._off(sp[2], sp[3])]
         # 겹침 정리: 앞선 것, 같은 시작이면 긴 것, 사전 대조 우선
         spans.sort(key=lambda x: (x[0], -(x[1] - x[0]), not x[4]))
         out, pos = [], 0
@@ -263,7 +273,10 @@ class Masker:
     def add(self, text: str, found: dict[str, str]) -> str:
         """로컬 AI가 찾은 값(값 -> 종류)을 긴 것부터 가린다."""
         for value in sorted(found, key=len, reverse=True):
-            if value not in text or self._skip(value) or found[value] in self.off_kinds:
+            if value not in text or self._skip(value) or self._off(found[value], value):
+                continue
+            # 계정으로 적힌 이메일은 규칙이 이미 가렸다. 남은 것을 AI가 계정이라 해도 연락처로 본다
+            if found[value] == "account" and "contact" in self.off_kinds and is_contact(value):
                 continue
             kind = found[value]
             # 짧은 값(계정 sa 등)이 다른 낱말 속에서 바뀌지 않게 낱말 경계에서만 바꾼다

@@ -131,7 +131,12 @@ def test_export_and_public_share(vault, full, tmp_path):
     assert c.get("/notes/export", params={"path": r["path"]}).status_code == 401
     c.post("/review/login", data={"username": "me", "password": PW})
     page = c.get("/notes/view", params={"path": r["path"]}).text
-    assert "내보내기" in page and "공개 링크 만들기" in page
+    assert "내보내기" in page and "공개 링크 만들기" in page and "data-sens" not in page
+    note = vault.read(r["path"])
+    vault.edit_body(full, path=r["path"], base_hash=note["version"], base=note["body"],
+                    body=note["body"] + "\n\n담당 010-1234-5678")
+    page = c.get("/notes/view", params={"path": r["path"]}).text
+    assert 'data-sens="전화번호 1곳"' in page and "민감 정보로 보이는 값" not in page  # 노트엔 경고 없고 공개할 때만 확인
     md = c.get("/notes/export", params={"path": r["path"]})
     assert md.status_code == 200 and md.text.startswith("---") and "attachment" in md.headers["content-disposition"]
     cp = c.get("/notes/export", params={"path": r["path"], "as": "copy"})

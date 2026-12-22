@@ -434,7 +434,7 @@ class AdminPage:
                                 allow=parse_allow(str(form.get("allow", ""))),
                                 ai_extra=str(form.get("ai_extra", "")),
                                 logic_judge=form.get("logic_judge") == "1", ai_find=form.get("ai_find") == "1")
-                return self._space_back(name, ok="필터를 저장했어요. 다음 수집부터 적용돼요.")
+                return self._space_back(name, ok="필터를 저장했어요. 다음 수집부터 적용돼요. 연락처 설정은 AI 작성 규정과 민감 정보 경고에도 반영돼요.")
             if action == "guide":
                 prof.set_guide(preset=str(form.get("preset", "work")), extra=str(form.get("extra", "")))
                 return self._space_back(name, ok="작성 요령을 저장했어요. AI 앱이 get_guidelines를 다시 읽으면 반영돼요.")

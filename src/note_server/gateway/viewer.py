@@ -2115,7 +2115,7 @@ class Viewer:
                    if self._editable(path) else "")
                 + (f'<a class="gh" href="/collect/recheck?{nq}" title="원본을 로컬 AI로 다시 검사">AI 재검토</a>'
                    f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if path.startswith(INBOX + "/") else "")
-                + self._export_menu(request, vault, path)
+                + self._export_menu(request, vault, path, data["body"])
                 + f'<a class="gh delx" href="/notes/delete?{nq}">삭제</a>')
         no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
                    if data.get("number") else "")
@@ -2236,7 +2236,9 @@ class Viewer:
             return ""
         return f"{d.year}. {d.month}. {d.day}. {d:%H:%M}까지"
 
-    def _export_menu(self, request: Request, vault, path: str) -> str:
+    def _export_menu(self, request: Request, vault, path: str, body: str) -> str:
+        kinds = vault.sensitive_kinds(body, contacts=True)  # 밖에 공개하기 전에 확인받을 값
+        warn = f' data-sens="{html.escape(sensitive_summary(kinds))}"' if kinds else ""
         nq = ref_q(vault, path)
         sid = request.cookies.get(COOKIE, "")
         links = self._shares(vault).load()
@@ -2248,7 +2250,7 @@ class Viewer:
         cur = 0 if tok and not links[tok].get("expires") else DEFAULT_DAYS
         opts = "".join(f'<option value="{d}"{" selected" if d == cur else ""}>{label[d]}</option>'
                        for d in DAY_CHOICES)
-        return (f'<details class="expx" data-path="{html.escape(path)}" data-csrf="{_csrf(sid)}">'
+        return (f'<details class="expx" data-path="{html.escape(path)}" data-csrf="{_csrf(sid)}"{warn}>'
                 '<summary class="gh">내보내기</summary><div class="pop" role="menu">'
                 f'<a href="/notes/export?{nq}" download role="menuitem">MD 파일로 받기</a>'
                 f'<button type="button" class="ex-copy" data-src="/notes/export?{nq}&amp;as=copy" role="menuitem">'
@@ -3800,6 +3802,7 @@ VIEWER_JS = r"""'use strict';
         .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || '실패'); return j; }));
     }
     on.addEventListener('click', () => {
+      if (box.dataset.sens && !confirm('이 노트에 ' + box.dataset.sens + '이 들어 있어요. 링크를 아는 사람은 누구나 볼 수 있어요. 그래도 공개할까요?')) return;
       const req = call(true);
       req.then(j => { show(j.url); until.textContent = j.until || ''; }, e => say(e.message));
       copyFrom(req.then(j => j.url)).then(() => say('링크를 만들고 복사했어요.'),

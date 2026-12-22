@@ -176,7 +176,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         names["default_area"] = view.path_of(view.default_org())
         names["customers_by_area"] = {k: sorted(v)[:200] for k, v in sorted(by_area.items())}
         g = vault.profile.load().guide
-        return guidelines(None, names, g.preset, g.extra)
+        return guidelines(None, names, g.preset, g.extra, vault.profile.contact_allowed())
 
     @tool
     def search(

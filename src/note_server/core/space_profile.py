@@ -5,7 +5,8 @@
 파일이 없으면 지금까지와 같은 동작(업무용 작성 요령, 모든 종류 가리기)이다.
 
 필터
-- off_kinds: 끌 수 있는 종류(ip, account, id) 중 이 공간에서 가리지 않을 것.
+- off_kinds: 끌 수 있는 종류(ip, account, contact, id) 중 이 공간에서 가리지 않을 것.
+  contact(전화번호·이메일)는 기본이 '가리지 않음'이라 파일에는 mask_contact로 따로 적는다(없으면 false).
   비밀번호·키·접속 문자열·주민등록번호는 끌 수 없다. 비밀 노트 사전에 이미 있는 값은 종류와 상관없이 계속 가린다.
 - allow: 가리지 않을 값(서버 전체 NOTE_MASK_ALLOW에 더해진다).
 - ai_extra: 로컬 AI 검사기에 덧붙일 지시(예: "회사 사내 코드 ABC-로 시작하는 값도 계정으로 본다").
@@ -28,8 +29,10 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-OPTIONAL_KINDS = ("ip", "account", "id")  # 공간별로 끌 수 있는 종류
-KIND_KO = {"ip": "IP 주소", "account": "계정명·로그인 ID", "id": "개인 연락처·식별 번호(전화번호·이메일·사번 등, 주민번호는 늘 가림)"}
+OPTIONAL_KINDS = ("ip", "account", "contact", "id")  # 공간별로 끌 수 있는 종류
+DEFAULT_OFF = frozenset({"contact"})  # 따로 켜지 않으면 가리지 않는 종류
+KIND_KO = {"ip": "IP 주소", "account": "계정명·로그인 ID", "contact": "연락처(전화번호·이메일)",
+           "id": "식별 번호(사번·학번 등, 주민번호는 늘 가림)"}
 PRESETS = {"work": "업무용", "personal": "개인·일상용"}
 MAX_ALLOW = 200
 MAX_TEXT = 4000
@@ -37,7 +40,7 @@ MAX_TEXT = 4000
 
 @dataclass(frozen=True)
 class FilterPolicy:
-    off_kinds: frozenset[str] = frozenset()
+    off_kinds: frozenset[str] = DEFAULT_OFF
     allow: frozenset[str] = frozenset()
     ai_extra: str = ""
     logic_judge: bool = True
@@ -91,7 +94,9 @@ class SpaceProfile:
         d = self._raw()
         f = d.get("filter") if isinstance(d.get("filter"), dict) else {}
         g = d.get("guide") if isinstance(d.get("guide"), dict) else {}
-        off = frozenset(k for k in (f.get("off_kinds") or []) if k in OPTIONAL_KINDS)
+        off = frozenset(k for k in (f.get("off_kinds") or []) if k in OPTIONAL_KINDS and k != "contact")
+        if f.get("mask_contact") is not True:
+            off |= {"contact"}
         allow = frozenset(str(v) for v in (f.get("allow") or []) if str(v).strip())
         preset = g.get("preset") if g.get("preset") in PRESETS else "work"
         from .checks import IGNORABLE_RULES
@@ -105,18 +110,25 @@ class SpaceProfile:
             ignore,
         )
 
-    def ignored_rules(self) -> frozenset[str]:
-        """저장할 때마다 부르므로 파일이 바뀐 때만 다시 읽는다."""
+    def current(self) -> Profile:
+        """저장·점검 때마다 부르므로 파일이 바뀐 때만 다시 읽는다."""
         try:
             m = self.path.stat().st_mtime_ns
         except OSError:
-            return frozenset()
-        cached = getattr(self, "_ign", None)
+            return Profile()
+        cached = getattr(self, "_cached", None)
         if cached and cached[0] == m:
             return cached[1]
-        v = self.load().ignore_rules
-        self._ign = (m, v)
+        v = self.load()
+        self._cached = (m, v)
         return v
+
+    def ignored_rules(self) -> frozenset[str]:
+        return self.current().ignore_rules
+
+    def contact_allowed(self) -> bool:
+        """전화번호·이메일을 일반 노트에 그대로 적어도 되는 공간인가."""
+        return "contact" in self.current().filter.off_kinds
 
     def set_ignore(self, codes: list[str]) -> frozenset[str]:
         from .checks import IGNORABLE_RULES
@@ -144,7 +156,8 @@ class SpaceProfile:
         if len(allow) > MAX_ALLOW:
             raise ValueError(f"가리지 않을 값은 {MAX_ALLOW}개까지입니다.")
         d = self._raw()
-        d["filter"] = {"off_kinds": sorted(set(off_kinds)), "allow": list(allow),
+        d["filter"] = {"off_kinds": sorted(set(off_kinds) - {"contact"}), "mask_contact": "contact" not in off_kinds,
+                       "allow": list(allow),
                        "ai_extra": _clean_text(ai_extra), "logic_judge": bool(logic_judge), "ai_find": bool(ai_find)}
         self._save(d)
         return self.load().filter

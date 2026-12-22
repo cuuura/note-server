@@ -220,6 +220,7 @@ def check_note(
     *,
     folder_titles: FolderTitles,
     mask_allow: frozenset[str] = frozenset(),
+    sensitive_skip: frozenset[str] = frozenset(),
 ) -> list[NoteError]:
     errs: list[NoteError] = []
     pr = note.properties
@@ -324,7 +325,7 @@ def check_note(
         errs.append(NoteError("link_not_allowed", "날짜는 링크로 만들지 않습니다.", details={"links": date_links}))
 
     # 민감 정보
-    found = detect(note.render(), allow=mask_allow)
+    found = [f for f in detect(note.render(), allow=mask_allow) if f.kind not in sensitive_skip]
     if found:
         errs.append(NoteError(
             "sensitive_content",

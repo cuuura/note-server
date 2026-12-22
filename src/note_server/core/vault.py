@@ -776,12 +776,22 @@ class Vault:
         known = self._known_hashes()
         return frozenset(self.mask_allow | {x[6:] for x in known if x.startswith("allow:")})
 
-    def sensitive_kinds(self, text: str) -> dict[str, int]:
-        """민감 정보로 보이는 값의 종류별 개수(값은 돌려주지 않는다). 저장은 막지 않을 때 경고로 보인다."""
+    def _sensitive_skip(self) -> frozenset[str]:
+        """이 공간에서 민감 정보로 보지 않는 종류(기본: 전화번호·이메일)."""
+        from ..masking.detect import CONTACT_KINDS
+
+        return CONTACT_KINDS if self.profile.contact_allowed() else frozenset()
+
+    def sensitive_kinds(self, text: str, *, contacts: bool = False) -> dict[str, int]:
+        """민감 정보로 보이는 값의 종류별 개수(값은 돌려주지 않는다). 저장은 막지 않을 때 경고로 보인다.
+        contacts: 허용한 연락처도 센다(노트를 밖에 공개할 때)."""
         from ..masking import detect
 
+        skip = frozenset() if contacts else self._sensitive_skip()
         out: dict[str, int] = {}
         for f in detect(text, allow=self._check_allow()):
+            if f.kind in skip:
+                continue
             out[f.kind] = out.get(f.kind, 0) + 1
         return out
 
@@ -793,7 +803,8 @@ class Vault:
             return [big]
         known = self._known_hashes()
         # 입력 처리기가 비밀이 아니라고 뺀 값(제외 목록)은 형식 검사에서도 통과시킨다
-        errs = check_note(note, folder_titles=self._folder_titles, mask_allow=self._check_allow())
+        errs = check_note(note, folder_titles=self._folder_titles, mask_allow=self._check_allow(),
+                          sensitive_skip=self._sensitive_skip())
         ignored = self.profile.ignored_rules()
         if ignored:
             errs = [e for e in errs if e.code not in ignored]

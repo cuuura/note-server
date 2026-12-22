@@ -124,7 +124,7 @@ TYPES: dict[str, TypeSpec] = {
     ),
     "person": TypeSpec(
         CONCEPTS, (), (),
-        description="업무 관계자. 이름은 실명, 전화번호·이메일은 쓰지 않는다. 회의록 참석자와 요청자는 이 노트로 잇는다.",
+        description="업무 관계자. 이름은 실명. 업무 연락처(전화번호·이메일)를 적을지는 규정의 '민감 정보' 항목을 따른다. 회의록 참석자와 요청자는 이 노트로 잇는다.",
         link_props={"customer": CUSTOMERS},
     ),
 }
