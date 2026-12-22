@@ -56,7 +56,6 @@ from ..core.schema import (
     SEALED_FOLDERS,
 )
 from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, Shares
-from ..core.textfile import AUDIO_EXT
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import _split
@@ -3104,8 +3103,8 @@ class Viewer:
             # 휴대폰 공유 메뉴에 나온다(안드로이드 Chrome으로 설치했을 때). 받는 쪽은 서비스 워커의 keepShared
             "share_target": {"action": "/collect/share", "method": "POST", "enctype": "multipart/form-data",
                              "params": {"title": "title", "text": "text", "url": "url",
-                                        "files": [{"name": "files", "accept": [
-                                            "audio/*", "text/*", "image/*", *sorted(AUDIO_EXT), ".txt"]}]}},
+                                        # accept는 MIME만. 확장자(.m4a 등)를 섞으면 안드로이드가 앱(WebAPK)을 만들지 못해 설치가 안 된다
+                                        "files": [{"name": "files", "accept": ["audio/*", "text/*", "image/*"]}]}},
             "shortcuts": [{"name": "일정", "url": "/schedule"}, {"name": "알림", "url": "/alerts"}],
         }, media_type="application/manifest+json")
 

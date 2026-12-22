@@ -146,7 +146,9 @@ def test_manifest_and_sw(vault, tmp_path):
     m = c.get("/notes/manifest.webmanifest").json()
     assert m["scope"] == "/" and any(i["sizes"] == "512x512" for i in m["icons"])
     st = m["share_target"]  # 휴대폰 공유하기
-    assert st["action"] == "/collect/share" and st["method"] == "POST" and "audio/*" in st["params"]["files"][0]["accept"]
+    assert st["action"] == "/collect/share" and st["method"] == "POST"
+    # 확장자를 섞으면 안드로이드에서 설치(WebAPK)가 실패한다
+    assert st["params"]["files"][0]["accept"] == ["audio/*", "text/*", "image/*"]
     sw = c.get("/notes/sw.js")
     assert "/collect/share" in sw.text and r".join('\n')" in sw.text  # 줄바꿈이 풀리면 서비스 워커 전체가 깨진다
     assert sw.headers["service-worker-allowed"] == "/" and "showNotification" in sw.text
