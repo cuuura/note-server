@@ -455,6 +455,11 @@ class Accounts:
         self._clear_failures(keys)
         return self.get_user(username), ""
 
+    def device_user(self, token: str) -> User | None:
+        """전에 로그인한 기기의 쿠키가 가리키는 계정. 로그인을 대신하지 않는다(공유 파일을 담아 둘 곳을 정할 때만)."""
+        d = self.load_token(token, "device") if token else None
+        return self.get_user(d["username"]) if d else None
+
     def device_token(self, username: str, current: str = "") -> str:
         """로그인에 성공한 기기에 줄 쿠키 값. 이미 이 계정의 것이면 그대로 쓴다. 비밀번호를 바꾸면 모두 무효."""
         d = self.load_token(current, "device") if current else None

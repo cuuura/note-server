@@ -21,6 +21,7 @@ import re
 import secrets
 import shutil
 import threading
+import time
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -117,12 +118,25 @@ class _Stopped(Exception):
 # 휴대폰 공유하기로 왔는데 파일을 담지 못한 까닭(서비스 워커 keepShared가 고른다)
 _PICK = "급하면 아래 버튼으로 파일을 직접 골라 넣을 수 있어요."
 SHARE_NOTE = {
-    "retry": "공유한 파일을 아직 받지 못했어요. 이제 준비됐으니 녹음 앱에서 한 번 더 공유해 주세요.",
+    "big": f"공유한 파일이 너무 커서 받지 못했어요(녹음은 100MB, 다른 파일은 5MB, 모두 {MAX_FILES}개까지).",
     "empty": "공유는 됐지만 Chrome이 파일을 넘겨주지 않았어요. Chrome 153에 있는 오류일 수 있으니 "
              f"Play 스토어에서 Chrome을 업데이트한 뒤 다시 공유해 주세요. {_PICK}",
     "zero": f"공유한 파일 가운데 내용이 비어서 온 것이 있어 담지 못했어요. {_PICK}",
     "error": f"공유한 파일을 읽지 못했어요. 한 번 더 공유해 주세요. {_PICK}",
 }
+HELD_TTL = 3600  # 서버가 직접 받은 공유 파일을 '넣기'를 누를 때까지 두는 시간
+_HELD_ID = re.compile(r"[0-9a-f]{16}")
+_TYPE_EXT = {"audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/m4a": ".m4a", "audio/mp4a-latm": ".m4a",
+             "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/aac": ".aac", "audio/amr": ".amr",
+             "audio/3gpp": ".3ga", "audio/ogg": ".ogg", "audio/flac": ".flac", "text/plain": ".txt"}
+
+
+def _browser(ua: str) -> str:
+    m = re.search(r"SamsungBrowser/(\d+)", ua)
+    if m:
+        return f" (지금 삼성 인터넷 {m[1]})"
+    m = re.search(r"Chrome/(\d+)", ua)
+    return f" (지금 Chrome {m[1]})" if m else ""
 
 
 class IntakeApp(SecretWorkshop):
@@ -158,6 +172,7 @@ class IntakeApp(SecretWorkshop):
         self._submit_lock = threading.Lock()
         self._queue_on = False  # 일꾼이 돌 때만 대기열에 넣는다(아니면 그 자리에서 처리)
         self._queue_kick = threading.Event()
+        self._held_lock = threading.Lock()
         self._queue_now = ""  # 지금 처리 중인 것
         self._queue_lock = threading.Lock()  # 대기열·받아쓰기 목록을 바꿀 때(취소와 일꾼이 부딪히지 않게)
         self._stt_last = ""  # 받아쓰기가 끝나 노트에 쓰는 중인 것(이때는 취소하지 않는다)
@@ -238,11 +253,23 @@ class IntakeApp(SecretWorkshop):
         projects = [p["title"] for p in self.vault.index.list(type="project")]
         opts = '<option value="">프로젝트 고르지 않음</option>' + "".join(
             f'<option>{html.escape(t)}</option>' for t in projects)
+        user = self.accounts.session_user(sid)
+        chips, memo = "", []
+        for d, m in self._held(user.username) if user and not popup else ():
+            if not m["name"]:  # 공유한 짧은 글은 메모 칸에 한 번 담고 지운다
+                memo.append((d / "data").read_text(encoding="utf-8"))
+                shutil.rmtree(d, ignore_errors=True)
+                continue
+            size = f"{m['size'] / 1048576:.1f}MB" if m["size"] >= 1048576 else f"{max(1, round(m['size'] / 1024))}KB"
+            nm = html.escape(m["name"])
+            chips += (f'<li><input type="hidden" name="held" value="{d.name}"><span class="fi">{html.escape(Path(m["name"]).suffix[1:5])}</span>'
+                      f'<span class="nm">{nm}</span><span class="sz">{size}</span>'
+                      f'<button type="button" aria-label="{nm} 빼기">×</button></li>')
         return f"""<form class="form cform" method="post" action="/collect" enctype="multipart/form-data"{" data-popup" if popup else ""}>
 <input type="hidden" name="csrf" value="{_csrf(sid)}">
 <div class="cbox"><label for="memo" class="sr">메모와 지시</label>
-<textarea id="memo" name="memo" rows="7" placeholder="메모·로그·설정을 적거나 붙여 넣고, 무엇을 남길지 한 줄 적어 주세요.&#10;예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로"></textarea>
-<ul class="chips"></ul>
+<textarea id="memo" name="memo" rows="7" placeholder="메모·로그·설정을 적거나 붙여 넣고, 무엇을 남길지 한 줄 적어 주세요.&#10;예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로">{html.escape(chr(10).join(memo))}</textarea>
+<ul class="chips"></ul><ul class="chips held">{chips}</ul>
 <div class="cbar"><label class="attach" title="파일·사진 넣기" data-key="Ctrl+Alt+U">{I_PLUS}<input class="fpick" type="file" name="files" multiple></label>
 <span class="chint">파일·사진은 + 버튼, 붙여넣기, 끌어놓기로 넣어요 (최대 {MAX_FILES}개, 각 5MB, 녹음은 100MB)</span>
 <select name="project" aria-label="프로젝트">{opts}</select></div></div>
@@ -272,18 +299,108 @@ class IntakeApp(SecretWorkshop):
     # --- 라우트 ---
     async def index(self, request: Request) -> Response:
         if not self._user(request):
-            return self._login()
+            return self._login("공유한 파일은 로그인한 기기에서만 받아요. 로그인한 뒤 한 번 더 공유해 주세요."
+                               if request.query_params.get("share") == "login" else "")
         notice = ""
         why = SHARE_NOTE.get(request.query_params.get("share", ""))
         if why:
-            m = re.search(r"Chrome/(\d+)", request.headers.get("user-agent", ""))
-            notice = f'<p class="flash err">{why}{f" (지금 Chrome {m[1]})" if m else ""}</p>'
+            notice = f'<p class="flash err">{why}{_browser(request.headers.get("user-agent", ""))}</p>'
         return self._form(_sid(self.accounts, request), notice)
 
+    def _share_owner(self, request: Request):
+        """공유를 받을 계정: 로그인한 사람, 아니면 이 기기에서 전에 로그인한 사람(담아 두기만 하고 보려면 로그인해야 한다).
+        쿠키가 SameSite=Lax라 다른 사이트가 보낸 것은 주인이 없다."""
+        if request.headers.get("sec-fetch-site", "none") not in ("none", "same-origin"):
+            return None
+        user = self._user(request)
+        if not user:
+            from ..gateway.accounts import DEVICE_COOKIE
+
+            user = self.accounts.device_user(request.cookies.get(DEVICE_COOKIE, ""))
+        return user if user and user.reviewer and not user.disabled else None
+
     async def shared(self, request: Request) -> Response:
-        """휴대폰 공유하기(manifest의 share_target). 보통은 서비스 워커가 기기에서 받아 새로 넣기 칸에 담는다.
-        여기까지 온 것은 서비스 워커가 아직 없을 때다. 다른 사이트도 보낼 수 있는 요청이라 내용은 저장하지 않는다."""
-        return RedirectResponse("/collect?share=retry", status_code=303)
+        """휴대폰 공유하기(manifest의 share_target). 크롬은 서비스 워커가 기기에서 받아 새로 넣기 칸에 담는다.
+        삼성 인터넷은 서비스 워커가 공유 파일을 못 읽어 서버가 바로 받는다. 어느 쪽이든 '넣기'를 눌러야 들어간다."""
+        def go(why: str = "") -> Response:
+            return RedirectResponse("/collect" + (f"?share={why}" if why else ""), status_code=303)
+
+        user = self._share_owner(request)
+        if not user:
+            return go("login")
+        if request_too_big(request.headers, MAX_TOTAL + 2 * 1024 * 1024):
+            return go("big")
+        form = await request.form(max_files=MAX_FILES, max_part_size=MAX_FILE)
+        got, why = [], ""
+        for f in form.getlist("files"):
+            if not getattr(f, "filename", "") and not getattr(f, "size", 0):
+                continue
+            name = _safe_name(f.filename or "공유한 파일")
+            if not re.search(r"\.[A-Za-z0-9]{2,5}$", name):
+                name += _TYPE_EXT.get((f.content_type or "").split(";")[0].strip().lower(), "")
+            data = await f.read()
+            if not data:
+                why = "zero"
+            elif len(data) > _limit(name):
+                why = "big"
+            else:
+                got.append((name, data))
+        texts = list(dict.fromkeys(t for k in ("title", "text", "url") if (t := str(form.get(k) or "").strip())))
+        text = "\n".join(texts)
+        if len(text) > 300:
+            got.append(("공유한 글.txt", text.encode()))
+            text = ""
+        if not got and not text:
+            return go(why or "empty")
+        if not await run_in_threadpool(self._hold, user.username, got, text):
+            why = "big"
+        return go(why)
+
+    # --- 서버가 직접 받은 공유 파일(원본 폴더 .share/<계정>/<id>: data, meta.json) ---
+    def _held(self, username: str) -> list[tuple[Path, dict]]:
+        out = []
+        for d in (self.raw / ".share" / username).glob("*"):
+            try:
+                meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if time.time() - meta["at"] < HELD_TTL:
+                out.append((d, meta))
+        return sorted(out, key=lambda x: x[1]["at"])
+
+    def _hold(self, username: str, files: list[tuple[str, bytes]], text: str) -> bool:
+        """담아 둔다. 따로 공유한 것도 모이므로 이미 있는 것까지 합쳐 한도를 본다."""
+        with self._held_lock:
+            cur = [m for _, m in self._held(username) if m["name"]]
+            if len(cur) + len(files) > MAX_FILES or sum(m["size"] for m in cur) + sum(len(b) for _, b in files) > MAX_TOTAL:
+                return False
+            for name, data in [*files, *([("", text.encode())] if text else [])]:  # 이름이 없으면 메모 칸에 넣을 글
+                d = self.raw / ".share" / username / secrets.token_hex(8)
+                d.mkdir(parents=True)
+                (d / "data").write_bytes(data)
+                _atomic_json(d / "meta.json", {"name": name, "size": len(data), "at": time.time()})
+        return True
+
+    def _held_purge(self) -> None:
+        for d in (self.raw / ".share").glob("*/*"):
+            try:
+                if time.time() - d.stat().st_mtime > HELD_TTL:
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                continue
+
+    async def share_drop(self, request: Request) -> Response:
+        """담아 둔 공유 파일 하나 빼기."""
+        user = self._user(request)
+        if not user:
+            return PlainTextResponse("login required", status_code=401)
+        form = await request.form()
+        if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(_sid(self.accounts, request))):
+            return PlainTextResponse("csrf", status_code=403)
+        hid = str(form.get("id", ""))
+        if _HELD_ID.fullmatch(hid):
+            shutil.rmtree(self.raw / ".share" / user.username / hid, ignore_errors=True)
+        return PlainTextResponse("ok")
 
     async def login(self, request: Request) -> Response:
         form = await request.form()
@@ -349,7 +466,8 @@ class IntakeApp(SecretWorkshop):
         memo = str(form.get("memo", "")).strip()
         project = str(form.get("project", "")).strip()
         uploads = [f for f in form.getlist("files") if getattr(f, "filename", "")]
-        if not memo and not uploads:
+        held = [h for h in dict.fromkeys(map(str, form.getlist("held"))) if _HELD_ID.fullmatch(h)]
+        if not memo and not uploads and not held:
             return reply(False, "메모나 파일을 넣어 주세요.", status=400)
         files = []
         for f in uploads:
@@ -357,6 +475,18 @@ class IntakeApp(SecretWorkshop):
             if len(data) > (cap := _limit(f.filename)):
                 return reply(False, f"{html.escape(f.filename)}: {cap // 1024 ** 2}MB를 넘습니다.", status=400)
             files.append((_safe_name(f.filename), data))
+        have = {d.name: (d, m) for d, m in self._held(user.username) if m["name"]}
+        if any(h not in have for h in held):
+            return reply(False, "공유한 파일을 둔 지 1시간이 지나 지워졌어요. 다시 공유해 주세요.", status=400)
+        if len(files) + len(held) > MAX_FILES or sum(len(b) for _, b in files) + sum(have[h][1]["size"] for h in held) > MAX_TOTAL:
+            return reply(False, f"한 번에 {MAX_FILES}개, 합계 200MB까지 넣을 수 있어요.", status=413)
+        for h in held:
+            files.append((have[h][1]["name"], await run_in_threadpool((have[h][0] / "data").read_bytes)))
+
+        def used() -> None:
+            for h in held:
+                shutil.rmtree(have[h][0], ignore_errors=True)
+
         kind = str(form.get("kind", "auto"))
         title = str(form.get("logic_title", "")).strip()
         if kind == "logic":  # 직접 고른 핵심 로직은 AI를 기다리지 않으므로 바로 끝낸다(이름이 틀리면 바로 알려 준다)
@@ -364,14 +494,17 @@ class IntakeApp(SecretWorkshop):
             if "error" in res:
                 return reply(False, html.escape(res["error"]), status=400)
             res["kind"] = "logic"
+            used()
         elif self._queue_on:
             # 가리기·AI 확인·받아쓰기는 오래 걸릴 수 있다. 파일만 받아 두고 뒤에서 차례로 한다
             await run_in_threadpool(self._enqueue, user.username, memo, project, files, kind, title)
+            used()
             return reply(True, '<div class="okbox">✓ 받았어요. 이제 이 화면을 닫아도 돼요.<br><span class="meta">'
                                '가리기와 받아쓰기는 뒤에서 차례로 해요. 진행 상황은 <a href="/alerts#put">알림</a>에서 볼 수 있어요.'
                                '</span></div>', {"kind": "queued"})
         else:
             res = await run_in_threadpool(self.handle, user.username, memo, project, files, kind, title)
+            used()
         return reply(True, self._done_html(res), {k: res[k] for k in ("kind", "title", "href", "logic") if res.get(k)})
 
     def _done_html(self, res: dict) -> str:
@@ -493,6 +626,7 @@ class IntakeApp(SecretWorkshop):
         def loop():
             while True:
                 try:
+                    self._held_purge()
                     self.queue_run()
                 except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
                     print(f"수집 대기열 오류: {type(e).__name__}: {e}", flush=True)
@@ -1302,6 +1436,7 @@ class IntakeApp(SecretWorkshop):
             Route("/collect", self.index, methods=["GET"]),
             Route("/collect", self.submit, methods=["POST"]),
             Route("/collect/share", self.shared, methods=["POST"]),
+            Route("/collect/share/drop", self.share_drop, methods=["POST"]),
             Route("/collect/status", self.status, methods=["GET"]),
             Route("/collect/status.js", self.status_js, methods=["GET"]),
             Route("/collect/queue", self.queue_post, methods=["POST"]),
@@ -1385,12 +1520,21 @@ class IntakeRouter:
 
         return endpoint
 
+    async def shared(self, request: Request) -> Response:
+        """로그인이 풀린 기기에서 온 공유도 그 기기 주인의 공간에 담아 둔다."""
+        try:
+            user = self.space_app(None)._share_owner(request)
+            return await self.space_app(user.space if user else None).shared(request)
+        except NoteError:
+            return RedirectResponse("/collect?share=login", status_code=303)
+
     def app(self) -> Starlette:
         r = self._route
         return Starlette(routes=[
             Route("/collect", r("index"), methods=["GET"]),
             Route("/collect", r("submit"), methods=["POST"]),
-            Route("/collect/share", r("shared"), methods=["POST"]),
+            Route("/collect/share", self.shared, methods=["POST"]),
+            Route("/collect/share/drop", r("share_drop"), methods=["POST"]),
             Route("/collect/status", r("status"), methods=["GET"]),
             Route("/collect/status.js", r("status_js"), methods=["GET"]),
             Route("/collect/queue", r("queue_post"), methods=["POST"]),

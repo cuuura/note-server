@@ -436,7 +436,15 @@ function initCollect(form) {
     sync();
   }
   form.reset_files = () => { files = []; sync(); };
-  form.file_count = () => files.length;
+  const held = form.querySelector('.held');  // 서버가 직접 받아 둔 공유 파일
+  if (held) held.addEventListener('click', async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const li = b.closest('li'), d = new FormData(); d.append('csrf', form.csrf.value); d.append('id', li.querySelector('input').value);
+    b.disabled = true;
+    try { const r = await fetch('/collect/share/drop', {method: 'POST', body: d, credentials: 'same-origin'}); if (!r.ok) throw 0; li.remove(); }
+    catch (x) { b.disabled = false; say('빼지 못했어요. 잠시 뒤 다시 해 주세요.'); }
+  });
+  form.file_count = () => files.length + (held ? held.children.length : 0);
   form.add_shared = (f, key) => { shared.set(f, key); add([f], true); };
   form.say = say;
   pick.addEventListener('change', () => add([...pick.files]));
@@ -647,7 +655,11 @@ self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
-  if (e.request.method === 'POST' && url.pathname === '/collect/share') { e.respondWith(keepShared(e.request)); return; }
+  if (e.request.method === 'POST' && url.pathname === '/collect/share') {
+    // 삼성 인터넷은 서비스 워커에서 공유 파일을 읽으면 실패한다(Failed to fetch). 건드리지 않고 서버가 바로 받게 둔다
+    if (!/SamsungBrowser/.test(navigator.userAgent)) e.respondWith(keepShared(e.request));
+    return;
+  }
   if (e.request.method !== 'GET' || !url.pathname.startsWith('/notes')) return;
   e.respondWith(fetch(e.request).then(r => {
     if (r.ok && !r.redirected && r.headers.get('X-Note-Page') === '1') {
@@ -672,7 +684,7 @@ function sharedName(f) {
   return ext ? name + '.' + ext : name;
 }
 async function keepShared(req) {
-  const lost = /Chrome\\/153\\./.test(navigator.userAgent);
+  const spare = req.clone(), lost = /Chrome\\/153\\./.test(navigator.userAgent);
   try {
     const form = await req.formData(), c = await caches.open('shared-v1'), now = Date.now();
     const put = (i, body, name, type) => c.put('/collect/share/' + now + '-' + i, new Response(body, {headers: {
@@ -684,7 +696,11 @@ async function keepShared(req) {
     // Chrome 153은 공유한 파일을 모두 빼고 넘긴다(154에서 고침). 조용히 빈 화면을 보이지 않고 까닭을 알린다
     if (files.length < got.length) return Response.redirect('/collect?share=zero', 303);
     if (!files.length && (!text || lost)) return Response.redirect('/collect?share=empty', 303);
-  } catch (e) { return Response.redirect('/collect?share=' + (lost ? 'empty' : 'error'), 303); }
+  } catch (e) {
+    if (lost) return Response.redirect('/collect?share=empty', 303);
+    try { return await fetch(spare); }  // 기기에서 못 읽으면 서버로 바로 보내 본다
+    catch (_) { return Response.redirect('/collect?share=error', 303); }
+  }
   return Response.redirect('/collect', 303);
 }
 // 웹 푸시: 알림 표시, 누르면 해당 화면 열기. 버튼(완료·1시간 뒤)은 알림에 든 서명으로 처리한다.

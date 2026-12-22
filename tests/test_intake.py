@@ -327,13 +327,37 @@ def test_collect_recording_with_utf16_script(vault, full, vault_dir, tmp_path, m
     assert "1MB를 넘습니다" in r.text
 
 
-def test_share_without_service_worker_stores_nothing(vault, full, vault_dir, tmp_path):
+def test_share_received_by_server(vault, full, vault_dir, tmp_path):
+    """삼성 인터넷: 서버가 바로 받아 담아 두고, '넣기'를 눌러야 들어간다."""
     app, _ = _app(vault, tmp_path)
-    c = TestClient(app.app(), base_url="http://localhost")
-    c.post("/collect/login", data={"username": "me", "password": PW})
-    r = c.post("/collect/share", files=[("files", ("통화.m4a", b"x"))])
-    assert "한 번 더 공유" in r.text
-    assert not list((vault_dir / "00-inbox").glob("*.md"))
+    c = TestClient(app.app(), base_url="http://localhost", follow_redirects=False)
+    two = [("files", ("통화 녹음", b"\x00" * 6_000_000, "audio/mp4")), ("files", ("통화.txt", "안녕하세요".encode("utf-16"), "text/plain"))]
+    r = c.post("/collect/share", files=two)  # 모르는 기기
+    assert r.headers["location"] == "/collect?share=login" and not (app.raw / ".share").exists()
+    c.post("/collect/login", data={"username": "me", "password": "correct horse battery"})
+    assert c.post("/collect/share", files=two, headers={"Sec-Fetch-Site": "cross-site"}).headers["location"].endswith("login")
+    assert not (app.raw / ".share").exists()
+    c.cookies.delete("note_review")  # 로그인은 풀렸지만 전에 로그인한 기기
+    assert c.post("/collect/share", files=two, data={"title": "김부장 통화"}).headers["location"] == "/collect"
+    assert "통화 녹음" not in c.get("/collect").text
+    c.post("/collect/login", data={"username": "me", "password": "correct horse battery"})
+    page = c.get("/collect").text
+    assert "통화 녹음.m4a" in page and "통화.txt" in page and ">김부장 통화</textarea>" in page
+    ids = re.findall(r'name="held" value="([0-9a-f]+)"', page)
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    assert len(ids) == 2 and not list((vault_dir / "00-inbox").glob("*통화*"))
+    assert c.post("/collect/share/drop", data={"csrf": "x", "id": ids[0]}).status_code == 403
+    assert c.post("/collect", data={"csrf": csrf, "held": ["0" * 16]}).text.count("1시간이 지나") == 1
+    assert "넣었습니다" in c.post("/collect", data={"csrf": csrf, "held": ids}).text
+    assert not list((app.raw / ".share").glob("*/*"))
+    note = next(p for p in (vault_dir / "00-inbox").glob("*.md") if "통화" in p.name).read_text(encoding="utf-8")
+    assert "안녕하세요" in note
+    c.post("/collect/share", files=[("files", ("a.txt", b"x"))])
+    hid = re.search(r'name="held" value="([0-9a-f]+)"', c.get("/collect").text).group(1)
+    assert c.post("/collect/share/drop", data={"csrf": csrf, "id": hid}).status_code == 200
+    assert 'name="held"' not in c.get("/collect").text
+    assert c.post("/collect/share", files=[("files", ("큰.bin", b"x" * 6_000_000))]).headers["location"].endswith("big")
+    assert c.post("/collect/share", files=[("files", ("빈.txt", b""))]).headers["location"].endswith("zero")
 
 
 def test_submit_queue(vault, full, vault_dir, tmp_path, monkeypatch):
@@ -396,6 +420,6 @@ def test_shared_files_missing_reason():
     from note_server.intake.app import SHARE_NOTE
     from note_server.gateway.viewer import SW_JS
 
-    assert {"retry", "empty", "zero", "error"} == set(SHARE_NOTE)
-    assert "share=empty" in SW_JS and "share=zero" in SW_JS and "'error'" in SW_JS
+    assert {"big", "empty", "zero", "error"} == set(SHARE_NOTE)
+    assert "share=empty" in SW_JS and "share=zero" in SW_JS and "share=error" in SW_JS and "SamsungBrowser" in SW_JS
     assert r"/Chrome\/153\./" in SW_JS and r"/\.[a-z0-9]{2,5}$/i" in SW_JS
