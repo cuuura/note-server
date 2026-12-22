@@ -3103,8 +3103,9 @@ class Viewer:
             # 휴대폰 공유 메뉴에 나온다(안드로이드 Chrome으로 설치했을 때). 받는 쪽은 서비스 워커의 keepShared
             "share_target": {"action": "/collect/share", "method": "POST", "enctype": "multipart/form-data",
                              "params": {"title": "title", "text": "text", "url": "url",
-                                        # accept는 MIME만. 확장자(.m4a 등)를 섞으면 안드로이드가 앱(WebAPK)을 만들지 못해 설치가 안 된다
-                                        "files": [{"name": "files", "accept": ["audio/*", "text/*", "image/*"]}]}},
+                                        # 녹음과 스크립트를 함께 고르면 보내는 앱이 형식을 넓게 적어 좁은 목록에는 안 걸린다.
+                                        # 안드로이드는 MIME으로만 고르므로 확장자(.m4a 등)는 섞지 않는다
+                                        "files": [{"name": "files", "accept": ["*/*"]}]}},
             "shortcuts": [{"name": "일정", "url": "/schedule"}, {"name": "알림", "url": "/alerts"}],
         }, media_type="application/manifest+json")
 
