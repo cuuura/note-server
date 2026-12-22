@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import html
 import json
@@ -20,6 +21,7 @@ import re
 import threading
 import time
 from collections import deque
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, unquote, urlencode
@@ -1389,6 +1391,21 @@ def _json_attr(data) -> str:
     return json.dumps(data, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
+def _stamp(page: str) -> str:
+    """스크립트·스타일 주소에 내용 해시(?v=)를 붙인다. 배포 직후 새 화면이 브라우저·프록시에 남은 옛 스크립트를
+    불러와 버튼이 반응하지 않는 일을 막는다."""
+    for url, ver in _versions().items():
+        page = page.replace(f'src="{url}"', f'src="{url}?v={ver}"').replace(f'href="{url}"', f'href="{url}?v={ver}"')
+    return page
+
+
+@lru_cache(maxsize=1)
+def _versions() -> dict[str, str]:
+    files = {"/notes/app.js": APP_JS.encode(), "/notes/viewer.js": VIEWER_JS.encode(), "/notes/push.js": PUSH_JS.encode(),
+             **{f"/notes/static/{n}": (STATIC / n).read_bytes() for n in EDITOR_FILES}}
+    return {u: hashlib.sha256(b).hexdigest()[:10] for u, b in files.items()}
+
+
 class Viewer:
     def __init__(self, review: ReviewApp):
         self.r = review
@@ -1779,7 +1796,7 @@ class Viewer:
         }
         if keep_copy and status == 200:
             headers["X-Note-Page"] = "1"  # 기기 사본으로 남겨도 되는 화면
-        return HTMLResponse(page, status_code=status, headers=headers)
+        return HTMLResponse(_stamp(page), status_code=status, headers=headers)
 
     def _respond(self, title: str, body: str, user, request: Request, status: int = 200) -> Response:
         """간단한 안내 화면(오류·없는 노트)."""
@@ -3437,17 +3454,17 @@ VIEWER_JS = r"""'use strict';
     svg.addEventListener('pointerdown', ev => {
       pts.set(ev.pointerId, {x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY}); moved = false; dragged = false; last = null;
       const i = ev.target.dataset ? ev.target.dataset.i : undefined, g = ev.target.dataset ? ev.target.dataset.g : undefined;
-      if (i !== undefined && pts.size === 1) { dragging = {d: nodes[+i], id: ev.pointerId, c: circles[+i], live: false};
-        svg.setPointerCapture(ev.pointerId); }
+      if (i !== undefined && pts.size === 1) { dragging = {d: nodes[+i], id: ev.pointerId, c: circles[+i], live: false}; }
       else if (g !== undefined && G && pts.size === 1) { const [wx, wy] = toWorld(ev.clientX, ev.clientY);
-        dragging = {g, id: ev.pointerId, c: ev.target, live: false, wx, wy}; svg.setPointerCapture(ev.pointerId); }
+        dragging = {g, id: ev.pointerId, c: ev.target, live: false, wx, wy}; }
     });
     svg.addEventListener('pointermove', ev => {
       if (!pts.has(ev.pointerId)) return;
       const prev = pts.get(ev.pointerId); pts.set(ev.pointerId, Object.assign(prev, {px: prev.x, py: prev.y, x: ev.clientX, y: ev.clientY}));
       if (dragging && dragging.id === ev.pointerId && pts.size === 1) {
         if (!dragging.live) { if (Math.abs(ev.clientX - prev.x0) + Math.abs(ev.clientY - prev.y0) < 4) return;
-          dragging.live = true; dragged = moved = true; svg.classList.add('dragging'); dragging.c.classList.add('drag'); tween = null; }
+          // 끌기가 시작된 뒤에만 포인터를 붙든다. 누르자마자 붙들면 마우스의 click이 점이 아니라 svg로 가서 점 누르기가 안 된다
+          svg.setPointerCapture(ev.pointerId); dragging.live = true; dragged = moved = true; svg.classList.add('dragging'); dragging.c.classList.add('drag'); tween = null; }
         const [wx, wy] = toWorld(ev.clientX, ev.clientY), d = dragging.d;
         if (dragging.g !== undefined) { // 묶음 통째로 옮기기: 자리(anchor)도 같이
           const dx = wx - dragging.wx, dy = wy - dragging.wy; dragging.wx = wx; dragging.wy = wy;

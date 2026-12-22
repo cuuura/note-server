@@ -88,3 +88,14 @@ def test_graph_page_areas_and_check_panel(vault_dir, tmp_path):
     # 노트 주변 보기에는 칸 대신 전체 그래프의 점검으로 가는 링크
     near, _ = page(n="901")
     assert 'class="gcheck"' not in near and "check=1" in near
+
+
+def test_script_urls_change_with_content(vault_dir, tmp_path):
+    """새 화면이 옛 스크립트와 섞이지 않게 스크립트 주소에 내용 해시가 붙고, 그 주소로 받아진다."""
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    Accounts(s.auth_db).add_user("me", PW, "full", reviewer=True)
+    me = _login(build(s, spaces=Spaces(s)).streamable_http_app(), "me")
+    t = me.get("/notes/graph").text
+    urls = re.findall(r'<script src="([^"]+)"', t)
+    assert {u.split("?")[0] for u in urls} == {"/notes/app.js", "/notes/viewer.js"}
+    assert all(re.search(r"\?v=[0-9a-f]{10}$", u) and me.get(u).status_code == 200 for u in urls)
