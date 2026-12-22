@@ -972,6 +972,8 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 svg .nd.ctx{opacity:.38}svg text.ctx{opacity:.55}svg text.lo{display:none}
 svg.foc .nd:not(.nb){opacity:.15}svg.foc .e:not(.hl){stroke-opacity:.18}svg.foc text:not(.nb){opacity:.15}
 svg.foc text.gbl,svg.foc text.gbubl{opacity:.6}svg.foc .nd.nb,svg.foc text.nb{opacity:1}
+svg.trunk .e.soft:not(.hl){display:none}svg .brace{fill:none;stroke:var(--g-edge);stroke-width:1.4}svg .ring{fill:none;stroke:var(--line);stroke-width:1.5;stroke-dasharray:3 5}svg text.dl{fill:var(--mut);font-weight:600}svg text.dl.none{font-weight:400}
+svg .e.soft{stroke-opacity:.1}svg .e.soft.hl{stroke-opacity:1}svg.foc .e.soft:not(.hl){stroke-opacity:.05}
 svg .sug{stroke:var(--acc);stroke-width:2.4;stroke-dasharray:6 5}
 .gpanel h4{margin:12px 0 6px;font-size:12px;color:var(--mut);font-weight:500}.fchips.fold{margin-top:6px}
 .fchips button:disabled{opacity:.4;cursor:default}
@@ -2644,6 +2646,16 @@ class Viewer:
                 if tid != r["path"]:
                     a.setdefault(r["path"], set()).add(tid)
                     a.setdefault(tid, set()).add(r["path"])
+        # 계층 정렬용 위 노트 후보: 노트·일정은 프로젝트 → 고객사, 프로젝트는 고객사
+        up: dict[str, list[str]] = {}
+        for r in rows:
+            top = r["path"].split("/", 1)[0]
+            if top in (CUSTOMERS, HUBS, AREAS):
+                continue
+            cand = [(t, CUSTOMERS) for t in r["customer"]]
+            if top != PROJECTS:
+                cand = [(t, PROJECTS) for t in r["project"]] + cand
+            up[r["path"]] = [q for t, f in cand if (q := titles.get(t.lower())) in nodes and q.startswith(f + "/")]
         # 영역 색: 이름으로 정한 추천 색(두 테마 모두에서 보이고 서로 겹치지 않게)
         areas: list[dict] = []
         for a in view.tree():
@@ -2652,7 +2664,7 @@ class Viewer:
                           "past": a["state"] == "past", "c": col[0] if col else "#8a918d"})
         hidden = {r["path"] for r in rows if _tucked(r)}
         found = graph_check.check({k: n for k, n in nodes.items() if n["k"] == "note"}, adj, sadj, texts, hidden)
-        g = {"nodes": nodes, "adj": adj, "sadj": sadj, "hidden": hidden, "areas": areas, "check": found}
+        g = {"nodes": nodes, "adj": adj, "sadj": sadj, "hidden": hidden, "areas": areas, "check": found, "up": up}
         with self._glock:
             self._gcache[id(vault)] = (key, g)
         return g
@@ -2708,6 +2720,7 @@ class Viewer:
                     n["h"] = _secret_url(n["t"])
             n["d"] = len(adj.get(k, ()))
             n["c"] = k == center
+            n["u"] = next((idx[q] for q in g["up"].get(k, ()) if q in idx), -1)
             del n["id"]
             out_nodes.append(n)
         edges = sorted({(min(idx[a], idx[b]), max(idx[a], idx[b])) for a in keep for b in adj.get(a, ()) if b in idx})
@@ -2913,14 +2926,16 @@ class Viewer:
                 f'<a href="{href(show=",".join(sorted(GRAPH_DEFAULT)))}">기본값으로</a></p></div></details>')
 
         sort = ('<details class="gfilt gsort"><summary>정렬<span class="n">자동 배치</span></summary><div class="gpanel"><div class="fchips">'
-                + "".join(f'<button type="button" data-lay="{k}">{v}</button>' for k, v in (
-                    ("force", "자동 배치"), ("circle", "원형"), ("rings", "동심원"), ("group", "종류별"), ("grid", "격자")))
+                + "".join(f'<button type="button" data-lay="{k}" title="{tip}">{v}</button>' for k, v, tip in (
+                    ("force", "자동 배치", "이어진 노트끼리 가까이"),
+                    *([] if everything else [("rings", "단계별", "가운데 노트에서 몇 단계 떨어졌는지")]),
+                    ("tree", "계층", "고객사 › 프로젝트 › 노트")))
                 + '</div><h4>묶기</h4><div class="fchips">'
                 + "".join(f'<button type="button" data-grp="{k}">{v}</button>' for k, v in (
                     ("none", "묶지 않음"), ("hub", "허브별"), ("customer", "고객사별"), ("project", "프로젝트별"), ("area", "영역별"), ("folder", "폴더별")))
                 + '</div><div class="fchips fold"><button type="button" data-fold="all">모두 접기</button>'
                 '<button type="button" data-fold="none">모두 펼치기</button></div>'
-                '<p>점을 끌어 옮기면 그 자리에 고정돼요. 두 번 누르면 고정을 풀어요. 자동 배치를 다시 누르면 처음부터 펼쳐요. '
+                '<p>점을 끌어 옮기면 그 자리에 고정돼요. 두 번 누르면 고정을 풀어요. 자동 배치를 다시 누르면 처음부터 펼쳐요. 단계별·계층에서 끌어 옮긴 자리는 기억하지 않아요. '
                 '묶음 이름을 누르면 그 묶음이 점 하나로 접히고, 접힌 점을 누르면 다시 펼쳐져요. 묶음은 끌어서 통째로 옮길 수 있어요.</p></div></details>')
         find = ('<input type="search" class="gq" placeholder="그래프에서 찾기" aria-label="그래프에서 노트 찾기" autocomplete="off" '
                 'title="제목·별칭·요약·번호(#12)로 찾아요">')
@@ -3044,7 +3059,7 @@ class Viewer:
         SecurityPage(self.r).mount(server)
 
 
-# 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 점 끌기(놓은 자리 고정, 이웃이 따라옴)·정렬(원형·동심원·종류별·격자), 빈 곳 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)
+# 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 점 끌기(놓은 자리 고정, 이웃이 따라옴)·정렬(단계별·계층), 빈 곳 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)
 # 또는 바로 열기(작은 그래프).
 VIEWER_JS = r"""'use strict';
 (function () {
@@ -3116,45 +3131,63 @@ VIEWER_JS = r"""'use strict';
     const at = new Map(); list.forEach((g, q) => { const a = q / m * 2 * Math.PI - Math.PI / 2; at.set(g, [Math.cos(a) * R, Math.sin(a) * R]); });
     return {by, gid, names, list, size, anc: gid.map(g => at.get(g))};
   }
-  // 정렬: 점마다 목표 자리를 계산한다(원형·동심원·종류별·격자).
-  const grp = d => d.c ? '' : d.k === 'note' ? (d.f || 'note') : d.k;
+  // 정렬: 점마다 목표 자리(out)·이름 놓는 법(lab)·흐리게 할 선(soft)·배경 그림(deco)을 계산한다. show[i]가 거짓이면 숨은 점이라 자리를 주지 않는다.
+  const grp = d => d.k === 'note' ? (d.f || 'note') : d.k;
   const byName = (a, b) => grp(a).localeCompare(grp(b)) || a.t.localeCompare(b.t, 'ko', {numeric: true});
-  function arrange(kind, nodes, edges) {
-    const n = nodes.length, out = new Array(n), idx = nodes.map((d, i) => i);
-    if (kind === 'circle') {
-      const order = idx.filter(i => !nodes[i].c).sort((a, b) => byName(nodes[a], nodes[b]));
-      const R = Math.max(80, order.length * 42 / (2 * Math.PI));
-      order.forEach((i, m) => { const a = m / order.length * 2 * Math.PI - Math.PI / 2; out[i] = [Math.cos(a) * R, Math.sin(a) * R]; });
-      idx.forEach(i => { if (nodes[i].c) out[i] = [0, 0]; });
-    } else if (kind === 'rings') {
-      // 가운데 노트(없으면 연결 가장 많은 노트)에서 몇 단계 떨어졌는지로 동심원
-      const adj = idx.map(() => []); for (const [a, b] of edges) { adj[a].push(b); adj[b].push(a); }
-      let root = idx.find(i => nodes[i].c); if (root == null) root = idx.reduce((m, i) => (nodes[i].d || 0) > (nodes[m].d || 0) ? i : m, 0);
-      const lv = idx.map(() => -1); lv[root] = 0; const q = [root];
-      while (q.length) { const v = q.shift(); for (const w of adj[v]) if (lv[w] < 0) { lv[w] = lv[v] + 1; q.push(w); } }
-      const maxL = Math.max(0, ...lv); idx.forEach(i => { if (lv[i] < 0) lv[i] = maxL + 1; });
-      const rings = []; idx.forEach(i => (rings[lv[i]] = rings[lv[i]] || []).push(i));
-      let R = 0;
-      rings.forEach((ring, L) => { if (!ring) return; ring.sort((a, b) => byName(nodes[a], nodes[b]));
-        if (L === 0 && ring.length === 1) { out[ring[0]] = [0, 0]; return; }
-        R = Math.max(R + 100, ring.length * 46 / (2 * Math.PI));
-        ring.forEach((i, m) => { const a = m / ring.length * 2 * Math.PI - Math.PI / 2; out[i] = [Math.cos(a) * R, Math.sin(a) * R]; }); });
-    } else if (kind === 'group') {
-      // 종류(폴더)별로 묶어 덩어리를 큰 원 위에 놓는다. 덩어리 안은 연결 많은 순으로 해바라기 배치
-      const groups = new Map(); idx.forEach(i => { const g = grp(nodes[i]); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(i); });
-      const list = [...groups.values()].sort((a, b) => b.length - a.length);
-      const sp = 36, rad = list.map(g => Math.sqrt(g.length) * sp + 30);
-      const m = list.length;
-      const R = m < 2 ? 0 : Math.max(...rad.map((r, i) => (r + rad[(i + 1) % m] + 40) / (2 * Math.sin(Math.PI / m))));
-      list.forEach((g, q) => { const a = q / m * 2 * Math.PI - Math.PI / 2, cx = Math.cos(a) * R, cy = Math.sin(a) * R;
-        g.sort((x, y) => (nodes[y].d || 0) - (nodes[x].d || 0) || nodes[x].t.localeCompare(nodes[y].t, 'ko', {numeric: true}));
-        g.forEach((i, j) => { const b = j * 2.399963, r = sp * Math.sqrt(j + (g.length > 1 ? 0.5 : 0)); out[i] = [cx + Math.cos(b) * r, cy + Math.sin(b) * r]; }); });
-    } else if (kind === 'grid') {
-      const order = idx.slice().sort((a, b) => (nodes[a].c ? -1 : 0) - (nodes[b].c ? -1 : 0) || byName(nodes[a], nodes[b]));
-      const cols = Math.ceil(Math.sqrt(n * 1.6)), gx = 120, gy = 60, rows = Math.ceil(n / cols);
-      order.forEach((i, m) => { out[i] = [(m % cols - (cols - 1) / 2) * gx, (Math.floor(m / cols) - (rows - 1) / 2) * gy]; });
+  function arrange(kind, nodes, edges, show, narrow) {
+    const out = [], lab = [], deco = [], ids = nodes.map((d, i) => i).filter(i => show[i]);
+    const sorted = l => l.sort((a, b) => byName(nodes[a], nodes[b]));
+    if (kind === 'rings') {
+      // 단계별: 가운데 노트에서 몇 단계 떨어졌는지로 고리를 만든다. 바깥 고리는 안쪽 이웃과 가까운 쪽에 놓아 선이 덜 엉킨다
+      const adj = nodes.map(() => []); for (const [a, b] of edges) { adj[a].push(b); adj[b].push(a); }
+      const root = Math.max(0, nodes.findIndex(d => d.c)), lv = nodes.map(() => -1), ang = []; lv[root] = 0;
+      const q = [root]; while (q.length) { const v = q.shift(); for (const w of adj[v]) if (lv[w] < 0) { lv[w] = lv[v] + 1; q.push(w); } }
+      out[root] = [0, 0]; const max = Math.max(...lv); let R = 0, spoke = false;
+      for (let L = 1; L <= max; L++) { const ring = sorted(ids.filter(i => lv[i] === L)); if (!ring.length) continue;
+        if (L > 1) { const mid = new Map(ring.map(i => { let x = 0, y = 0; for (const j of adj[i]) if (lv[j] === L - 1 && ang[j] != null) { x += Math.cos(ang[j]); y += Math.sin(ang[j]); }
+            return [i, (Math.atan2(y, x) + 2.5 * Math.PI) % (2 * Math.PI)]; })); ring.sort((a, b) => mid.get(a) - mid.get(b)); }
+        const many = ring.length > 10; // 많으면 이름을 바퀴살처럼 바깥으로 눕혀 겹치지 않게
+        R = Math.max(R + (spoke ? 260 : 130), ring.length * (many ? 26 : 95) / (2 * Math.PI)); spoke = many;
+        ring.forEach((i, m) => { const a = (m + 0.5) / ring.length * 2 * Math.PI - Math.PI / 2; ang[i] = a; out[i] = [Math.cos(a) * R, Math.sin(a) * R]; if (many) lab[i] = {a}; });
+        deco.push({r: R, x: 0, y: (many ? 24 : 4) - R, t: L + '단계 · ' + ring.length + '개', mid: true}); }
+      return {out, lab, deco, soft: edges.map(([a, b]) => lv[a] === lv[b])};
     }
-    return out;
+    // 계층: 왼쪽부터 고객사 › 프로젝트 › 노트. 위 노트가 숨었으면 그 위를 따르고, 아무 데도 안 속하면 아래에 따로 모은다
+    // 노트는 여러 줄로 세우고 묶음 괄호로 위 노트와 잇는다(줄마다 선을 그으면 이름 위로 지나간다)
+    const row = 30, W = 250, up = i => { let u = nodes[i].u; while (u >= 0 && !show[u]) u = nodes[u].u; return u; };
+    const par = nodes.map((d, i) => show[i] ? up(i) : -1), kids = i => ids.filter(j => par[j] === i);
+    const is = f => i => nodes[i].k === 'note' && nodes[i].f === f, isP = is('project'), isC = is('customer');
+    ids.forEach(i => { lab[i] = isP(i) || isC(i) ? {under: true} : {side: true}; }); let y = 0;
+    const leaves = (list, x, rows) => { sorted(list).forEach((i, m) => { out[i] = [x + Math.floor(m / rows) * W, y + (m % rows) * row]; }); return Math.min(rows, list.length); };
+    const block = (list, x) => leaves(list, x, Math.max(4, Math.min(14, Math.ceil(Math.sqrt(list.length * 3)))));
+    const brace = (h, from) => { const x = W * 2 - 22, a = y - 8, b = y + (h - 1) * row + 8, m = (a + b) / 2;
+      deco.push({d: 'M' + (x + 8) + ' ' + a + 'H' + x + 'V' + b + 'H' + (x + 8) + 'M' + from + ' ' + m + 'H' + x}); };
+    const project = p => { const l = kids(p), h = Math.max(1, block(l, W * 2)); out[p] = [W, y + (h - 1) * row / 2];
+      if (l.length) brace(h, W); else deco.push({x: W * 2 - 4, y: y + 4, t: '노트 없음', none: true}); y += h * row + 16; };
+    const size = i => kids(i).reduce((n, j) => n + 1 + (isP(j) ? kids(j).length : 0), 0);
+    const bySize = l => l.sort((a, b) => size(b) - size(a) || byName(nodes[a], nodes[b]));
+    const heads = ids.filter(i => isC(i) || isP(i)), y0 = y, soft = edges.map(([a, b]) => !((isP(a) && par[a] === b) || (isP(b) && par[b] === a)));
+    if (narrow) { // 좁은 화면: 폴더 트리처럼 한 줄에 하나씩 들여 쓴다
+      const line = (i, x) => { lab[i] = {side: true}; out[i] = [x, y]; const at = y, l = kids(i); y += row; let last = at;
+        const down = j => { last = y; deco.push({d: 'M' + x + ' ' + y + 'H' + (x + 26)}); line(j, x + 26); };
+        bySize(l.filter(isP)).forEach(down); sorted(l.filter(j => !isP(j))).forEach(down);
+        if (!l.length && (isP(i) || isC(i))) { deco.push({x: x + 26, y: y + 4, t: '노트 없음', none: true}); y += row; }
+        if (last > at) deco.push({d: 'M' + x + ' ' + at + 'V' + last}); };
+      bySize(ids.filter(isC)).concat(bySize(ids.filter(i => isP(i) && par[i] < 0))).forEach(i => { line(i, 0); y += 10; });
+      const rest = ids.filter(i => !out[i]);
+      if (rest.length) { if (heads.length) { deco.push({x: -6, y: y + 14, t: '고객사·프로젝트에 속하지 않음'}); y += 40; } sorted(rest).forEach(i => { out[i] = [0, y]; y += row; }); }
+      return {out, lab, deco, soft: edges.map(() => true)}; }
+    bySize(ids.filter(isC)).forEach(c => { const top = y, l = kids(c), direct = l.filter(i => !isP(i));
+      bySize(l.filter(isP)).forEach(project);
+      let own = -1; if (direct.length) { const h = block(direct, W * 2); own = y + (h - 1) * row / 2; brace(h, 0); y += h * row + 16; }
+      if (y === top) { deco.push({x: W - 4, y: y + 4, t: '프로젝트·노트 없음', none: true}); y += row + 16; }
+      out[c] = [0, (top + y - 16 - row) / 2];
+      if (own >= 0) deco.push({d: 'M0 ' + own + 'V' + out[c][1]}); y += 22; });
+    bySize(ids.filter(i => isP(i) && par[i] < 0)).forEach(project);
+    if (heads.length) [['고객사', 0], ['프로젝트', W], ['노트', W * 2]].forEach(([t, x], n) => deco.push({x: n === 2 ? x - 6 : x, y: y0 - 34, t, mid: n < 2}));
+    const rest = ids.filter(i => !out[i]);
+    if (rest.length) { if (heads.length) { y += 40; deco.push({x: -6, y: y - 34, t: '고객사·프로젝트에 속하지 않음'}); } leaves(rest, 0, Math.max(4, Math.ceil(rest.length / 4))); }
+    return {out, lab, deco, soft};
   }
   function draw(box) {
     const data = JSON.parse(box.querySelector('.gdata').textContent);
@@ -3166,28 +3199,31 @@ VIEWER_JS = r"""'use strict';
     const ref = qp.get('n') || qp.get('path') || '';
     const key = mini ? oldKey : 'ngraph:v2:' + (ref ? ref + ':' + (qp.get('mode') === 'all' ? 'all' : qp.get('depth') === '2' ? '2' : '1') : 'all');
     let saved = null; try { saved = JSON.parse(localStorage.getItem(key) || localStorage.getItem(oldKey) || 'null'); } catch (e) { saved = null; }
-    let mode = saved && saved.m || 'force';
+    // 없어진 정렬(원형·격자·종류별)이나 여기서 못 쓰는 정렬로 기억돼 있으면 자동 배치로. 그 정렬이 남긴 자리도 버린다
+    const can = m => m === 'force' || (!mini && !!(box.closest('.gpage') || box).querySelector('[data-lay="' + m + '"]'));
+    if (saved && saved.m && !(['force', 'rings', 'tree'].includes(saved.m) && can(saved.m))) saved = {g: saved.g, f: saved.f};
+    let mode = saved && saved.m || 'force', arr = null; // arr: 지금 정렬의 자리·이름·선·배경(자동 배치면 null)
     let groupBy = !mini && saved && saved.g || 'none', fold = new Set(!mini && saved && saved.f || []);
     let G = groupBy !== 'none' ? groupNodes(groupBy, nodes, edges) : null;
     layout(nodes, edges, G);
-    if (saved && saved.p) nodes.forEach(d => { const p = saved.p[d.h]; if (!p) return; d.x = p[0]; d.y = p[1];
-      if (p[2] || mode !== 'force') { d.fx = d.x; d.fy = d.y; } });
+    if (saved && saved.p && mode === 'force') nodes.forEach(d => { const p = saved.p[d.h]; if (!p) return; d.x = p[0]; d.y = p[1];
+      if (p[2]) { d.fx = d.x; d.fy = d.y; } });
     // 기억에 없는 점(새 노트, 방금 켠 종류)은 이웃 곁에 놓고 그 점들만 자리를 잡게 한다
-    if (saved && saved.p) { const known = nodes.map(d => !!saved.p[d.h]);
+    if (saved && saved.p && mode === 'force') { const known = nodes.map(d => !!saved.p[d.h]);
       if (known.some(Boolean) && !known.every(Boolean)) {
         const fx = nodes.map(d => [d.fx, d.fy]);
         nodes.forEach((d, i) => { if (known[i]) { d.fx = d.x; d.fy = d.y; return; }
           let x = 0, y = 0, c = 0; for (const [a, b] of edges) { const o = a === i ? b : b === i ? a : -1; if (o >= 0 && known[o]) { x += nodes[o].x; y += nodes[o].y; c++; } }
           if (c) { d.x = x / c + Math.cos(i * 2.4) * 40; d.y = y / c + Math.sin(i * 2.4) * 40; } });
         for (let t = 0; t < 120; t++) tick(nodes, edges, 1 - t / 120, G);
-        nodes.forEach((d, i) => { if (known[i]) { d.fx = fx[i][0]; d.fy = fx[i][1]; } else if (mode !== 'force') { d.fx = d.x; d.fy = d.y; } d.vx = d.vy = 0; }); } }
-    function save() { try { const p = Object.assign({}, saved && saved.p); nodes.forEach(d => { p[d.h] = [Math.round(d.x), Math.round(d.y), d.fx != null && !d.c ? 1 : 0]; });
+        nodes.forEach((d, i) => { if (known[i]) { d.fx = fx[i][0]; d.fy = fx[i][1]; } d.vx = d.vy = 0; }); } }
+    function save() { try { const p = Object.assign({}, saved && saved.p); if (mode === 'force') nodes.forEach(d => { p[d.h] = [Math.round(d.x), Math.round(d.y), d.fx != null && !d.c ? 1 : 0]; });
       saved = {m: mode, p, g: groupBy, f: [...fold]}; localStorage.setItem(key, JSON.stringify(saved)); } catch (e) { /* 저장 공간 없음: 무시 */ } }
     const svg = el('svg', {role: 'img', 'aria-label': '연결 그래프, 노트 ' + nodes.length + '개'});
     const view = el('g', {}); svg.appendChild(view);
-    const gB = el('g', {class: 'gbg'}), gE = el('g', {}), gN = el('g', {}), gT = el('g', {}), gF = el('g', {});
+    const gD = el('g', {}), gB = el('g', {class: 'gbg'}), gE = el('g', {}), gN = el('g', {}), gT = el('g', {}), gF = el('g', {});
     const sugL = el('line', {class: 'sug hide'}); let pair = null; // 점검의 '이어 볼 노트' 점선
-    view.append(gB, gE, sugL, gN, gT, gF);
+    view.append(gD, gB, gE, sugL, gN, gT, gF);
     // 묶음 그림: 펼친 묶음은 옅은 원+이름(누르면 접기), 접은 묶음은 큰 점 하나(누르면 펼치기)
     let gfx = new Map();
     function buildGroups() {
@@ -3231,7 +3267,7 @@ VIEWER_JS = r"""'use strict';
     }
     // 이름: 점이 많으면 연결 많은 것만 보이다가, 확대할수록 연결 적은 것까지 나온다. 찾은 점·강조한 점은 늘 보인다
     function names() {
-      nodes.forEach((d, i) => { const show = !many || d.c || (d.d || 0) >= 4 || s >= 1.15 - (d.d || 0) * 0.15
+      nodes.forEach((d, i) => { const show = !many || !!(arr && arr.lab[i]) || d.c || (d.d || 0) >= 4 || s >= 1.15 - (d.d || 0) * 0.15
           || (finding && full[i]) || labels[i].classList.contains('nb');
         if (labels[i].lo === !show) return; labels[i].lo = !show; labels[i].classList.toggle('lo', !show); });
     }
@@ -3260,7 +3296,10 @@ VIEWER_JS = r"""'use strict';
       nodes.forEach((d, i) => { const h = off[i] || folded(i); circles[i].classList.toggle('hide', h); if (labels[i]) labels[i].classList.toggle('hide', h);
         circles[i].setAttribute('cx', d.x); circles[i].setAttribute('cy', d.y);
         circles[i].classList.toggle('pin', d.fx != null && !d.c && mode === 'force');
-        const t = labels[i]; if (t) { t.setAttribute('x', d.x); t.setAttribute('y', d.y + d.r + 13); } });
+        const t = labels[i], L = arr && arr.lab[i]; let x = d.x, y = d.y + d.r + 13, end = 'middle', rot = '';
+        if (L && L.side) { x = d.x + d.r + 6; y = d.y + 4; end = 'start'; }
+        else if (L && L.a != null) { const left = Math.cos(L.a) < -1e-6, g = L.a * 180 / Math.PI + (left ? 180 : 0); x = d.x + (left ? -1 : 1) * (d.r + 6); y = d.y + 4; end = left ? 'end' : 'start'; rot = 'rotate(' + g + ' ' + d.x + ' ' + d.y + ')'; }
+        t.setAttribute('x', x); t.setAttribute('y', y); t.setAttribute('text-anchor', end); if (rot) t.setAttribute('transform', rot); else t.removeAttribute('transform'); });
       const a = pair && pos(pair[0]), b = pair && pos(pair[1]); sugL.classList.toggle('hide', !a || !b);
       if (a && b) { sugL.setAttribute('x1', a[0]); sugL.setAttribute('y1', a[1]); sugL.setAttribute('x2', b[0]); sugL.setAttribute('y2', b[1]); }
     }
@@ -3279,17 +3318,31 @@ VIEWER_JS = r"""'use strict';
       if (tween || alpha > 0.005) raf = requestAnimationFrame(loop);
     }
     function heat(a) { if (mode !== 'force') return; alpha = Math.max(alpha, a); if (!raf) raf = requestAnimationFrame(loop); }
+    // 정렬을 지금 보이는 점들로 다시 계산한다(kind가 force면 정렬을 걷어 낸다)
+    function place() {
+      arr = mode === 'force' ? null : arrange(mode, nodes, edges, off.map(o => !o), box.clientWidth < 600); gD.textContent = '';
+      svg.classList.toggle('trunk', mode === 'tree' && box.clientWidth < 600);
+      const hn = box.querySelector('.hint'); if (arr && hn) hn.hidden = true;
+      (arr ? arr.deco : []).forEach(o => { if (o.r) gD.appendChild(el('circle', {class: 'ring', cx: 0, cy: 0, r: o.r}));
+        if (o.d) { gD.appendChild(el('path', {class: 'brace', d: o.d})); return; }
+        const t = el('text', {class: 'dl' + (o.none ? ' none' : ''), x: o.x, y: o.y, 'text-anchor': o.mid ? 'middle' : 'start'}); t.textContent = o.t; gD.appendChild(t); });
+      lines.forEach((l, m) => l.classList.toggle('soft', !!arr && arr.soft[m])); names();
+      return nodes.map((d, i) => arr && arr.out[i] || [d.x, d.y]);
+    }
     function moveTo(targets) { tween = {t0: performance.now(), from: nodes.map(d => [d.x, d.y]), to: targets}; alpha = 0;
       if (!raf) raf = requestAnimationFrame(loop); }
     function apply() { view.setAttribute('transform', 'translate(' + tx + ',' + ty + ') scale(' + s + ')'); names(); }
     function bounds(pts) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
       return [x0, y0, x1, y1]; }
-    function fit(pts, pad = 40) { const w = box.clientWidth, h = box.clientHeight;
-      let [x0, y0, x1, y1] = bounds(pts || (off.every(Boolean) ? nodes : nodes.filter((d, i) => !off[i])).map(d => [d.x, d.y]));
+    function fit(pts, pad = 40, whole = false) { const w = box.clientWidth, h = box.clientHeight;
+      const all = !pts; let [x0, y0, x1, y1] = bounds(pts || (off.every(Boolean) ? nodes : nodes.filter((d, i) => !off[i])).map(d => [d.x, d.y]));
+      if (arr && all) { if (mode === 'tree') { const nar = box.clientWidth < 600; x0 -= nar ? 10 : 150; x1 += 190; y0 -= nar ? 10 : 50; } else { const o = arr.lab.some(Boolean) ? 170 : 30; x0 -= o; x1 += o; y0 -= o; y1 += o; } } // 이름 자리까지
       if (G) { x0 -= 40; x1 += 40; y0 -= 80; y1 += 40; } // 묶음 원과 이름까지
       s = Math.min(1.5, (w - pad * 2) / Math.max(1, x1 - x0), (h - pad * 2) / Math.max(1, y1 - y0));
-      tx = w / 2 - (x0 + x1) / 2 * s; ty = h / 2 - (y0 + y1) / 2 * s; apply(); }
+      tx = w / 2 - (x0 + x1) / 2 * s; ty = h / 2 - (y0 + y1) / 2 * s;
+      // 계층은 글을 읽는 배치라 너무 작아지면 읽을 크기로 두고 왼쪽 위부터 보인다(◎ 버튼은 전체를 담는다)
+      if (arr && all && !whole && mode === 'tree' && s < (w < 600 ? 0.95 : 0.7)) { s = w < 600 ? 0.95 : 0.7; tx = 14 - x0 * s; ty = (w < 600 ? 60 : pad) - y0 * s; } apply(); }
     function zoomAt(f, cx, cy) { const ns = Math.max(0.2, Math.min(5, s * f)); tx = cx - (cx - tx) * ns / s;
       ty = cy - (cy - ty) * ns / s; s = ns; apply(); }
     fit(); window.addEventListener('resize', () => fit());
@@ -3336,6 +3389,7 @@ VIEWER_JS = r"""'use strict';
       off = nodes.map((d, i) => !full[i] && !ctx[i]); render();
       nodes.forEach((d, i) => { circles[i].classList.toggle('ctx', ctx[i]); labels[i].classList.toggle('ctx', ctx[i]); });
       if (sel >= 0 && off[sel]) unpick(); names();
+      if (mode !== 'force') { tween = null; place().forEach(([x, y], i) => { const d = nodes[i]; d.x = d.fx = x; d.y = d.fy = y; }); render(); fit(); } // 거르면 빈자리 없이 다시 세운다
       const nF = full.filter(Boolean).length, cnt = page.querySelector('.gcount'); if (!mini && cnt) cnt.textContent = nF < nodes.length ? nF + '/' + nodes.length + '개' : nF + '개';
       let em = box.querySelector('.gnone'); if (!em && on && !nF) { em = document.createElement('p'); em.className = 'hint gnone'; em.textContent = '맞는 노트가 없어요.'; box.appendChild(em); }
       if (em) { em.hidden = !on || !!nF; const h = box.querySelector('.hint:not(.gnone)'); if (h && !em.hidden) h.hidden = true; }
@@ -3422,10 +3476,13 @@ VIEWER_JS = r"""'use strict';
       if (kind === 'force') {
         // 끌어 놓은 고정을 모두 풀고 처음부터 다시 펼친다
         relayout();
-      } else { saved = null; const to = arrange(kind, nodes, edges); moveTo(to); fit(to); }
+      } else {
+        if (G) { groupBy = 'none'; G = null; fold.clear(); buildGroups(); markGroup(); }
+        const to = place(), from = nodes.map(d => [d.x, d.y]);
+        nodes.forEach((d, i) => { [d.x, d.y] = to[i]; }); fit(); nodes.forEach((d, i) => { [d.x, d.y] = from[i]; }); moveTo(to); }
       markSort(); if (sel >= 0) pick(sel);
     }));
-    function relayout() { saved = null; // 새로 펼치면 숨어 있는 점의 옛 자리도 잊는다
+    function relayout() { saved = null; mode = 'force'; place(); // 새로 펼치면 숨어 있는 점의 옛 자리도 잊는다
       const from = nodes.map(d => [d.x, d.y]); layout(nodes, edges, G); const to = nodes.map(d => [d.x, d.y]);
       nodes.forEach((d, i) => { d.x = from[i][0]; d.y = from[i][1]; d.fx = d.fy = null; if (d.c && !G) { d.fx = 0; d.fy = 0; } });
       moveTo(to); fit(to);
@@ -3439,13 +3496,13 @@ VIEWER_JS = r"""'use strict';
     if (sortBox) {
       sortBox.querySelectorAll('[data-grp]').forEach(b => b.addEventListener('click', () => {
         groupBy = b.dataset.grp; fold.clear(); G = groupBy !== 'none' ? groupNodes(groupBy, nodes, edges) : null;
-        buildGroups(); mode = 'force'; sortBox.open = false; relayout(); markSort(); markGroup(); }));
+        buildGroups(); sortBox.open = false; relayout(); markSort(); markGroup(); }));
       sortBox.querySelectorAll('[data-fold]').forEach(b => b.addEventListener('click', () => {
         if (!G) return; if (b.dataset.fold === 'all') G.list.forEach(g => fold.add(g)); else fold.clear();
         sortBox.open = false; render(); save(); fit(); }));
     }
     box.querySelectorAll('[data-z]').forEach(b => b.addEventListener('click', () => {
-      const z = b.dataset.z; if (z === 'fit') fit(); else zoomAt(z === 'in' ? 1.3 : 1 / 1.3, box.clientWidth / 2, box.clientHeight / 2); }));
+      const z = b.dataset.z; if (z === 'fit') fit(null, 40, true); else zoomAt(z === 'in' ? 1.3 : 1 / 1.3, box.clientWidth / 2, box.clientHeight / 2); }));
     svg.addEventListener('wheel', ev => { ev.preventDefault(); const r = svg.getBoundingClientRect();
       zoomAt(ev.deltaY < 0 ? 1.15 : 1 / 1.15, ev.clientX - r.left, ev.clientY - r.top); }, {passive: false});
     // 끌기: 점을 잡으면 그 점을 옮기고(놓은 자리에 고정), 빈 곳을 잡으면 화면을 옮긴다.

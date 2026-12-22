@@ -99,3 +99,24 @@ def test_script_urls_change_with_content(vault_dir, tmp_path):
     urls = re.findall(r'<script src="([^"]+)"', t)
     assert {u.split("?")[0] for u in urls} == {"/notes/app.js", "/notes/viewer.js"}
     assert all(re.search(r"\?v=[0-9a-f]{10}$", u) and me.get(u).status_code == 200 for u in urls)
+
+
+def test_graph_tree_parents(vault_dir, tmp_path):
+    """계층 정렬: 노트는 프로젝트(없으면 고객사), 프로젝트는 고객사 아래. 단계별은 노트 주변 보기에서만 고른다."""
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    sp = Spaces(s)
+    Accounts(s.auth_db).add_user("me", PW, "full", reviewer=True)
+    _write(vault_dir, "25-customers/Z사.md", "type: customer")
+    _write(vault_dir, "20-projects/Z사 이관.md", "type: project\ncustomer: '[[Z사]]'")
+    _write(vault_dir, "10-notes/이관 순서.md", "type: reference\nnumber: 902\nproject: '[[Z사 이관]]'\ncustomer: '[[Z사]]'")
+    _write(vault_dir, "10-notes/담당 연락.md", "type: reference\ncustomer: '[[Z사]]'")
+    _write(vault_dir, "10-notes/일반 메모.md", "type: reference", "[[Z사]] 언급만")
+    sp.vault(None).index.sync()
+    me = _login(build(s, spaces=sp).streamable_http_app(), "me")
+    t = me.get("/notes/graph").text
+    ns = json.loads(re.search(r'class="gdata">(.*?)</script>', t).group(1))["nodes"]
+    up = {n["t"]: ns[n["u"]]["t"] if n["u"] >= 0 else None for n in ns}
+    assert up["이관 순서"] == "Z사 이관" and up["Z사 이관"] == "Z사" and up["담당 연락"] == "Z사"
+    assert up["Z사"] is None and up["일반 메모"] is None  # 본문에서 말하기만 한 고객사는 소속이 아니다
+    assert re.findall(r'data-lay="(\w+)"', t) == ["force", "tree"]
+    assert re.findall(r'data-lay="(\w+)"', me.get("/notes/graph", params={"n": "902"}).text) == ["force", "rings", "tree"]
