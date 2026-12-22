@@ -22,6 +22,7 @@ import yaml
 from ..core.note import close_fences, link_targets, version_hash
 from ..core.schema import INBOX, META, PRIVATE
 from ..core.space_profile import FilterPolicy, SpaceProfile
+from ..core.textfile import read_text
 from ..core.vault import Vault
 from ..masking.detect import detect
 from ..masking.llm import CheckFailed, LocalChecker
@@ -61,15 +62,6 @@ def _atomic_json(path: Path, data) -> None:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
-
-
-def _decode(data: bytes) -> str | None:
-    for enc in ("utf-8", "cp949"):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return None
 
 
 class SecretFlow:
@@ -169,7 +161,7 @@ class SecretFlow:
         out = []
         for p in files:
             if p.is_file() and p.stat().st_size <= 5 * 1024 * 1024:
-                t = _decode(p.read_bytes())
+                t = read_text(p.read_bytes())
                 if t is not None:
                     out.append(t)
         return out

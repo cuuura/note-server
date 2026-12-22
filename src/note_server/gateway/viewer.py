@@ -56,6 +56,7 @@ from ..core.schema import (
     SEALED_FOLDERS,
 )
 from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, Shares
+from ..core.textfile import AUDIO_EXT
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import _split
@@ -395,8 +396,11 @@ function initCollect(form) {
   if (form.dataset.ready) return; form.dataset.ready = '1';
   const ta = form.querySelector('textarea'), pick = form.querySelector('.fpick'),
     list = form.querySelector('.chips'), box = form.querySelector('.cbox'), err = form.querySelector('.cerr');
-  const MAX = 10, MAXB = 5 * 1024 * 1024;
+  const MAX = 10, MAXB = 5 * 1048576, MAXA = 100 * 1048576;  // 녹음은 100MB까지
+  const isAudio = n => /\.(m4a|mp3|wav|aac|amr|3ga|ogg|oga|opus|flac)$/i.test(n);
   let files = [];
+  const shared = new Map();  // 공유하기로 받은 파일 -> 기기에 잠시 둔 자리
+  function dropShared(f) { const k = shared.get(f); if (k) { shared.delete(f); caches.open('shared-v1').then(c => c.delete(k)); } }
   function say(m) { if (err) { err.textContent = m || ''; err.hidden = !m; } }
   function sync() {
     try { const dt = new DataTransfer(); files.forEach(f => dt.items.add(f)); pick.files = dt.files; } catch (e) {}
@@ -410,7 +414,7 @@ function initCollect(form) {
       sz.textContent = f.size < 1024 * 1024 ? Math.max(1, Math.round(f.size / 1024)) + 'KB' : (f.size / 1048576).toFixed(1) + 'MB';
       li.appendChild(sz);
       const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', f.name + ' 빼기');
-      x.addEventListener('click', () => { files.splice(i, 1); sync(); }); li.appendChild(x);
+      x.addEventListener('click', () => { dropShared(f); files.splice(i, 1); sync(); }); li.appendChild(x);
       list.appendChild(li);
     });
   }
@@ -418,11 +422,14 @@ function initCollect(form) {
     say('');
     for (let f of fs) {
       if (files.length >= MAX) { say('파일은 ' + MAX + '개까지 넣을 수 있어요.'); break; }
-      if (f.size > MAXB) { say(f.name + ': 5MB를 넘어요.'); continue; }
+      const cap = isAudio(f.name) ? MAXA : MAXB;
+      if (f.size > cap) { say(f.name + ': ' + cap / 1048576 + 'MB를 넘어요.'); dropShared(f); continue; }
       if (!f.name || /^image\.(png|jpe?g|gif|webp)$/i.test(f.name)) {
         const d = new Date(), p = n => String(n).padStart(2, '0');
         const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+        const key = shared.get(f); shared.delete(f);
         f = new File([f], '붙여넣은 그림 ' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '-' + (files.length + 1) + '.' + ext, {type: f.type});
+        if (key) shared.set(f, key);
       }
       files.push(f);
     }
@@ -430,6 +437,7 @@ function initCollect(form) {
   }
   form.reset_files = () => { files = []; sync(); };
   form.file_count = () => files.length;
+  form.add_shared = (f, key) => { shared.set(f, key); add([f]); };
   pick.addEventListener('change', () => add([...pick.files]));
   box.addEventListener('paste', e => {
     const fs = [...((e.clipboardData && e.clipboardData.files) || [])];
@@ -449,6 +457,26 @@ function initCollect(form) {
   ta.addEventListener('input', () => say(''));
 }
 document.querySelectorAll('form.cform').forEach(initCollect);
+// 휴대폰 공유하기로 받은 것(서비스 워커가 기기에 잠시 둠)을 새로 넣기 칸에 담는다. 녹음과 스크립트를 따로 공유해도 모인다.
+// 넣기가 끝나면 지우고, 1시간이 지난 것도 버린다.
+(async function () {
+  const form = document.querySelector('form.cform');
+  if (location.pathname !== '/collect' || !('caches' in window)) return;
+  const done = document.querySelector('.okbox');
+  if (!form && !done) return;  // 로그인 화면이면 로그인할 때까지 그대로 둔다
+  try {
+    if (done) { await caches.delete('shared-v1'); return; }
+    if (!(await caches.has('shared-v1'))) return;
+    const c = await caches.open('shared-v1');
+    for (const k of await c.keys()) {
+      const r = await c.match(k), at = Number(r.headers.get('X-At'));
+      if (!(Date.now() - at < 3600e3)) { await c.delete(k); continue; }
+      const name = decodeURIComponent(r.headers.get('X-Name') || ''), b = await r.blob();
+      if (name) form.add_shared(new File([b], name, {type: r.headers.get('Content-Type') || ''}), k);
+      else { const t = await b.text(); if (!form.memo.value.includes(t)) form.memo.value = (form.memo.value + '\n' + t).trim(); await c.delete(k); }
+    }
+  } catch (e) {}
+})();
 if (document.querySelector('form.cform')) {  // 칸 밖에 떨어뜨려도 파일이 열리지 않게
   window.addEventListener('dragover', e => e.preventDefault());
   window.addEventListener('drop', e => { e.preventDefault(); const f = document.querySelector('form.cform');
@@ -610,6 +638,7 @@ self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
+  if (e.request.method === 'POST' && url.pathname === '/collect/share') { e.respondWith(keepShared(e.request)); return; }
   if (e.request.method !== 'GET' || !url.pathname.startsWith('/notes')) return;
   e.respondWith(fetch(e.request).then(r => {
     if (r.ok && !r.redirected && r.headers.get('X-Note-Page') === '1') {
@@ -622,6 +651,20 @@ self.addEventListener('fetch', e => {
     '<p style="font:16px system-ui;padding:16px">오프라인입니다. 이 노트는 기기에 사본이 없습니다.</p>',
     {headers: {'Content-Type': 'text/html; charset=utf-8'}}))));
 });
+// 휴대폰 공유하기: 받은 파일·글을 서버로 바로 보내지 않고 기기에 잠시 두었다가 새로 넣기 칸에 담는다.
+// 다른 사이트가 이 주소로 보내도 사람이 '넣기'를 눌러야 들어간다. 긴 글은 스크립트로 보고 파일로 담는다.
+async function keepShared(req) {
+  try {
+    const form = await req.formData(), c = await caches.open('shared-v1'), now = Date.now();
+    const put = (i, body, name, type) => c.put('/collect/share/' + now + '-' + i, new Response(body, {headers: {
+      'Content-Type': type || 'application/octet-stream', 'X-Name': encodeURIComponent(name), 'X-At': String(now)}}));
+    const files = form.getAll('files').filter(f => typeof f !== 'string' && f.size);
+    for (let i = 0; i < files.length; i++) await put(i, files[i], files[i].name || '공유한 파일', files[i].type);
+    const text = ['title', 'text', 'url'].map(k => String(form.get(k) || '').trim()).filter((t, i, a) => t && a.indexOf(t) === i).join('\\n');
+    if (text) await put('t', text, text.length > 300 ? '공유한 글.txt' : '', 'text/plain');
+  } catch (e) { return Response.redirect('/collect?share=retry', 303); }
+  return Response.redirect('/collect', 303);
+}
 // 웹 푸시: 알림 표시, 누르면 해당 화면 열기. 버튼(완료·1시간 뒤)은 알림에 든 서명으로 처리한다.
 self.addEventListener('push', e => {
   let d = {};
@@ -3000,6 +3043,11 @@ class Viewer:
                       {"src": "/notes/icon-maskable-512.png", "sizes": "512x512", "type": "image/png",
                        "purpose": "maskable"},
                       {"src": "/notes/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+            # 휴대폰 공유 메뉴에 나온다(안드로이드 Chrome으로 설치했을 때). 받는 쪽은 서비스 워커의 keepShared
+            "share_target": {"action": "/collect/share", "method": "POST", "enctype": "multipart/form-data",
+                             "params": {"title": "title", "text": "text", "url": "url",
+                                        "files": [{"name": "files", "accept": [
+                                            "audio/*", "text/*", "image/*", *sorted(AUDIO_EXT), ".txt"]}]}},
             "shortcuts": [{"name": "일정", "url": "/schedule"}, {"name": "알림", "url": "/alerts"}],
         }, media_type="application/manifest+json")
 

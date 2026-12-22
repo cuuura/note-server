@@ -93,3 +93,30 @@ def test_detect_long_single_line_is_fast():
         assert time.monotonic() - t < 3
     found = detect("x " * 1500 + "메일 a@b.com 그리고 pw: hunter22")
     assert {f.kind for f in found} == {"email", "password"} and all(f.column > 3000 for f in found)
+
+
+def test_spoken_values_in_call_script():
+    """통화 받아쓰기: 말로 불러 준 값과 조사가 바로 붙은 값도 가린다."""
+    from note_server.masking.mask import Masker, Secret
+
+    def run(t, secrets=()):
+        m = Masker(list(secrets))
+        return m.mask(t), list(m.new_values().values())
+
+    assert run("비밀번호 알려드릴게요.\n화자 1\n네\n화자 2\n에이비씨 일이삼 골뱅이예요")[1] == [("password", "에이비씨 일이삼 골뱅이")]
+    assert run("비번은 abc 123 골뱅이요")[1] == [("password", "abc 123 골뱅이")]
+    assert run("아이디는 에이디엠아이엔 이고")[1] == [("account", "에이디엠아이엔")]
+    assert run("서버는 십 점 이십 점 삼 점 십오이고")[1] == [("ip", "십 점 이십 점 삼 점 십오")]
+    assert run("공일공 일이삼사 오육칠팔이에요")[1] == [("id", "공일공 일이삼사 오육칠팔")]
+    assert run("010 1234 5678로 전화")[1] == [("id", "010 1234 5678")]
+    for t in ("비밀번호를 바꿔 주세요", "비밀번호는 다음 주에 바꿀게요", "계정 신청 이 일 이후 오 일 이내 회신",
+              "비밀번호 정책은 이사님이 이번 주 오후 두 시에 공유 드린다고 하셨어요. 이 디비 이관은 구 일이에요",
+              "비밀번호 변경은 SQL 2019 이후로 유지합니다. 이 일 오전에 공지 하나 더 드릴게요", "버전 1.2.3.4.5"):
+        assert run(t) == (t, []), t
+    # 조사가 바로 붙은 값
+    known = [Secret("appadmin", "account", "n"), Secret("에이비씨 일이삼", "password", "n")]
+    assert run("appadmin으로 10.9.9.9에서, 에이비씨 일이삼이에요. appadmin2", known)[0] == (
+        "<ACCOUNT-1>으로 <IP-1>에서, <PASSWORD-1>이에요. appadmin2")
+    assert run("비번은 abc123!이에요")[1] == [("password", "abc123!")]
+    m = Masker([])
+    assert m.add("비번 말고 Qw12로", {"Qw12": "password"}) == "비번 말고 <PASSWORD-1>로"

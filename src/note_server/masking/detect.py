@@ -21,7 +21,8 @@ class Finding:
         return {"kind": self.kind, "line": self.line, "column": self.column}
 
 
-_IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?:/\d{1,2})?(?![\w.])")
+# 뒤에 조사가 바로 붙거나("10.1.1.1에서") 문장이 끝나도("10.1.1.1.") 값이다. 1.2.3.4.5 같은 번호는 아니다.
+_IPV4 = re.compile(r"(?<![A-Za-z0-9_.])(\d{1,3}(?:\.\d{1,3}){3})(?:/\d{1,2})?(?![A-Za-z0-9_]|\.\w)")
 _IPV6 = re.compile(r"(?<![\w:])((?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}(?:::?[0-9A-Fa-f]{1,4})*)(?![\w:])")
 # 이미 가린 값: 맨 자리표시자 <PASSWORD-1> 또는 비밀 노트 링크 [[원격 PC 접속정보|<PASSWORD-1>]]
 _MASKED = r"(?!<[A-Z]+-\d+>)(?!\[\[[^\[\]\n]*\|<[A-Z]+-\d+>\]\])"
@@ -33,7 +34,7 @@ def masked_at(text: str, pos: int) -> bool:
     return bool(_MASKED_AT.match(text, pos))
 
 
-_NOT_VALUE = (r"(?!(?:별도|비밀\s*노트|비밀노트|참고|참조|없음|미정|동일|생략|위|아래|해당|변경|확인|추후|담당자|링크)"
+_NOT_VALUE = (r"(?!(?:별도|비밀\s*노트|비밀노트|참고|참조|없음|미정|동일|생략|위|아래|해당|변경|확인|추후|담당자|링크|다음|이번|지금|나중에|아직)"
               r"(?:\s|$|[.,)]))")
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _PASSWORD_LINE = re.compile(
@@ -69,7 +70,7 @@ _CONN_USERPASS = re.compile(r"[a-zA-Z][\w+.-]{0,30}://[^\s/:@]{1,200}:[^\s/@]{1,
 _JDBC = re.compile(r"(?i)(?<![a-z0-9])jdbc:[a-z0-9]{1,30}:[^\s]{0,500}(?:password|user)=[^\s;&]+")
 _RRN = re.compile(r"(?<!\d)\d{6}-?[1-8]\d{6}(?!\d)")
 _PHONE = re.compile(r"(?<!\d)(?:01[016789]|0[2-6]\d?)-?\d{3,4}-?\d{4}(?!\d)")
-_EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[A-Za-z0-9가-힣-]+(?:\.[A-Za-z0-9-]+)+")
 
 # 버전 번호나 예시로 흔한 값은 IP로 보지 않는다
 _IP_ALLOW = {"0.0.0.0", "127.0.0.1", "255.255.255.255", "255.255.255.0"}

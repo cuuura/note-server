@@ -35,6 +35,7 @@ from .detect import (
     account_value,
     masked_at,
 )
+from .spoken import ENDING, spoken_spans
 
 # 비밀 노트 속성으로 적는 종류(마스킹 사전). logic은 노트 본문이 값이다.
 DICT_KINDS = ("ip", "account", "password", "id", "key", "conn")
@@ -53,6 +54,7 @@ TOKEN = re.compile(r"\[\[([^\[\]|\n]+)\|<([A-Z]+-\d+)>\]\]|<([A-Z]+-\d+)>")
 
 _PRIVATE_KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
 _TOKEN_SPLIT = re.compile(r"[\s,;()\[\]{}<>\"'`|=]+")
+_ASCII_VALUE = re.compile(rf"([!-~]+){ENDING}[.,]?$")
 _PW_VALUE = re.compile(r"(?:[:=]|는|은)\s*(\S+)$")
 
 
@@ -97,13 +99,20 @@ class Secret:
     note: str  # 비밀 노트 이름
 
 
+def _bounded(value: str, flags: int = 0) -> re.Pattern:
+    """값이 다른 낱말 속에서 바뀌지 않게 경계를 둔 패턴. 조사가 바로 붙은 것("appadmin으로")은 값으로 본다."""
+    head = r"(?<![\w.-])" if "가" <= value[0] <= "힣" else r"(?<![A-Za-z0-9_.-])"
+    tail = rf"(?={ENDING}?(?![\w-]))" if "가" <= value[-1] <= "힣" else r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])"
+    return re.compile(head + re.escape(value) + tail, flags)
+
+
 def _dict_rx(s: Secret) -> re.Pattern | None:
     if s.kind == "logic":
         return None
     if len(s.value) < (4 if s.kind == "password" else 3):
         return None
     flags = 0 if s.kind == "password" else re.IGNORECASE
-    return re.compile(r"(?<![\w.-])" + re.escape(s.value) + r"(?![\w-]|\.\w)", flags)
+    return _bounded(s.value, flags)
 
 
 def _logic_spans(text: str, logic: list[Secret]) -> list[tuple[int, int, Secret]]:
@@ -209,7 +218,13 @@ class Masker:
                 s = m.start() + val.start(1)
                 if any(a <= s < b for a, b in idpw):
                     continue
-                spans.append((s, m.end(), "password", val.group(1), False))
+                v = val.group(1)
+                if bare := _ASCII_VALUE.match(v):  # "abc123!이에요"는 abc123!만 값
+                    v = bare.group(1)
+                spans.append((s, s + len(v), "password", v, False))
+        for start, stop, kind in spoken_spans(text):
+            if not self._skip(text[start:stop]):
+                spans.append((start, stop, kind, text[start:stop], False))
         for rx, kind in ((_CONN_USERPASS, "conn"), (_JDBC, "conn"), (_RRN, "id"), (_PHONE, "id"), (_EMAIL, "id")):
             for m in rx.finditer(text):
                 if not self._skip(m.group(0)):
@@ -252,7 +267,7 @@ class Masker:
                 continue
             kind = found[value]
             # 짧은 값(계정 sa 등)이 다른 낱말 속에서 바뀌지 않게 낱말 경계에서만 바꾼다
-            rx = re.compile(r"(?<![\w.-])" + re.escape(value) + r"(?![\w-]|\.\w)")
+            rx = _bounded(value)
             n = len(rx.findall(text))
             if not n:
                 continue

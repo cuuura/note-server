@@ -292,3 +292,45 @@ def test_recheck_failed_runs_when_ai_is_back(vault, full, vault_dir, tmp_path):
     after = vault.read(res["path"])
     assert after["properties"]["ai_check"] == "ok" and "Kestrel" not in after["body"]
     assert app.recheck_failed() == 0
+
+
+def test_read_text_encodings_and_binary():
+    from note_server.core.textfile import read_text
+
+    t = "화자 1 (00:01)\n다음 주 화요일에 점검 갈게요.\n"
+    for enc in ("utf-8", "utf-8-sig", "cp949", "utf-16", "utf-16-le", "utf-16-be"):
+        assert read_text(t.encode(enc)) == t, enc
+    assert read_text(b"\x00\x00\x00\x1cftypM4A \x00\x00\x02\x00") is None
+    assert read_text(b"\x89PNG\x00\x00") is None
+
+
+def test_collect_recording_with_utf16_script(vault, full, vault_dir, tmp_path, monkeypatch):
+    """갤럭시 녹음 앱: 녹음(m4a)과 UTF-16 스크립트. 스크립트는 가려서 읽고, 녹음은 원본만 둔다."""
+    from note_server.intake import app as intake
+
+    app, _ = _app(vault, tmp_path)
+    c = TestClient(app.app(), base_url="http://localhost")
+    c.post("/collect/login", data={"username": "me", "password": PW})
+    token = re.search(r'name="csrf" value="([^"]+)"', c.get("/collect").text).group(1)
+    audio = b"\x00\x00\x00\x1cftypM4A " + b"\x00" * (6 * 1024 * 1024)  # 5MB를 넘는 녹음
+    script = "화자 1\n서버는 10.20.3.15 이고 다음 주에 점검 갈게요.\n".encode("utf-16")
+    r = c.post("/collect", data={"csrf": token, "memo": ""},
+               files=[("files", ("통화.m4a", audio)), ("files", ("통화.txt", script))])
+    assert "넣었습니다" in r.text
+    text = next((vault_dir / "00-inbox").glob("*.md")).read_text(encoding="utf-8")
+    assert "점검 갈게요" in text and "10.20.3.15" not in text and "녹음 받아쓰기는" in text
+    assert next((tmp_path / "raw").rglob("통화.m4a")).stat().st_size == len(audio)
+    r = c.post("/collect", data={"csrf": token, "memo": ""}, files=[("files", ("큰.log", b"a" * (6 * 1024 * 1024)))])
+    assert "5MB를 넘습니다" in r.text
+    monkeypatch.setattr(intake, "MAX_AUDIO", 1024 * 1024)
+    r = c.post("/collect", data={"csrf": token, "memo": ""}, files=[("files", ("통화.m4a", audio))])
+    assert "1MB를 넘습니다" in r.text
+
+
+def test_share_without_service_worker_stores_nothing(vault, full, vault_dir, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    c = TestClient(app.app(), base_url="http://localhost")
+    c.post("/collect/login", data={"username": "me", "password": PW})
+    r = c.post("/collect/share", files=[("files", ("통화.m4a", b"x"))])
+    assert "한 번 더 공유" in r.text
+    assert not list((vault_dir / "00-inbox").glob("*.md"))

@@ -49,6 +49,7 @@ from ..gateway.viewer import I_CAL, I_CHECK, I_FOLDER, I_GRAPH, I_PLUS, I_SEARCH
 from ..masking.llm import CheckFailed, LocalChecker, interactive
 from ..masking.mask import code_segments, link
 from ..masking.private import PrivateStore
+from ..core.textfile import AUDIO_EXT, read_text
 from ..core.upload_guard import request_too_big
 from .migrate import ImportQueue, unpack
 from .secrets import SecretFlow, _dump
@@ -59,7 +60,9 @@ _LOGIC_SOURCE = re.compile(r"^(\S+) 수집 (\S+)$")
 COOKIE = "note_collect"  # 예전 수집 전용 로그인(남아 있으면 계속 받아 준다)
 SHARED = "note_review"  # 노트 보기·승인·일정과 같은 로그인
 MAX_FILE = 5 * 1024 * 1024
+MAX_AUDIO = 100 * 1024 * 1024  # 녹음 파일(통화·회의)은 길어서 따로 둔다
 MAX_FILES = 10
+MAX_TOTAL = 200 * 1024 * 1024
 MAX_IMPORT = 200 * 1024 * 1024
 MAX_IMPORT_FILES = 2000
 CODE_EXT = {".sql", ".java", ".js", ".ts", ".py", ".sh", ".c", ".cpp", ".cs", ".kt", ".go", ".php", ".rb", ".pls",
@@ -96,13 +99,8 @@ def _fence(text: str) -> str:
     return f"{'~' * n}text\n{text.rstrip()}\n{'~' * n}"
 
 
-def _decode(data: bytes) -> str | None:
-    for enc in ("utf-8", "cp949"):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return None
+def _limit(name: str) -> int:
+    return MAX_AUDIO if Path(name).suffix.lower() in AUDIO_EXT else MAX_FILE
 
 
 class IntakeApp(SecretWorkshop):
@@ -217,7 +215,7 @@ class IntakeApp(SecretWorkshop):
 <textarea id="memo" name="memo" rows="7" placeholder="메모·로그·설정을 적거나 붙여 넣고, 무엇을 남길지 한 줄 적어 주세요.&#10;예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로"></textarea>
 <ul class="chips"></ul>
 <div class="cbar"><label class="attach" title="파일·사진 넣기" data-key="Ctrl+Alt+U">{I_PLUS}<input class="fpick" type="file" name="files" multiple></label>
-<span class="chint">파일·사진은 + 버튼, 붙여넣기, 끌어놓기로 넣어요 (최대 {MAX_FILES}개, 각 5MB)</span>
+<span class="chint">파일·사진은 + 버튼, 붙여넣기, 끌어놓기로 넣어요 (최대 {MAX_FILES}개, 각 5MB, 녹음은 100MB)</span>
 <select name="project" aria-label="프로젝트">{opts}</select></div></div>
 <details class="adv"><summary>고급</summary>
 <label>종류 <small>보통은 자동으로 판단해요</small></label><div class="kinds k3">
@@ -231,7 +229,7 @@ class IntakeApp(SecretWorkshop):
     def _form(self, sid: str, notice: str = "") -> HTMLResponse:
         return self._page(f"""<div class="phead"><h1 class="title">새로 넣기</h1></div>
 <p class="lead">메모·로그·설정·사진을 넣으면 수집함에 들어가요. 원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봐요.
-어느 화면에서나 <kbd>Ctrl</kbd>+<kbd>Space</kbd>로 바로 넣을 수 있어요.</p>{notice}
+휴대폰에서는 녹음 앱 등의 공유하기에서 NeuroNote를 골라도 돼요. 어느 화면에서나 <kbd>Ctrl</kbd>+<kbd>Space</kbd>로 바로 넣을 수 있어요.</p>{notice}
 {self.form_html(sid)}
 <p class="foot"><a href="/collect/import">기존 노트 이관 →</a> · <a href="/collect/secret">비밀 작업실(비밀 노트 고치기) →</a></p>""", sid=sid)
 
@@ -246,7 +244,15 @@ class IntakeApp(SecretWorkshop):
     async def index(self, request: Request) -> Response:
         if not self._user(request):
             return self._login()
-        return self._form(_sid(self.accounts, request))
+        notice = ""
+        if request.query_params.get("share") == "retry":
+            notice = ('<p class="flash err">공유한 파일을 아직 받지 못했어요. 이제 준비됐으니 녹음 앱에서 한 번 더 공유해 주세요.</p>')
+        return self._form(_sid(self.accounts, request), notice)
+
+    async def shared(self, request: Request) -> Response:
+        """휴대폰 공유하기(manifest의 share_target). 보통은 서비스 워커가 기기에서 받아 새로 넣기 칸에 담는다.
+        여기까지 온 것은 서비스 워커가 아직 없을 때다. 다른 사이트도 보낼 수 있는 요청이라 내용은 저장하지 않는다."""
+        return RedirectResponse("/collect?share=retry", status_code=303)
 
     async def login(self, request: Request) -> Response:
         form = await request.form()
@@ -304,8 +310,8 @@ class IntakeApp(SecretWorkshop):
                 return JSONResponse({"ok": False, "html": "로그인이 풀렸어요. 다시 로그인해 주세요."}, status_code=401)
             return RedirectResponse("/collect", status_code=303)
         sid = _sid(self.accounts, request)
-        if request_too_big(request.headers, MAX_FILES * MAX_FILE + 2 * 1024 * 1024):  # 읽기 전에 크기부터
-            return reply(False, f"한 번에 넣을 수 있는 크기를 넘었습니다(파일 {MAX_FILES}개, 각 5MB).", status=413)
+        if request_too_big(request.headers, MAX_TOTAL + 2 * 1024 * 1024):  # 읽기 전에 크기부터
+            return reply(False, f"한 번에 넣을 수 있는 크기를 넘었습니다(합계 200MB).", status=413)
         form = await request.form(max_files=MAX_FILES, max_part_size=MAX_FILE)
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
             return reply(False, "요청이 만료됐습니다. 다시 넣어 주세요.", status=400)
@@ -317,8 +323,8 @@ class IntakeApp(SecretWorkshop):
         files = []
         for f in uploads:
             data = await f.read()
-            if len(data) > MAX_FILE:
-                return reply(False, f"{html.escape(f.filename)}: 5MB를 넘습니다.", status=400)
+            if len(data) > (cap := _limit(f.filename)):
+                return reply(False, f"{html.escape(f.filename)}: {cap // 1024 ** 2}MB를 넘습니다.", status=400)
             files.append((_safe_name(f.filename), data))
         kind = str(form.get("kind", "auto"))
         title = str(form.get("logic_title", "")).strip()
@@ -367,8 +373,8 @@ class IntakeApp(SecretWorkshop):
         out = [("memo.txt", memo)] if memo else []
         for name, data in files:
             ext = Path(name).suffix.lower()
-            if (ext in TEXT_EXT or not ext) and b"\x00" not in data[:4096]:
-                t = _decode(data)
+            if ext in TEXT_EXT or not ext:
+                t = read_text(data)
                 if t is not None:
                     out.append((name, t))
         return out
@@ -404,8 +410,8 @@ class IntakeApp(SecretWorkshop):
             return "note", ""
         texts = [memo] if memo else []
         for name, data in files:
-            if Path(name).suffix.lower() in TEXT_EXT and b"\x00" not in data[:4096]:
-                t = _decode(data)
+            if Path(name).suffix.lower() in TEXT_EXT:
+                t = read_text(data)
                 if t:
                     texts.append(t)
         if not texts:
@@ -447,7 +453,7 @@ class IntakeApp(SecretWorkshop):
         attachments = []
         for name, data in files:
             ext = Path(name).suffix.lower()
-            text = _decode(data) if (ext in TEXT_EXT or not ext) and b"\x00" not in data[:4096] else None
+            text = read_text(data) if ext in TEXT_EXT or not ext else None
             if text is None:
                 attachments.append(name)
             else:
@@ -468,7 +474,9 @@ class IntakeApp(SecretWorkshop):
                 parts.append((f"첨부: {masker.mask(name)}", _fence(masked_text)))
         if attachments:
             parts.append(("본문을 읽지 못한 첨부", "\n".join(
-                f"- {masker.mask(a)} (원본은 서버에만 있음. 사진의 글자 인식은 아직 지원하지 않음)"
+                f"- {masker.mask(a)} (원본은 서버에만 있음. "
+                + ("녹음 받아쓰기는" if Path(a).suffix.lower() in AUDIO_EXT else "사진의 글자 인식은")
+                + " 아직 지원하지 않음)"
                 for a in attachments)))
 
         memo_view = sources[0][1] if memo else ""
@@ -542,7 +550,8 @@ class IntakeApp(SecretWorkshop):
             if p.name == "memo.txt":
                 memo = p.read_text(encoding="utf-8")
             else:
-                files.append((p.name, p.read_bytes()))
+                # 녹음은 글로 읽지 않으므로 이름만 있으면 된다
+                files.append((p.name, b"" if p.suffix.lower() in AUDIO_EXT else p.read_bytes()))
         project = "".join(link_targets(props.get("project"))[:1])
         with self._submit_lock, interactive():
             kind, guess = self.judge_kind(memo, files)
@@ -638,8 +647,8 @@ class IntakeApp(SecretWorkshop):
         """핵심 로직: 원본 폴더와 80-private에만 둔다."""
         texts = [memo] if memo.strip() else []
         for _, data in files:
-            t = _decode(data)
-            if t is not None and b"\x00" not in data[:4096]:
+            t = read_text(data)
+            if t is not None:
                 texts.append(t)
         text = "\n\n".join(x.strip() for x in texts if x.strip())
         if not text:
@@ -761,7 +770,7 @@ class IntakeApp(SecretWorkshop):
         now = datetime.now(self.tz)
         when = now.strftime("%Y-%m-%d %H:%M")
         src = self.queue.source(state["id"], item["rel"])
-        text = _decode(src.read_bytes())
+        text = read_text(src.read_bytes())
         if text is None:
             item["status"], item["note"] = "skipped", "글자를 읽지 못함(원본에만 보관)"
             return item
@@ -885,6 +894,7 @@ class IntakeApp(SecretWorkshop):
         return Starlette(routes=[
             Route("/collect", self.index, methods=["GET"]),
             Route("/collect", self.submit, methods=["POST"]),
+            Route("/collect/share", self.shared, methods=["POST"]),
             Route("/collect/login", self.login, methods=["POST"]),
             Route("/collect/logout", self.logout, methods=["POST"]),
             Route("/collect/health", self.health, methods=["GET"]),
@@ -966,6 +976,7 @@ class IntakeRouter:
         return Starlette(routes=[
             Route("/collect", r("index"), methods=["GET"]),
             Route("/collect", r("submit"), methods=["POST"]),
+            Route("/collect/share", r("shared"), methods=["POST"]),
             Route("/collect/login", r("login"), methods=["POST"]),
             Route("/collect/logout", r("logout"), methods=["POST"]),
             Route("/collect/health", r("health"), methods=["GET"]),
