@@ -41,12 +41,12 @@ _COMMON_LINKS = {"hubs": HUBS}
 TYPES: dict[str, TypeSpec] = {
     "howto": TypeSpec(
         NOTES, ("hubs", "applies_to"), ("사전 조건", "절차", "확인 방법", "되돌리기"),
-        description="두 번 이상 쓸 절차. 이름: 대상 + 작업 (예: DB 이관 절차)",
+        description="두 번 이상 쓸 절차. 이름: 대상 + 작업 (예: DB 이관 절차). applies_to는 제품 노트가 있으면 링크로(예: \"[[Oracle]] 19c\")",
         link_props=_COMMON_LINKS,
     ),
     "troubleshooting": TypeSpec(
         NOTES, ("hubs", "applies_to"), ("증상", "환경", "원인", "해결", "재발 방지"),
-        description="원인이 뻔하지 않았던 장애와 해결. 이름: 상황 + 증상 (예: 이관 후 한글 깨짐). 증상에는 오류 메시지 원문을 쓴다.",
+        description="원인이 뻔하지 않았던 장애와 해결. 이름: 상황 + 증상 (예: 이관 후 한글 깨짐). 증상에는 오류 메시지 원문을 쓴다. applies_to는 제품 노트가 있으면 링크로.",
         link_props=_COMMON_LINKS,
     ),
     "decision": TypeSpec(
@@ -111,7 +111,7 @@ TYPES: dict[str, TypeSpec] = {
     ),
     "hub": TypeSpec(
         HUBS, (), (),
-        description="기술 영역 허브. 사용자가 정한 영역만 만든다. 목록은 서버가 붙이는 Bases 뷰가 보여 준다.",
+        description="기술 영역 허브. 사용자가 정한 영역만 만든다. summary에 무엇을 넣고 넣지 않는지 두세 줄로 쓴다. 목록은 서버가 붙이는 Bases 뷰가 보여 준다.",
     ),
     "area": TypeSpec(
         AREAS, (), (),
@@ -124,7 +124,7 @@ TYPES: dict[str, TypeSpec] = {
     ),
     "person": TypeSpec(
         CONCEPTS, (), (),
-        description="업무 관계자. 이름은 실명, 전화번호·이메일은 쓰지 않는다. 회의록 참석자는 이 노트로 잇는다.",
+        description="업무 관계자. 이름은 실명, 전화번호·이메일은 쓰지 않는다. 회의록 참석자와 요청자는 이 노트로 잇는다.",
         link_props={"customer": CUSTOMERS},
     ),
 }

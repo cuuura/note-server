@@ -27,6 +27,7 @@ INSTRUCTIONS = """\
   쓸 수 있는 허브·고객사·프로젝트 이름이 거기에 있습니다.
 - 먼저 search로 기존 노트를 찾으세요. 있으면 새로 만들지 말고 갱신합니다.
 - 저장이 거부되면 problems의 fix대로 고쳐 다시 보내세요.
+- 저장 결과에 link_hints가 있으면 관련 노트·제품·사람 링크가 빠졌다는 뜻입니다. 후보를 확인해 맞는 것만 이으세요.
 - 수정할 때는 read_note가 준 version을 base_hash로 보내세요.
 - 노트마다 번호(number)가 있습니다. 사용자가 "#12", "12번 노트"처럼 번호로 말하면 노트를 가리키는 자리(note·path·task)에
   "#12"를 그대로 넣으면 됩니다. 결과를 알려 줄 때도 "#12 제목"처럼 번호를 함께 쓰세요.
@@ -165,6 +166,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
             "projects": [r["title"] for r in vault.index.list(folder=PROJECTS)],
         }
         names = {k: sorted(v)[:200] for k, v in names.items()}
+        names["hub_about"] = {r.title: r.summary for r in vault.index.note_rows() if r.folder == HUBS and r.summary}
         view = vault.areas()
         by_area: dict[str, list[str]] = {}
         for r in vault.index.list(folder=CUSTOMERS):

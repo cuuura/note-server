@@ -42,7 +42,7 @@ def test_tools_end_to_end(vault_dir, tmp_path):
             assert "get_guidelines" in early["notice"]
             full = _payload(await c.call_tool("get_guidelines", {}))
             assert "작업별로 남는 노트" in full["rules"]
-            assert set(full["vault"]) == {"hubs", "customers", "projects", "areas", "default_area", "customers_by_area"}
+            assert set(full["vault"]) == {"hubs", "hub_about", "customers", "projects", "areas", "default_area", "customers_by_area"}
             assert full["vault"]["hubs"]
             r = _payload(await c.call_tool("create_note", {
                 "type": "howto", "title": "DB 이관 절차", "properties": HOWTO_PROPS, "sections": HOWTO_SECTIONS,

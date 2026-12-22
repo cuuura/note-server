@@ -23,6 +23,7 @@ from .actors import AI_OLD, SYSTEM_ACTORS, actor_of, stamp, what_of
 from .checks import check_note, check_title, note_too_large
 from .errors import NoteError, Problems
 from .index import Index
+from .linkhints import link_hints
 from .note import Note, Section, link_targets, version_hash
 from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
@@ -1196,7 +1197,14 @@ class Vault:
                 if tasks:
                     out["tasks"] = tasks
                     out["version"] = version_hash(full.read_bytes())
+            self._add_link_hints(out, out["title"], _parse(self._resolve(out["path"])[1].read_bytes(), out["path"]))
         return out
+
+    def _add_link_hints(self, out: dict[str, Any], title: str, note: Note) -> None:
+        """연결 규칙에서 빠진 것을 결과에 붙인다. 저장은 막지 않는다."""
+        hints = link_hints(title, note, self.index.note_rows())
+        if hints:
+            out["link_hints"] = hints
 
     def _create_locked(
         self,
@@ -1393,7 +1401,9 @@ class Vault:
         note.properties["updated"] = self._now().isoformat(timespec="seconds")
         self._validate(note)
         version = self._write(rel, full, note.render(), agent, f"{tool}: {rel}")
-        return {"ok": True, "path": rel, "version": version}
+        out = {"ok": True, "path": rel, "version": version}
+        self._add_link_hints(out, PurePosixPath(rel).stem, note)
+        return out
 
     def append_section(self, agent: Agent, *, path: str, base_hash: str, section: str, content: str) -> dict[str, Any]:
         agent.require("draft")
@@ -2010,8 +2020,10 @@ class Vault:
                 path=rel, author=agent.name, via=agent.via, reason=reason, base_version=current, text=after,
                 created=self._now().isoformat(timespec="seconds"), base_text=data.decode("utf-8"),
             ))
-        return {"ok": True, "proposal": p.id, "path": rel, "state": "pending",
-                "message": "수정 제안을 남겼습니다. 사람이 승인 화면에서 반영하거나 반려합니다. 노트는 아직 그대로입니다."}
+            out = {"ok": True, "proposal": p.id, "path": rel, "state": "pending",
+                   "message": "수정 제안을 남겼습니다. 사람이 승인 화면에서 반영하거나 반려합니다. 노트는 아직 그대로입니다."}
+            self._add_link_hints(out, PurePosixPath(rel).stem, n)
+        return out
 
     def pending_proposals(self) -> list[Proposal]:
         return [p for p in self.proposals.all() if p.state == "pending"]

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .linkhints import NoteRow
 from .note import Note, body_links, link_targets
 from .schema import SEALED_FOLDERS
 
@@ -283,6 +284,14 @@ class Index:
         with self._lock:
             return [(t, [c for c in (cu or "").split(",") if c])
                     for t, cu in self._db.execute(q, (folder.rstrip("/") + "/%",))]
+
+    def note_rows(self) -> list[NoteRow]:
+        """연결 규칙 알림(core.linkhints)에 쓰는 노트 목록(비밀 노트 제외)."""
+        q = ("SELECT m.path, m.title, m.type, m.status, m.summary, f.aliases, m.number "
+             "FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed=0 ORDER BY m.path")
+        with self._lock:
+            return [NoteRow(p, t, ty, st, sm or "", [a for a in (al or "").split("\n") if a], no)
+                    for p, t, ty, st, sm, al, no in self._db.execute(q)]
 
     def area_rows(self) -> list[tuple[str, str, str | None, str | None, str | None, str | None]]:
         """(경로, 제목, 종류, 직접 단 영역(영역 노트는 상위), 고객사, 프로젝트). 영역 계산용(비밀 노트 제외)."""
