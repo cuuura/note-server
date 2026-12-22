@@ -537,9 +537,8 @@ class IntakeApp(SecretWorkshop):
             # 가리기·AI 확인·받아쓰기는 오래 걸릴 수 있다. 파일만 받아 두고 뒤에서 차례로 한다
             await run_in_threadpool(self._enqueue, user.username, memo, project, files, kind, title)
             used()
-            return reply(True, '<div class="okbox">✓ 받았어요. 이제 이 화면을 닫아도 돼요.<br><span class="meta">'
-                               '가리기와 받아쓰기는 뒤에서 차례로 해요. 진행 상황은 <a href="/alerts#put">알림</a>에서 볼 수 있어요.'
-                               '</span></div>', {"kind": "queued"})
+            return reply(True, '<div class="okbox sent"><span>✓ 전송이 완료됐습니다.</span>'
+                               '<a class="gh" href="/alerts#put">대기열 확인</a></div>', {"kind": "queued"})
         else:
             res = await run_in_threadpool(self.handle, user.username, memo, project, files, kind, title)
             used()
