@@ -11,6 +11,7 @@ import html
 from datetime import date, timedelta
 from urllib.parse import quote, urlencode
 
+from starlette.datastructures import QueryParams
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
@@ -28,6 +29,7 @@ ACTIONS = {"done": "완료", "doing": "진행 중", "todo": "할 일로", "hold"
 VIEWS = {"month": "월간", "week": "주간", "day": "일간", "board": "칸반"}
 WD = "월화수목금토일"
 MAX_CHIPS = 3
+LAST_VIEW = "sched_view"  # 마지막으로 본 보기·날짜·필터(쿠키). 노트 화면을 거쳐 편집해도 저장 뒤 여기로 돌아간다
 
 
 def _d(v: str | None) -> date | None:
@@ -320,7 +322,7 @@ class SchedulePage:
         hol = _hol(data).get(anchor)
         banner = f'<p class="holbar">🎌 {html.escape(hol)}</p>' if hol else ""
         rows = "".join(self._row(i, sid, back) for i in items) or '<p class="none">이 날 일정이 없어요.</p>'
-        add = f'<p><a class="gh addbtn" href="/schedule/edit?d={anchor}">+ 이 날짜로 일정 추가</a></p>'
+        add = f'<p><a class="gh addbtn" href="/schedule/edit?d={anchor}&amp;back={quote(back)}">+ 이 날짜로 일정 추가</a></p>'
         return f'<div class="inner">{banner}{rows}{add}</div>'
 
     # --- 화면 ---
@@ -342,6 +344,7 @@ class SchedulePage:
                     sep = "&" if "?" in back else "?"
                     return RedirectResponse(f"{back}{sep}ok={quote(msg)}", status_code=303)
                 notice = f'<p class="flash err">{html.escape(msg[1:])}</p>'
+            q = QueryParams(back.partition("?")[2])  # 실패해도 보던 화면 그대로 그린다
         elif q.get("ok"):
             notice = f'<p class="flash">✓ {html.escape(flash_text(self.r.vault_for(user), q["ok"][:200]))}</p>'
 
@@ -408,7 +411,7 @@ class SchedulePage:
                 f'<button class="gh ico">{I_SEARCH}검색</button>'
                 + (f'<a class="gh" href="/schedule?view={view}&amp;d={anchor}">필터 지우기</a>' if fparams else "")
                 + f'<span class="sp"></span><a class="gh ico" href="/notes/settings#sched">{I_GEAR}구분·공휴일 설정</a>'
-                f'<a class="pri addbtn" data-key="Alt+T" href="/schedule/edit?d={anchor}">+ 일정</a></form>')
+                f'<a class="pri addbtn" data-key="Alt+T" href="/schedule/edit?d={anchor}&amp;back={quote(back)}">+ 일정</a></form>')
         head = (f'<div class="shead"><div class="st"><h1>{title}</h1><span class="sum">미완료 {open_n}건'
                 + (f' · <b class="lt">기한 지남 {len(late)}건</b>' if late else "") + f'</span></div>{nav}'
                 f'<div class="seg">{seg}</div></div>{filt}')
@@ -430,7 +433,10 @@ class SchedulePage:
                 '<p class="foot">일정은 여기서 추가·편집하거나 에이전트에게 말해 주세요. 칸반은 카드를 끌거나 ⋯ 버튼으로 옮겨요. '
                 f'공휴일: {html.escape(country_name(raw.sched.country) or "표시 안 함")}</p>'
                 '</div><script src="/notes/viewer.js" defer></script>')
-        return self.r.ui(request, user, "일정", main, tab="schedule")
+        resp = self.r.ui(request, user, "일정", main, tab="schedule")
+        resp.set_cookie(LAST_VIEW, back, max_age=12 * 3600, path="/schedule", httponly=True,
+                        secure=self.r.secure, samesite="lax")
+        return resp
 
     @staticmethod
     def _back(v: str) -> str:
@@ -444,8 +450,8 @@ class SchedulePage:
         qs = {"view": view if view in VIEWS else "month"}
         if d:
             qs["d"] = d.isoformat()
-        for k in ("cat", "q"):
-            v = (p.get(k) or [""])[0][:60]
+        for k, size in (("cat", 60), ("q", 60), ("area", 200), ("cust", 200)):
+            v = (p.get(k) or [""])[0][:size]
             if v:
                 qs[k] = v
         return "/schedule?" + urlencode(qs)
@@ -623,7 +629,8 @@ class SchedulePage:
             except NoteError as ex:
                 return self.r.ui(request, user, "일정", f'<div class="inner"><p class="flash err">{html.escape(ex.message)}</p></div>',
                                  tab="schedule", status=404)
-            back = self._back(q.get("back", "") or (f"/schedule?view=day&d={q.get('d')}" if _d(q.get("d")) else ""))
+            back = self._back(q.get("back", "") or request.cookies.get(LAST_VIEW, "")
+                              or (f"/schedule?view=day&d={q.get('d')}" if _d(q.get("d")) else ""))
             version = ""
             if path:
                 try:

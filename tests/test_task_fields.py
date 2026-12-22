@@ -156,3 +156,43 @@ def test_project_picker_filter_data_and_group_setting(vault, full, tmp_path):
     assert '"group": true' in page
     c.post("/schedule/settings", data={"csrf": csrf, "action": "project_view"})
     assert vault.sched.project_by_customer is False
+
+
+def test_save_returns_to_last_view(vault, full, tmp_path):
+    """저장하면 월간이 아니라 직전에 보던 보기·날짜·필터로 돌아간다."""
+    import html
+    from urllib.parse import parse_qs, urlsplit
+
+    vault.create(full, type="task", title="주간 점검", properties={
+        "due": "2027-03-10", "category": "업무", "project": "[[A사 차세대 시스템 구축]]"}, sections={"내용": "x"})
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/schedule"})
+
+    def field(page: str, name: str) -> str:
+        return html.unescape(re.search(rf'name="{name}" value="([^"]*)"', page).group(1))
+
+    def qs(url: str) -> dict:
+        return {k: v[0] for k, v in parse_qs(urlsplit(url).query).items() if k != "ok"}
+
+    def save(page: str, **kw) -> dict:
+        data = {k: field(page, k) for k in ("csrf", "path", "version", "back")}
+        r = c.post("/schedule/edit", data={**data, "state": "doing", "due_d": "2027-03-11", **kw},
+                   follow_redirects=False)
+        assert r.status_code == 303, r.text
+        return qs(r.headers["location"])
+
+    # 주간 보기 → 노트 화면 → '일정 편집'(돌아갈 주소가 없는 링크) → 저장
+    seen = {"view": "week", "d": "2027-03-10", "cat": "업무", "cust": "A사"}
+    week = c.get("/schedule", params=seen).text
+    note = c.get(re.search(r'class="wcard[^"]*" href="([^"]+)"', week).group(1)).text
+    edit = html.unescape(re.search(r'href="(/schedule/edit\?[^"]+)">일정 편집', note).group(1))
+    assert save(c.get(edit).text) == seen
+    # 달력의 '+ 일정'도 보던 보기로 (예전에는 일간으로 갔다)
+    seen = {"view": "month", "d": "2027-03-10"}
+    month = c.get("/schedule", params=seen).text
+    add = html.unescape(re.search(r'href="(/schedule/edit\?[^"]+)">\+ 일정', month).group(1))
+    assert save(c.get(add).text, title="새로 넣은 일") == seen
+    # 버튼 처리에 실패해도 보던 화면을 그대로 그린다
+    r = c.post("/schedule", data={"csrf": field(month, "csrf"), "path": "없는.md", "action": "done",
+                                  "back": "/schedule?view=day&d=2027-03-10"})
+    assert "flash err" in r.text and "3월 10일 (수)" in r.text
