@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from note_server.core.errors import NoteError
-from note_server.core.vault import TRASH_DIR
+from note_server.core.vault import TRASH_DIR, Agent
 
 from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
 from .test_review import PW, _client, _csrf
@@ -162,3 +162,25 @@ def test_web_inbox_delete_and_again(vault, full, vault_dir, tmp_path):
     version = re.search(r'name="version" value="([^"]+)"', page).group(1)
     res = c.post("/notes/delete", data={"csrf": _csrf(page), "path": rel, "version": version})
     assert "휴지통으로 옮김" in res.text and not (vault_dir / rel).exists()
+
+
+def test_web_trash_bulk_restore_erase_empty(vault, full, vault_dir, tmp_path):
+    ids = [vault.delete(full, note=_task(vault, full, f"점검 {i}")["path"])["trash_id"] for i in range(4)]
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/notes/trash").text
+    assert "모두 고르기" in page and "휴지통 비우기" in page
+    tok = _csrf(page)
+    r = c.post("/notes/trash", data={"csrf": tok, "action": "restore", "id": ids[:2]})
+    assert "2개 되돌림" in r.text and (vault_dir / "50-schedule/점검 0.md").exists()
+    # 영구 삭제는 확인 화면을 거친다
+    r = c.post("/notes/trash", data={"csrf": tok, "action": "erase", "id": [ids[2]]})
+    assert "되돌릴 수 없어요" in r.text and len(vault.trash()) == 2
+    r = c.post("/notes/trash", data={"csrf": tok, "action": "erase", "id": [ids[2]], "confirm": "1"})
+    assert "1개 영구 삭제" in r.text and [m["id"] for m in vault.trash()] == [ids[3]]
+    r = c.post("/notes/trash", data={"csrf": tok, "action": "empty"})
+    assert "휴지통 비우기" in r.text and len(vault.trash()) == 1
+    r = c.post("/notes/trash", data={"csrf": tok, "action": "empty", "confirm": "1"})
+    assert "휴지통이 비었어요" in r.text and vault.trash() == []
+    with pytest.raises(NoteError):
+        vault.erase(Agent("bot", "draft"), None)
