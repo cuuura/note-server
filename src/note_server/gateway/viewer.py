@@ -1489,10 +1489,16 @@ def _outline(rendered: str) -> tuple[str, list[tuple[int, str, str]]]:
     return _HEAD.sub(rep, rendered), toc
 
 
-def _pill_status(st: str | None) -> str:
-    if not st or st not in STATUS_KO:
+def _status_ko(st: str | None, typ: str | None) -> str:
+    """상태 표시 글자. 일정은 승인 대상이 아니라서 '초안'이라고 하지 않는다(승인 대기로 오해한다)."""
+    if typ == "task" and st == "draft":
         return ""
-    return f'<span class="pill {html.escape(st)}">{STATUS_KO[st]}</span>'
+    return STATUS_KO.get(st or "", "")
+
+
+def _pill_status(st: str | None, typ: str | None) -> str:
+    label = _status_ko(st, typ)
+    return f'<span class="pill {html.escape(st or "")}">{label}</span>' if label else ""
 
 
 def _json_attr(data) -> str:
@@ -1819,7 +1825,7 @@ class Viewer:
         tiny = " · ".join(x for x in (f"#{d['number']}" if d.get("number") else "", kind or folder,
                                       _day(d.get("updated") or "")) if x)
         return (f'<a class="card" href="{note_url(vault, d["path"])}"><div class="row">'
-                f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"))}</div>'
+                f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"), d.get("type"))}</div>'
                 + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if _plain(d.get("summary") or "") else "")
                 + (f'<div class="tiny">{html.escape(tiny)}</div>' if tiny else "") + "</a>")
 
@@ -2101,7 +2107,7 @@ class Viewer:
         if typ == "task":  # 일정은 승인 대상이 아니고 웹에서 바로 고친다
             review = (f'<a class="pri" href="/schedule/edit?{nq}">일정 편집</a>'
                       f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
-        meta = (_pill_status(status) + (f'<span class="pill">{html.escape(KIND_KO.get(typ, typ))}</span>' if typ else "")
+        meta = (_pill_status(status, typ) + (f'<span class="pill">{html.escape(KIND_KO.get(typ, typ))}</span>' if typ else "")
                 + (f"<span>{when} 수정</span>" if when else "") + review
                 + (f'<a class="gh edx" href="/notes/edit?{nq}" data-key="Ctrl+E">편집</a>'
                    if self._editable(path) else "")
@@ -2782,7 +2788,7 @@ class Viewer:
             nodes[r["path"]] = {"id": r["path"], "t": r["title"], "k": "note",
                                 "f": FOLDER_GROUP.get(r["path"].split("/", 1)[0], "note"),
                                 "h": note_url(vault, r["path"]),
-                                "st": STATUS_KO.get(r["status"] or "", ""), "ty": KIND_KO.get(r["type"] or "", ""),
+                                "st": _status_ko(r["status"], r["type"]), "ty": KIND_KO.get(r["type"] or "", ""),
                                 "m": _plain(r["summary"] or "")[:120], "no": nums.get(r["path"]) or 0,
                                 "a": view.path_of(view.area_of(r["path"])),
                                 "al": " ".join(texts.get(r["path"], {}).get("aliases", ()))[:200]}
