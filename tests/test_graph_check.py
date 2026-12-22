@@ -85,6 +85,10 @@ def test_graph_page_areas_and_check_panel(vault_dir, tmp_path):
     assert "물려받음" in panel.split('data-sec="weak"', 1)[1].split("</details>", 1)[0]
     assert " hidden>" in panel[:60]
     assert " hidden>" not in page(check="1")[0].split('class="gcheck"', 1)[1][:60]
+    # 노트 옆 작은 그래프는 1·2단계를 함께 담는다
+    note = me.get("/notes/n/901").text
+    small = [json.loads(x) for x in re.findall(r'class="gdata">(.*?)</script>', note)]
+    assert len(small) == 2 and len(small[0]["nodes"]) <= len(small[1]["nodes"]) and 'data-md="2"' in note
     # 노트 주변 보기에는 칸 대신 전체 그래프의 점검으로 가는 링크
     near, _ = page(n="901")
     assert 'class="gcheck"' not in near and "check=1" in near

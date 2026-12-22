@@ -778,7 +778,10 @@ h2.sec{font-size:13px;color:var(--mut);margin:8px 0 10px;font-weight:500}
 .empty{color:var(--mut)}
 .gbox{position:relative;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;touch-action:none}
 .gbox svg{display:block;width:100%;height:100%;cursor:grab;user-select:none}
-.gbox.mini{height:220px}.gbox .more{position:absolute;right:8px;bottom:6px;font-size:12px}
+.gbox.mini{height:220px}.gbox.mini[data-depth='2']{height:280px}.gbox[hidden]{display:none}
+.mbar{display:flex;justify-content:space-between;align-items:center;margin:0 0 8px}.mbar .more{font-size:13px}
+.seg button{border:0;background:none;font:inherit;font-size:13px;padding:5px 12px;border-radius:8px;color:var(--mut);cursor:pointer}.seg button.on{background:var(--card);color:var(--fg);font-weight:500}
+.gdist{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
 svg .e{stroke:var(--g-edge);stroke-width:1.4}svg .e.hl{stroke:var(--acc);stroke-width:2.6}
 svg .nd{stroke:var(--card);stroke-width:1.5;cursor:pointer}svg .nd.c{fill:var(--acc)}
 svg .g-note{fill:var(--g-note)}svg .g-customer{fill:var(--g-customer)}svg .g-log{fill:var(--g-log)}
@@ -2018,7 +2021,10 @@ class Viewer:
                    if props else "")
                 + f'<article class="body">{rendered}</article>{self._history_html(vault, path)}</div>')
         # 오른쪽: 연결 그래프(PC), 목차, 백링크
-        g = self._subgraph(user, vault, path, depth=1)
+        minis = "".join(
+            f'<div class="gbox mini" data-graph="mini" data-depth="{d}"{"" if d == 1 else " hidden"}>'
+            f'<script type="application/json" class="gdata">{_json_attr(self._subgraph(user, vault, path, depth=d))}</script></div>'
+            for d in (1, 2))
         toc_html = "".join(f'<a class="l{lv}" href="#{hid}">{html.escape(tx)}</a>' for lv, hid, tx in toc if lv <= 3)
         bl = data.get("backlinks") or []
         metas = {p: (vault.index.get_meta(p) or {}) for p in bl[:50]}
@@ -2027,9 +2033,10 @@ class Viewer:
             f'<div class="tiny">{html.escape(KIND_KO.get(metas[p].get("type") or "", "") or FOLDER_KO.get(p.split("/", 1)[0], ""))}</div></a>'
             for p in bl[:50])
         right = ('<aside class="side">'
-                 f'<section class="gmini"><h3>연결 그래프</h3><div class="gbox mini" data-graph="mini">'
-                 f'<script type="application/json" class="gdata">{_json_attr(g)}</script>'
-                 f'<a class="more" href="/notes/graph?{nq}">크게 보기</a></div></section>'
+                 f'<section class="gmini"><h3>연결 그래프</h3><div class="mbar"><span class="seg" role="group" aria-label="거리">'
+                 '<button type="button" class="on" data-md="1" aria-pressed="true" title="바로 이어진 노트">1단계</button>'
+                 '<button type="button" data-md="2" aria-pressed="false" title="이어진 노트와 다시 이어진 노트까지">2단계</button></span>'
+                 f'<a class="more" href="/notes/graph?{nq}">크게 보기</a></div>{minis}</section>'
                  + (f'<section class="toc"><h3>목차</h3>{toc_html}</section>' if toc_html else "")
                  + f'<section><h3>이 노트를 가리키는 노트 {len(bl)}</h3>'
                  + (backlinks or '<p class="empty">아직 없어요.</p>') + "</section></aside>"
@@ -2935,7 +2942,8 @@ class Viewer:
                     ("none", "묶지 않음"), ("hub", "허브별"), ("customer", "고객사별"), ("project", "프로젝트별"), ("area", "영역별"), ("folder", "폴더별")))
                 + '</div><div class="fchips fold"><button type="button" data-fold="all">모두 접기</button>'
                 '<button type="button" data-fold="none">모두 펼치기</button></div>'
-                '<p>점을 끌어 옮기면 그 자리에 고정돼요. 두 번 누르면 고정을 풀어요. 자동 배치를 다시 누르면 처음부터 펼쳐요. 단계별·계층에서 끌어 옮긴 자리는 기억하지 않아요. '
+                + ('<p>점을 끌면 이어진 점이 함께 움직여요. ' if not everything else '<p>점을 끌어 옮기면 그 자리에 고정돼요. 두 번 누르면 고정을 풀어요. ')
+                + '자동 배치를 다시 누르면 처음부터 펼쳐요. 단계별·계층에서 끌어 옮긴 자리는 기억하지 않아요. '
                 '묶음 이름을 누르면 그 묶음이 점 하나로 접히고, 접힌 점을 누르면 다시 펼쳐져요. 묶음은 끌어서 통째로 옮길 수 있어요.</p></div></details>')
         find = ('<input type="search" class="gq" placeholder="그래프에서 찾기" aria-label="그래프에서 노트 찾기" autocomplete="off" '
                 'title="제목·별칭·요약·번호(#12)로 찾아요">')
@@ -2958,9 +2966,9 @@ class Viewer:
             seg = (f'<span class="seg"><a{" class=on" if not everything else ""} href="{href(mode="")}">이 노트 주변</a>'
                    f'<a{" class=on" if everything else ""} href="{href(mode="all")}">전체 노트</a></span>')
             if not everything:
-                seg += (f'<span class="lbl">거리</span><span class="seg"><a{" class=on" if depth == 1 else ""} '
+                seg += (f'<span class="gdist"><span class="lbl">거리</span><span class="seg"><a{" class=on" if depth == 1 else ""} '
                         f'href="{href(depth="1")}">1단계</a><a{" class=on" if depth == 2 else ""} '
-                        f'href="{href(depth="2")}">2단계</a></span>')
+                        f'href="{href(depth="2")}">2단계</a></span></span>')
         back = (f'<a href="{note_url(vault, path)}" aria-label="노트로 돌아가기">{I_BACK}</a>' if center
                 else f'<a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>')
         legend = "".join(f'<button type="button" data-cat="{k}" aria-pressed="true"><i class="{k}"></i>{v}</button>' for k, v in (
@@ -2976,7 +2984,7 @@ class Viewer:
                 f'{panel}</div>'
                 '<section class="sheet" hidden aria-live="polite"><div class="row"><div><b class="st"></b>'
                 '<div class="tiny sm2"></div></div><a class="open" href="#">열기</a></div><p class="sp"></p>'
-                '<p><a class="center" href="#">이 노트를 가운데로</a> <a class="unpin" href="#" hidden>고정 풀기</a></p></section></div>'
+                '<p><a class="center" href="#">이 노트 주변만 보기</a> <a class="unpin" href="#" hidden>고정 풀기</a></p></section></div>'
                 '<script src="/notes/viewer.js" defer></script>')
         mhead = (f'<header class="mhead">{back}<div class="mt"><small>연결 그래프</small><b>{html.escape(title)}</b></div>'
                  '</header>')
@@ -3195,7 +3203,7 @@ VIEWER_JS = r"""'use strict';
     if (!nodes.length) { box.insertAdjacentHTML('afterbegin', '<p class="hint">연결된 노트가 없어요.</p>'); return; }
     // 끌어 옮긴 자리·정렬 방식은 보는 범위(어느 노트 주변·몇 단계·전체)마다 기억한다. 점은 링크 주소(d.h)로 구분한다.
     // '표시 설정'이 달라도 같은 범위면 같은 자리를 쓴다. 예전에는 주소 전체로 기억했으므로 없으면 그것을 읽는다.
-    const qp = new URLSearchParams(location.search), oldKey = 'ngraph:' + (mini ? 'mini:' : '') + location.pathname + location.search;
+    const qp = new URLSearchParams(location.search), oldKey = 'ngraph:' + (mini ? 'mini:' + (box.dataset.depth === '2' ? '2:' : '') : '') + location.pathname + location.search;
     const ref = qp.get('n') || qp.get('path') || '';
     const key = mini ? oldKey : 'ngraph:v2:' + (ref ? ref + ':' + (qp.get('mode') === 'all' ? 'all' : qp.get('depth') === '2' ? '2' : '1') : 'all');
     let saved = null; try { saved = JSON.parse(localStorage.getItem(key) || localStorage.getItem(oldKey) || 'null'); } catch (e) { saved = null; }
@@ -3205,9 +3213,13 @@ VIEWER_JS = r"""'use strict';
     let mode = saved && saved.m || 'force', arr = null; // arr: 지금 정렬의 자리·이름·선·배경(자동 배치면 null)
     let groupBy = !mini && saved && saved.g || 'none', fold = new Set(!mini && saved && saved.f || []);
     let G = groupBy !== 'none' ? groupNodes(groupBy, nodes, edges) : null;
-    layout(nodes, edges, G);
+    // 노트 주변 보기와 노트 옆 작은 그래프는 점이 몇 개뿐이라, 가운데나 옮긴 점을 고정하면 금세 전부 굳는다.
+    // 그래서 여기서는 아무것도 고정하지 않고 늘 같이 움직이게 둔다(전체 보기만 놓은 자리에 고정)
+    const loose = mini || (nodes.some(d => d.c) && qp.get('mode') !== 'all');
+    const free = () => { if (loose) nodes.forEach(d => { d.fx = d.fy = null; }); };
+    layout(nodes, edges, G); free();
     if (saved && saved.p && mode === 'force') nodes.forEach(d => { const p = saved.p[d.h]; if (!p) return; d.x = p[0]; d.y = p[1];
-      if (p[2]) { d.fx = d.x; d.fy = d.y; } });
+      if (p[2] && !loose) { d.fx = d.x; d.fy = d.y; } });
     // 기억에 없는 점(새 노트, 방금 켠 종류)은 이웃 곁에 놓고 그 점들만 자리를 잡게 한다
     if (saved && saved.p && mode === 'force') { const known = nodes.map(d => !!saved.p[d.h]);
       if (known.some(Boolean) && !known.every(Boolean)) {
@@ -3239,7 +3251,7 @@ VIEWER_JS = r"""'use strict';
     }
     buildGroups();
     const lines = edges.map(() => { const l = el('line', {class: 'e'}); gE.appendChild(l); return l; });
-    const many = nodes.length > 60, labels = [];
+    const many = nodes.length > (mini ? 20 : 60), labels = [];
     const circles = nodes.map((d, i) => {
       const r = d.c ? 11 : Math.min(9, 4 + Math.sqrt(d.d || 0) * 1.4); d.r = r;
       const cls = 'nd ' + (d.c ? 'c' : d.k === 'note' ? 'g-' + d.f : 'k-' + d.k);
@@ -3267,7 +3279,7 @@ VIEWER_JS = r"""'use strict';
     }
     // 이름: 점이 많으면 연결 많은 것만 보이다가, 확대할수록 연결 적은 것까지 나온다. 찾은 점·강조한 점은 늘 보인다
     function names() {
-      nodes.forEach((d, i) => { const show = !many || !!(arr && arr.lab[i]) || d.c || (d.d || 0) >= 4 || s >= 1.15 - (d.d || 0) * 0.15
+      nodes.forEach((d, i) => { const show = !many || !!(arr && arr.lab[i]) || d.c || (mini ? s >= 1 : (d.d || 0) >= 4 || s >= 1.15 - (d.d || 0) * 0.15)
           || (finding && full[i]) || labels[i].classList.contains('nb');
         if (labels[i].lo === !show) return; labels[i].lo = !show; labels[i].classList.toggle('lo', !show); });
     }
@@ -3312,7 +3324,7 @@ VIEWER_JS = r"""'use strict';
       raf = 0;
       if (tween) { const t = Math.min(1, (performance.now() - tween.t0) / 450), e = 1 - Math.pow(1 - t, 3);
         nodes.forEach((d, i) => { const [x0, y0] = tween.from[i], [x1, y1] = tween.to[i]; d.x = x0 + (x1 - x0) * e; d.y = y0 + (y1 - y0) * e; });
-        if (t >= 1) { nodes.forEach(d => { if (mode !== 'force' || d.c) { d.fx = d.x; d.fy = d.y; } }); tween = null; save(); } }
+        if (t >= 1) { nodes.forEach(d => { if (mode !== 'force' || (d.c && !loose)) { d.fx = d.x; d.fy = d.y; } }); tween = null; save(); } }
       else if (alpha > 0.005) { tick(nodes, edges, alpha, G); alpha *= dragging ? 1 : 0.95; if (alpha <= 0.005) save(); }
       render();
       if (tween || alpha > 0.005) raf = requestAnimationFrame(loop);
@@ -3345,7 +3357,7 @@ VIEWER_JS = r"""'use strict';
       if (arr && all && !whole && mode === 'tree' && s < (w < 600 ? 0.95 : 0.7)) { s = w < 600 ? 0.95 : 0.7; tx = 14 - x0 * s; ty = (w < 600 ? 60 : pad) - y0 * s; } apply(); }
     function zoomAt(f, cx, cy) { const ns = Math.max(0.2, Math.min(5, s * f)); tx = cx - (cx - tx) * ns / s;
       ty = cy - (cy - ty) * ns / s; s = ns; apply(); }
-    fit(); window.addEventListener('resize', () => fit());
+    fit(); window.addEventListener('resize', () => { if (box.clientWidth) fit(); });
     const page = box.closest('.gpage') || box.parentElement, sheet = page.querySelector('.sheet');
     function pick(i) {
       const d = nodes[i];
@@ -3484,7 +3496,7 @@ VIEWER_JS = r"""'use strict';
     }));
     function relayout() { saved = null; mode = 'force'; place(); // 새로 펼치면 숨어 있는 점의 옛 자리도 잊는다
       const from = nodes.map(d => [d.x, d.y]); layout(nodes, edges, G); const to = nodes.map(d => [d.x, d.y]);
-      nodes.forEach((d, i) => { d.x = from[i][0]; d.y = from[i][1]; d.fx = d.fy = null; if (d.c && !G) { d.fx = 0; d.fy = 0; } });
+      nodes.forEach((d, i) => { d.x = from[i][0]; d.y = from[i][1]; d.fx = d.fy = null; if (d.c && !G && !loose) { d.fx = 0; d.fy = 0; } });
       moveTo(to); fit(to);
     }
     function markGroup() { const hn = box.querySelector('.hint'); if (hn && G) hn.hidden = true;
@@ -3528,8 +3540,13 @@ VIEWER_JS = r"""'use strict';
           nodes.forEach((n, k) => { if (G.gid[k] !== dragging.g) return; n.x += dx; n.y += dy; if (n.fx != null) { n.fx += dx; n.fy += dy; }
             G.anc[k] = [G.anc[k][0] + dx, G.anc[k][1] + dy]; });
           render(); return; }
-        d.fx = d.x = wx; d.fy = d.y = wy;
-        if (mode === 'force') heat(0.25); else render();
+        if (mode !== 'force') { // 단계별·계층: 이웃이 거리에 따라 조금씩 끌려오고, 놓으면 제자리로 돌아간다
+          if (!dragging.home) { const i = nodes.indexOf(d), pull = nodes.map(() => 0); near[i].forEach(j => { near[j].forEach(k => { pull[k] = 0.1; }); });
+            near[i].forEach(j => { pull[j] = 0.35; }); pull[i] = 1; dragging.home = nodes.map(n => [n.x, n.y]); dragging.pull = pull; dragging.i = i; }
+          const [hx, hy] = dragging.home[dragging.i];
+          nodes.forEach((n, k) => { const f = dragging.pull[k]; if (!f) return; n.x = n.fx = dragging.home[k][0] + (wx - hx) * f; n.y = n.fy = dragging.home[k][1] + (wy - hy) * f; });
+          render(); return; }
+        d.fx = d.x = wx; d.fy = d.y = wy; heat(loose ? 0.6 : 0.25);
         return; }
       if (pts.size === 1) { const dx = ev.clientX - prev.px, dy = ev.clientY - prev.py;
         if (Math.abs(ev.clientX - prev.x0) + Math.abs(ev.clientY - prev.y0) > 3) moved = true; tx += dx; ty += dy; apply(); }
@@ -3540,7 +3557,8 @@ VIEWER_JS = r"""'use strict';
     const up = ev => { pts.delete(ev.pointerId); if (pts.size < 2) last = null;
       if (dragging && dragging.id === ev.pointerId) { svg.classList.remove('dragging'); dragging.c.classList.remove('drag');
         if (dragging.g !== undefined) { if (dragging.live) save(); else toggleFold(dragging.g); dragging = null; return; }
-        if (dragging.live) { if (mode === 'force') { heat(0.1); } else save(); render(); hov = -1; if (sel >= 0) pick(sel); else focus(); }
+        if (dragging.live) { if (mode === 'force') { if (loose) dragging.d.fx = dragging.d.fy = null; heat(loose ? 0.6 : 0.1); }
+          else if (dragging.home) { const { home, i } = dragging; moveTo(home.map((h, k) => k === i ? [nodes[k].x, nodes[k].y] : h)); } render(); hov = -1; if (sel >= 0) pick(sel); else focus(); }
         dragging = null; } };
     svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
     svg.addEventListener('click', ev => { if (moved) { ev.stopPropagation(); ev.preventDefault(); } }, true);
@@ -3549,7 +3567,18 @@ VIEWER_JS = r"""'use strict';
       if (i === undefined || mode !== 'force') return; const d = nodes[+i]; if (d.c) return; d.fx = d.fy = null; heat(0.3); ev.preventDefault(); });
   }
   if (window.innerWidth > 860) document.querySelectorAll('[data-open-wide]').forEach(d => { d.open = true; });
-  document.querySelectorAll('[data-graph]').forEach(draw);
+  // 노트 옆 작은 그래프: 1·2단계 바꾸기(브라우저에 기억). 숨은 칸은 크기가 없어 처음 보일 때 그린다
+  const depthBtns = document.querySelectorAll('[data-md]');
+  if (depthBtns.length) {
+    const drawn = new Set(), show = v => {
+      depthBtns.forEach(b => { b.classList.toggle('on', b.dataset.md === v); b.setAttribute('aria-pressed', String(b.dataset.md === v)); });
+      document.querySelectorAll('.gbox.mini').forEach(b => { b.hidden = b.dataset.depth !== v; if (!b.hidden && !drawn.has(v)) { drawn.add(v); draw(b); } });
+      const m = document.querySelector('.mbar .more'), u = new URL(m.href); u.searchParams.set('depth', v); m.href = u.pathname + u.search; };
+    depthBtns.forEach(b => b.addEventListener('click', () => { show(b.dataset.md); window.dispatchEvent(new Event('resize'));
+      try { localStorage.setItem('ngraph:minidepth', b.dataset.md); } catch (e) { /* 무시 */ } }));
+    let v = null; try { v = localStorage.getItem('ngraph:minidepth'); } catch (e) { v = null; } show(v === '2' ? '2' : '1');
+  }
+  document.querySelectorAll('[data-graph="full"]').forEach(draw);
   // 그래프 위쪽 메뉴는 하나만 펼치고, 바깥을 누르면 닫는다
   const menus = document.querySelectorAll('.gbar .gfilt');
   if (menus.length) document.addEventListener('pointerdown', ev => menus.forEach(m => { if (m.open && !m.contains(ev.target)) m.open = false; }));
