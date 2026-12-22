@@ -353,11 +353,11 @@ def test_submit_queue(vault, full, vault_dir, tmp_path, monkeypatch):
     inbox = vault_dir / "00-inbox"
     assert send("같은 메모 10.9.9.7")["kind"] == "queued" and send("같은 메모 10.9.9.7")["kind"] == "queued"
     assert not list(inbox.glob("*.md"))
-    page = c.get("/collect").text
+    page = c.get("/collect/status").text
     assert page.count("<b>대기</b>") == 2 and "data-live" in page and "10.9.9.7" not in page
     assert app.queue_run() == 2 and len(list(inbox.glob("*.md"))) == 2  # 같은 이름이어도 덮어쓰지 않는다
     st = c.get("/collect/status").text
-    assert st.count("<b>끝남</b>") == 2 and "/notes/n/" in st and "data-live" not in st
+    assert "끝남 2건" in st and "/notes/n/" in st and "data-live" not in st
     assert not app.queue_jobs()
 
     real = app.handle
@@ -366,7 +366,7 @@ def test_submit_queue(vault, full, vault_dir, tmp_path, monkeypatch):
     for _ in range(4):
         assert app.queue_run() == 0
     st = c.get("/collect/status").text
-    assert "<b>실패</b>" in st and "다시 시도" in st
+    assert "실패 1건" in st and "다시 시도" in st
     monkeypatch.setattr(app, "handle", real)
     jid = re.search(r'name="id" value="([^"]+)"', st).group(1)
     c.post("/collect/queue", data={"csrf": "x", "action": "retry", "id": jid})

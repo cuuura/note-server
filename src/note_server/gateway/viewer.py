@@ -1179,7 +1179,8 @@ dialog.cmodal::backdrop{background:rgba(20,24,22,.45)}
 .cmodal .mwait{position:absolute;inset:0;background:color-mix(in srgb,var(--bg) 85%,transparent);display:flex;flex-direction:column;
 align-items:center;justify-content:center;text-align:center;padding:20px;border-radius:0 0 16px 16px}
 .cstat{list-style:none;margin:8px 0 0;padding:0}.cstat li{padding:9px 0;border-top:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}
-.cstat b{font-size:12px;color:var(--mut);margin-right:6px}.cstat form.inl{display:inline;margin-left:8px}#cstat{margin-top:26px}#cstat .meta{display:inline}#cstat .linkbtn{min-height:0;padding:2px 4px}#cstat form.inl{display:inline;margin-left:10px;font-weight:400}
+.cstat b{font-size:12px;color:var(--mut);margin-right:6px}.cstat form.inl{display:inline;margin-left:8px}.ablk{margin:18px 0 0;padding:14px 16px 16px;border:1px solid var(--line);border-radius:14px}.ablk>h2{font-size:17px;margin:0 0 6px}
+.ablk h3.sec{margin:14px 0 6px;font-size:13.5px;font-weight:600;color:var(--mut)}.ablk{scroll-margin-top:70px}.okbox .meta a{display:inline;min-height:0;text-decoration:underline}#cstat .cstat{margin:0}#cstat .meta{display:inline}#cstat .linkbtn{min-height:0;padding:2px 4px}#cstat form.inl{display:inline;margin-left:10px;font-weight:400}
 .cmodal .mwait[hidden]{display:none}.cmodal .mwait b{margin-top:12px}.cmodal .mwait p{font-size:13px;color:var(--mut);margin:6px 0 0}
 .cmodal .mdone .okbox{margin:12px 0}.cmodal .mdone .row{display:flex;gap:8px;justify-content:flex-end}
 .cmodal .mdone button{padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;cursor:pointer}

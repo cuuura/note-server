@@ -151,7 +151,7 @@ class IntakeApp(SecretWorkshop):
         self._queue_lock = threading.Lock()  # 대기열·받아쓰기 목록을 바꿀 때(취소와 일꾼이 부딪히지 않게)
         self._stt_last = ""  # 받아쓰기가 끝나 노트에 쓰는 중인 것(이때는 취소하지 않는다)
         self._stt_kick = threading.Event()
-        self.stt_error = ""  # 받아쓰기가 밀린 까닭(새로 넣기 화면에 보인다)
+        self.stt_error = ""  # 받아쓰기가 밀린 까닭(알림 화면에 보인다)
         # 공간 설정의 필터 정책(관리 화면에서 바꿈)을 따른다
         self.flow = SecretFlow(self.private, self.vault, self.raw, self._checker, settings.mask_allow, self.tz,
                                self.vault.profile)
@@ -249,8 +249,7 @@ class IntakeApp(SecretWorkshop):
 <p class="lead">메모·로그·설정·사진을 넣으면 수집함에 들어가요. 원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봐요.
 휴대폰에서는 녹음 앱 등의 공유하기에서 NeuroNote를 골라도 돼요. 어느 화면에서나 <kbd>Ctrl</kbd>+<kbd>Space</kbd>로 바로 넣을 수 있어요.</p>{notice}
 {self.form_html(sid)}
-{self.status_html(sid)}
-<p class="foot"><a href="/collect/import">기존 노트 이관 →</a> · <a href="/collect/secret">비밀 작업실(비밀 노트 고치기) →</a></p>""", sid=sid)
+<p class="foot"><a href="/alerts#put">처리 상황(알림) →</a> · <a href="/collect/import">기존 노트 이관 →</a> · <a href="/collect/secret">비밀 작업실(비밀 노트 고치기) →</a></p>""", sid=sid)
 
     async def form_part(self, request: Request) -> Response:
         """팝업용 입력 칸(HTML 조각)."""
@@ -356,7 +355,7 @@ class IntakeApp(SecretWorkshop):
             # 가리기·AI 확인·받아쓰기는 오래 걸릴 수 있다. 파일만 받아 두고 뒤에서 차례로 한다
             await run_in_threadpool(self._enqueue, user.username, memo, project, files, kind, title)
             return reply(True, '<div class="okbox">✓ 받았어요. 이제 이 화면을 닫아도 돼요.<br><span class="meta">'
-                               '가리기와 받아쓰기는 뒤에서 차례로 해요. 진행 상황은 새로 넣기 화면 아래에 나와요.'
+                               '가리기와 받아쓰기는 뒤에서 차례로 해요. 진행 상황은 <a href="/alerts#put">알림</a>에서 볼 수 있어요.'
                                '</span></div>', {"kind": "queued"})
         else:
             res = await run_in_threadpool(self.handle, user.username, memo, project, files, kind, title)
@@ -492,53 +491,53 @@ class IntakeApp(SecretWorkshop):
         return t
 
     def status_html(self, sid: str) -> str:
-        """처리 상황: 기다리는 것, 받아쓰는 것, 최근에 끝난 것. data-live가 있으면 화면이 스스로 새로 고친다."""
-        rows, live = [], False
+        """알림 화면의 '넣기 처리' 구획: 진행 중, 실패, 끝난 것. data-live가 있으면 화면이 스스로 새로 고친다."""
+        groups: dict[str, list[str]] = {"진행 중": [], "실패": [], "끝남": []}
 
         def btn(action: str, label: str, jid: str = "") -> str:
             return (f'<form method="post" action="/collect/queue" class="inl"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                     f'<input type="hidden" name="action" value="{action}"><input type="hidden" name="id" value="{html.escape(jid)}">'
                     f'<button class="linkbtn">{label}</button></form>')
 
-        def row(state: str, body: str, when: str = "") -> None:
+        def row(group: str, state: str, body: str, when: str = "") -> None:
             t = f' <span class="meta">{html.escape(when[11:16])}</span>' if when else ""
-            rows.append(f"<li><b>{state}</b> {body}{t}</li>")
+            groups[group].append("<li>" + (f"<b>{state}</b> " if state else "") + f"{body}{t}</li>")
 
         for d, job in self.queue_jobs():
             label = html.escape(self.flow.masker().mask(job["label"]) or "수집")
             if d.name == self._queue_now:
-                live = True
-                row("처리 중", label, job["at"])
+                row("진행 중", "처리 중", label, job["at"])
             elif job["tries"] >= QUEUE_TRIES:
-                row("실패", label + btn("retry", "다시 시도", d.name) + btn("cancel", "버리기", d.name), job["at"])
+                row("실패", "", label + btn("retry", "다시 시도", d.name) + btn("cancel", "버리기", d.name), job["at"])
             else:
-                live = True
-                row("대기", label + btn("cancel", "취소", d.name), job["at"])
+                row("진행 중", "대기", label + btn("cancel", "취소", d.name), job["at"])
         for p in sorted(self._stt_dir().glob("*.json")) if self.stt_on() else []:
             try:
                 job = json.loads(p.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            live = True
-            row("받아쓰는 중", html.escape(PurePosixPath(job["rel"]).stem)
+            row("진행 중", "받아쓰는 중", html.escape(PurePosixPath(job["rel"]).stem)
                 + (btn("stop", "받아쓰기 취소", p.stem) if p.stem != self._stt_last else "")
                 + (f'<br><span class="meta">{html.escape(self.stt_error)}</span>' if self.stt_error else ""))
         recent = self._recent()
         for x in recent:
             t = html.escape(x["title"])
             body = f'<a href="{html.escape(x["href"])}">{t}</a>' if x.get("href") else f"{t} (비밀 노트)"
-            row("끝남", body + (f' <span class="meta">가린 값 {x["masked"]}개</span>' if x.get("masked") else ""), x["at"])
-        if not rows:
-            return '<section id="cstat"></section>'
-        clear = btn("clear", "완료 목록 지우기") if recent else ""
-        return (f'<section id="cstat"{" data-live" if live else ""}><h2 class="sec">처리 상황{clear}</h2>'
-                f'<ul class="cstat">{"".join(rows)}</ul></section>')
+            row("끝남", "", body + (f' <span class="meta">가린 값 {x["masked"]}개</span>' if x.get("masked") else ""), x["at"])
+        clear = btn("clear", "목록 지우기")
+        body = "".join(f'<h3 class="sec">{g} {len(rows)}건{clear if g == "끝남" else ""}</h3><ul class="cstat">{"".join(rows)}</ul>'
+                       for g, rows in groups.items() if rows)
+        return (f'<div id="cstat"{" data-live" if groups["진행 중"] else ""}>'
+                + (body or '<p class="none">처리 중인 것이 없어요.</p>') + "</div>")
 
     async def status(self, request: Request) -> Response:
         if not self._user(request):
             return PlainTextResponse("login required", status_code=401)
         body = await run_in_threadpool(self.status_html, _sid(self.accounts, request))
         return HTMLResponse(body, headers={"Cache-Control": "no-store"})
+
+    async def status_js(self, request: Request) -> Response:
+        return Response(STATUS_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
     def queue_action(self, action: str, jid: str) -> None:
         """retry 다시 시도, cancel 처리 전에 빼기(받은 파일도 지움), stop 받아쓰기만 멈추기(노트와 원본은 남음), clear 끝난 목록 비우기."""
@@ -585,7 +584,7 @@ class IntakeApp(SecretWorkshop):
             await run_in_threadpool(self.queue_action, str(form.get("action", "")), str(form.get("id", "")))
         if request.headers.get("x-part"):  # 화면을 다시 열지 않고 목록만 바꾼다(적던 메모가 남게)
             return await self.status(request)
-        return RedirectResponse("/collect", status_code=303)
+        return RedirectResponse("/alerts", status_code=303)
 
     def _texts(self, memo: str, files: list[tuple[str, bytes]]) -> list[tuple[str, str]]:
         """(이름, 글) 메모와 읽을 수 있는 텍스트 첨부."""
@@ -1291,6 +1290,7 @@ class IntakeApp(SecretWorkshop):
             Route("/collect", self.submit, methods=["POST"]),
             Route("/collect/share", self.shared, methods=["POST"]),
             Route("/collect/status", self.status, methods=["GET"]),
+            Route("/collect/status.js", self.status_js, methods=["GET"]),
             Route("/collect/queue", self.queue_post, methods=["POST"]),
             Route("/collect/login", self.login, methods=["POST"]),
             Route("/collect/logout", self.logout, methods=["POST"]),
@@ -1379,6 +1379,7 @@ class IntakeRouter:
             Route("/collect", r("submit"), methods=["POST"]),
             Route("/collect/share", r("shared"), methods=["POST"]),
             Route("/collect/status", r("status"), methods=["GET"]),
+            Route("/collect/status.js", r("status_js"), methods=["GET"]),
             Route("/collect/queue", r("queue_post"), methods=["POST"]),
             Route("/collect/login", r("login"), methods=["POST"]),
             Route("/collect/logout", r("logout"), methods=["POST"]),
@@ -1402,25 +1403,6 @@ class IntakeRouter:
 
 # 넣는 동안 로딩 가림막: 두 번 누르기를 막고, 지난 시간을 보여 준다(로컬 AI 확인이 길 수 있다).
 COLLECT_JS = r"""'use strict';
-// 처리 상황: 기다리는 것이 있는 동안만 5초마다 새로 고친다
-(function () {
-  const part = h => { const box = document.getElementById('cstat'); if (box) box.outerHTML = h; };
-  setInterval(async () => {
-    const box = document.getElementById('cstat');
-    if (!box || !('live' in box.dataset) || document.hidden || box.dataset.busy) return;
-    try { const r = await fetch('/collect/status', {credentials: 'same-origin'}); if (r.ok) part(await r.text()); } catch (e) {}
-  }, 5000);
-  document.addEventListener('submit', async ev => {  // 취소·다시 시도·목록 지우기: 적던 메모가 남게 목록만 바꾼다
-    const f = ev.target, box = f.closest && f.closest('#cstat');
-    if (!box) return;
-    ev.preventDefault(); box.dataset.busy = '1';
-    f.querySelectorAll('button').forEach(b => { b.disabled = true; });
-    try {
-      const r = await fetch(f.getAttribute('action'), {method: 'POST', body: new FormData(f), credentials: 'same-origin', headers: {'X-Part': '1'}});
-      if (r.ok) part(await r.text()); else location.href = '/collect';
-    } catch (e) { delete box.dataset.busy; f.querySelectorAll('button').forEach(b => { b.disabled = false; }); }
-  });
-})();
 (function () {
   const busy = document.querySelector('.busy');
   if (!busy) return;
@@ -1445,5 +1427,35 @@ COLLECT_JS = r"""'use strict';
     document.querySelectorAll('form.form').forEach(f => { delete f.dataset.sent;
       f.querySelectorAll('button').forEach(b => { b.disabled = false; }); });
   });
+})();
+"""
+
+
+# 알림 화면의 '넣기 처리' 구획. 처음 한 번 불러오고, 진행 중인 것이 있는 동안만 5초마다 새로 고친다
+STATUS_JS = r"""'use strict';
+(function () {
+  const box = () => document.getElementById('cstat');
+  const part = h => { const b = box(); if (b) b.outerHTML = h; };
+  async function load(first) {
+    try {
+      const r = await fetch('/collect/status', {credentials: 'same-origin'});
+      if (!r.ok) throw new Error(r.status);
+      part(await r.text());
+      if (first && location.hash === '#put') document.getElementById('put').scrollIntoView();
+    } catch (e) { if (first && box()) box().textContent = '처리 상황을 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'; }
+  }
+  load(true);
+  setInterval(() => { const b = box(); if (b && 'live' in b.dataset && !document.hidden && !b.dataset.busy) load(false); }, 5000);
+  document.addEventListener('submit', async ev => {  // 취소·다시 시도·목록 지우기: 이 구획만 바꾼다
+    const f = ev.target, b = f.closest && f.closest('#cstat');
+    if (!b) return;
+    ev.preventDefault(); ev.stopPropagation(); b.dataset.busy = '1';
+    f.querySelectorAll('button').forEach(x => { x.disabled = true; });
+    try {
+      const r = await fetch(f.getAttribute('action'), {method: 'POST', body: new FormData(f), credentials: 'same-origin', headers: {'X-Part': '1'}});
+      if (!r.ok) throw new Error(r.status);
+      part(await r.text());
+    } catch (e) { delete b.dataset.busy; f.querySelectorAll('button').forEach(x => { x.disabled = false; }); }
+  }, true);
 })();
 """

@@ -1,5 +1,6 @@
 """알림함 (/alerts)과 웹 푸시 창구(/push/*). 사람만 쓴다(검토자 로그인, 승인·일정과 같은 계정).
 
+- 넣기 처리: 새로 넣기로 넣은 것의 처리 상황(수집 컨테이너의 /collect/status를 불러온다). 취소·다시 시도·목록 지우기.
 - 알림함: 알림 서비스가 보낸(또는 조용한 시간에 쌓아 둔) 알림. 지금 알림 / 놓친 알림 / 이전 기록.
   같은 일정의 알림은 한 줄로 접고 "N회"로 보인다. 행마다 완료·1시간 뒤·내일 아침·확인·열기.
 - 이 기기에서 알림 받기: 브라우저 푸시 구독을 등록한다(아이폰은 홈 화면에 추가한 웹앱에서만).
@@ -169,15 +170,15 @@ class AlertsPage:
 
         def sec(title: str, items: list[dict], *, unread_: bool, empty: str = "") -> str:
             if not items:
-                return f'<h2 class="sec">{title}</h2><p class="none">{empty}</p>' if empty else ""
+                return f'<h3 class="sec">{title}</h3><p class="none">{empty}</p>' if empty else ""
             g = self._group(items)
-            return f'<h2 class="sec">{title} {len(items)}건</h2>' + "".join(
+            return f'<h3 class="sec">{title} {len(items)}건</h3>' + "".join(
                 self._row(a, n, csrf, now, unread=unread_) for a, n in g)
 
         snoozed = self.store.pending_snoozes(space)
         snz = ""
         if snoozed:
-            snz = '<h2 class="sec">미뤄 둔 알림</h2>' + "".join(
+            snz = '<h3 class="sec">미뤄 둔 알림</h3>' + "".join(
                 f'<div class="card"><div class="row"><b>{html.escape(s["title"])}</b>'
                 f'<span class="tiny">{_when(s["until"], now, self.tz)}에 다시</span></div></div>' for s in snoozed)
         readall = (f'<form method="post" action="/alerts"><input type="hidden" name="csrf" value="{csrf}">'
@@ -185,16 +186,19 @@ class AlertsPage:
         head = (f'<div class="shead"><div class="st"><h1>알림</h1><span class="sum">안 읽은 알림 {len(unread)}건</span>'
                 f'</div>{readall}</div>')
         main = (f'<div class="inner alerts">{head}{notice}'
+                # 수집 컨테이너(/collect)가 그 공간의 처리 상황을 HTML 조각으로 준다
+                + '<section class="ablk" id="put"><h2>넣기 처리</h2><div id="cstat"><p class="none">불러오는 중…</p></div></section>'
+                + '<section class="ablk"><h2>일정 알림</h2>'
                 + sec("지금 알림", fresh, unread_=True, empty="새 알림이 없어요.")
-                + sec("놓친 알림", missed, unread_=True) + snz
+                + sec("놓친 알림", missed, unread_=True) + snz + sec("이전 기록", old, unread_=False) + '</section>'
+                + '<section class="ablk"><h2>기기와 설정</h2>'
                 + '<details class="lsec asec"' + ("" if self.store.subs(space, user.username) else " open")
                 + '><summary>알림 받을 기기</summary>' + self._devices(user, csrf, now) + '</details>'
-                + '<details class="lsec asec"><summary>알림 설정</summary>' + self._quiet(user, csrf) + '</details>'
-                + sec("이전 기록", old, unread_=False)
+                + '<details class="lsec asec"><summary>알림 설정</summary>' + self._quiet(user, csrf) + '</details></section>'
                 + '</div><div class="busy" id="pushbusy" hidden role="status" aria-live="polite"><div class="bx">'
                 '<span class="spin" aria-hidden="true"></span><b class="bt">처리 중이에요</b>'
                 '<p class="bm">잠시만 기다려 주세요.</p></div></div>'
-                '<script src="/notes/push.js" defer></script>')
+                '<script src="/notes/push.js" defer></script><script src="/collect/status.js" defer></script>')
         return self.r.ui(request, user, "알림", main, tab="alerts")
 
     def _act(self, user, form) -> tuple[str, str]:

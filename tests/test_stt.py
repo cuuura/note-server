@@ -112,14 +112,14 @@ def test_recording_only_waits_then_fills_masked(vault, full, vault_dir, tmp_path
     t = _note(vault_dir)
     assert "status: waiting" in t and "stt: waiting" in t and "받아쓰는 중" in t
     fake.down = True  # PC가 꺼져 있으면 기다린다
-    assert app.stt_run() == 0 and "꺼져 있어요" in c.get("/collect").text
+    assert app.stt_run() == 0 and "꺼져 있어요" in c.get("/collect/status").text
     fake.down, fake.fail_at = False, 2  # 둘째 조각에서 PC가 꺼졌다가
     assert app.stt_run() == 0 and fake.pulled == [MODEL]
     assert app.stt_run() == 1 and fake.calls == 3  # 첫 조각은 다시 하지 않는다
     t = _note(vault_dir)
     assert "status: new" in t and "stt: done" in t and "## 녹음 받아쓰기: 통화.wav" in t and "[00:00] 다음 주에 점검" in t
     assert "골뱅이" not in t and "10.9.9.9" not in t and "받아쓰는 중" not in t
-    assert app.stt_run() == 0 and "받아쓰는 중" not in c.get("/collect").text
+    assert app.stt_run() == 0 and "받아쓰는 중" not in c.get("/collect/status").text
 
 
 SCRIPT = ("화자 1 (00:01)\n안녕하세요 김부장님 다음 주 화요일에 A사 점검 갈게요\n화자 2 (00:09)\n네 서버 비밀번호는 에이비씨 일이삼 골뱅이예요\n"
@@ -166,7 +166,7 @@ def test_cancel_transcription(vault, full, vault_dir, tmp_path):
     fake = SttOllama(["하나", "둘", "셋"])
     app, c, send = _setup(vault, tmp_path, fake)
     send(("통화.wav", _wav((45, 1000), (2, 0), (30, 1000))))
-    page = c.get("/collect").text
+    page = c.get("/collect/status").text
     assert "받아쓰기 취소" in page
     rid = re.search(r'value="stop"><input type="hidden" name="id" value="([^"]+)"', page).group(1)
     token = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
