@@ -41,6 +41,7 @@ from starlette.routing import Route
 
 from ..config import Settings
 from ..core.errors import NoteError
+from ..core.pages import back_to_page
 from ..core.note import close_fences, link_targets, version_hash
 from ..core.schema import INBOX
 from ..core.spaces import SpacePaths, Spaces
@@ -118,6 +119,7 @@ class _Stopped(Exception):
 # 휴대폰 공유하기로 왔는데 파일을 담지 못한 까닭(서비스 워커 keepShared가 고른다)
 _PICK = "급하면 아래 버튼으로 파일을 직접 골라 넣을 수 있어요."
 SHARE_NOTE = {
+    "open": "공유한 파일 없이 화면만 열렸어요. 녹음 앱에서 한 번 더 공유해 주세요. " + _PICK,
     "big": f"공유한 파일이 너무 커서 받지 못했어요(녹음은 100MB, 다른 파일은 5MB, 모두 {MAX_FILES}개까지).",
     "empty": "공유는 됐지만 Chrome이 파일을 넘겨주지 않았어요. Chrome 153에 있는 오류일 수 있으니 "
              f"Play 스토어에서 Chrome을 업데이트한 뒤 다시 공유해 주세요. {_PICK}",
@@ -173,6 +175,7 @@ class IntakeApp(SecretWorkshop):
         self._queue_on = False  # 일꾼이 돌 때만 대기열에 넣는다(아니면 그 자리에서 처리)
         self._queue_kick = threading.Event()
         self._held_lock = threading.Lock()
+        self._share_last: dict[str, str] = {}  # 계정마다 마지막 공유가 서버에 어떻게 왔는지(메모리에만)
         self._queue_now = ""  # 지금 처리 중인 것
         self._queue_lock = threading.Lock()  # 대기열·받아쓰기 목록을 바꿀 때(취소와 일꾼이 부딪히지 않게)
         self._stt_last = ""  # 받아쓰기가 끝나 노트에 쓰는 중인 것(이때는 취소하지 않는다)
@@ -304,7 +307,10 @@ class IntakeApp(SecretWorkshop):
         notice = ""
         why = SHARE_NOTE.get(request.query_params.get("share", ""))
         if why:
-            notice = f'<p class="flash err">{why}{_browser(request.headers.get("user-agent", ""))}</p>'
+            # 마지막 기록이 있으면 파일이 서버까지 왔는지 화면 캡처만으로 알 수 있다
+            last = self._share_last.get(self._user(request).username, "서버에 온 파일 없음")
+            notice = (f'<p class="flash err">{why}{_browser(request.headers.get("user-agent", ""))}'
+                      f'<br><span class="meta">마지막 공유 기록: {last}</span></p>')
         return self._form(_sid(self.accounts, request), notice)
 
     def _share_owner(self, request: Request):
@@ -326,9 +332,15 @@ class IntakeApp(SecretWorkshop):
             return RedirectResponse("/collect" + (f"?share={why}" if why else ""), status_code=303)
 
         user = self._share_owner(request)
+        if request.method == "GET":
+            # 앱이 공유 주소로 다시 열린 것(파일은 따라오지 않는다). 먼저 받아 둔 파일이 있으면 그대로 보여 준다
+            return go("" if user and self._held(user.username) else "open")
         if not user:
             return go("login")
+        now = datetime.now(self.tz).strftime("%H:%M")
+        self._share_last[user.username] = f"{now} 받는 중 끊김"
         if request_too_big(request.headers, MAX_TOTAL + 2 * 1024 * 1024):
+            self._share_last[user.username] = f"{now} 너무 크거나 크기를 알 수 없음"
             return go("big")
         form = await request.form(max_files=MAX_FILES, max_part_size=MAX_FILE)
         got, why = [], ""
@@ -345,6 +357,7 @@ class IntakeApp(SecretWorkshop):
                 why = "big"
             else:
                 got.append((name, data))
+        self._share_last[user.username] = f"{now} 파일 {len(got)}개 받음"
         texts = list(dict.fromkeys(t for k in ("title", "text", "url") if (t := str(form.get(k) or "").strip())))
         text = "\n".join(texts)
         if len(text) > 300:
@@ -1435,7 +1448,7 @@ class IntakeApp(SecretWorkshop):
         return Starlette(routes=[
             Route("/collect", self.index, methods=["GET"]),
             Route("/collect", self.submit, methods=["POST"]),
-            Route("/collect/share", self.shared, methods=["POST"]),
+            Route("/collect/share", self.shared, methods=["GET", "POST"]),
             Route("/collect/share/drop", self.share_drop, methods=["POST"]),
             Route("/collect/status", self.status, methods=["GET"]),
             Route("/collect/status.js", self.status_js, methods=["GET"]),
@@ -1457,7 +1470,7 @@ class IntakeApp(SecretWorkshop):
             Route("/collect/secret/ask", self.ws_ask, methods=["POST"]),
             Route("/collect/secret/action", self.ws_action, methods=["POST"]),
             Route("/collect/secret.js", self.ws_script, methods=["GET"]),
-        ])
+        ], exception_handlers={405: back_to_page})
 
 
 class IntakeRouter:
@@ -1533,7 +1546,7 @@ class IntakeRouter:
         return Starlette(routes=[
             Route("/collect", r("index"), methods=["GET"]),
             Route("/collect", r("submit"), methods=["POST"]),
-            Route("/collect/share", self.shared, methods=["POST"]),
+            Route("/collect/share", self.shared, methods=["GET", "POST"]),
             Route("/collect/share/drop", r("share_drop"), methods=["POST"]),
             Route("/collect/status", r("status"), methods=["GET"]),
             Route("/collect/status.js", r("status_js"), methods=["GET"]),
@@ -1555,7 +1568,7 @@ class IntakeRouter:
             Route("/collect/secret/ask", r("ws_ask"), methods=["POST"]),
             Route("/collect/secret/action", r("ws_action"), methods=["POST"]),
             Route("/collect/secret.js", r("ws_script"), methods=["GET"]),
-        ])
+        ], exception_handlers={405: back_to_page})
 
 
 # 넣는 동안 로딩 가림막: 두 번 누르기를 막고, 지난 시간을 보여 준다(로컬 AI 확인이 길 수 있다).

@@ -112,7 +112,10 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
+    from .core.pages import back_to_page
+
     app = build(settings).streamable_http_app(host=settings.host)
+    app.add_exception_handler(405, back_to_page)
     if settings.auth_mode == "token":
         from .gateway.auth import QueryKeyMiddleware
 

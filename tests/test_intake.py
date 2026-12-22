@@ -420,6 +420,37 @@ def test_shared_files_missing_reason():
     from note_server.intake.app import SHARE_NOTE
     from note_server.gateway.viewer import SW_JS
 
-    assert {"big", "empty", "zero", "error"} == set(SHARE_NOTE)
+    assert {"open", "big", "empty", "zero", "error"} == set(SHARE_NOTE)
     assert "share=empty" in SW_JS and "share=zero" in SW_JS and "share=error" in SW_JS and "SamsungBrowser" in SW_JS
     assert r"/Chrome\/153\./" in SW_JS and r"/\.[a-z0-9]{2,5}$/i" in SW_JS
+
+
+def test_post_only_address_opened_directly(vault, full, vault_dir, tmp_path):
+    """휴대폰이 앱을 다시 띄우며 POST 전용 주소를 GET으로 열어도 Method Not Allowed 대신 화면이 나온다."""
+    from note_server.core.pages import back_to_page
+    from note_server.gateway.mcp_app import build
+
+    app, s = _app(vault, tmp_path)
+    c = TestClient(app.app(), base_url="http://localhost", follow_redirects=False)
+    h = {"Accept": "text/html,*/*"}
+    for path, to in {"/collect/login": "/collect", "/collect/share/drop": "/collect", "/collect/queue": "/collect",
+                     "/collect/import/retry": "/collect/import", "/collect/secret/save": "/collect/secret"}.items():
+        r = c.get(path, headers=h)
+        assert (r.status_code, r.headers.get("location")) == (303, to), path
+    assert c.get("/collect/login").status_code == 405  # 브라우저가 아닌 요청은 그대로
+    c.post("/collect/login", data={"username": "me", "password": PW})
+    assert c.get("/collect/share", headers=h).headers["location"] == "/collect?share=open"
+    page = c.get("/collect?share=open").text
+    assert "파일 없이 화면만" in page and "서버에 온 파일 없음" in page
+    c.post("/collect/share", files=[("files", ("a.txt", b"x"))])
+    assert c.get("/collect/share", headers=h).headers["location"] == "/collect"
+    assert "파일 1개 받음" in c.get("/collect?share=error").text
+
+    import dataclasses
+
+    gw = build(dataclasses.replace(s, auth_mode="local"), vault).streamable_http_app()
+    gw.add_exception_handler(405, back_to_page)
+    g = TestClient(gw, base_url="http://localhost", follow_redirects=False)
+    assert g.get("/review/login", headers=h).headers["location"] == "/review"
+    assert g.get("/notes/settings/avatar", headers=h).headers["location"] == "/notes/settings"
+    assert g.get("/push/act", headers=h).status_code == 405
