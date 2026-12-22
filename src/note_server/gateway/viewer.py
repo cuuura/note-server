@@ -542,7 +542,10 @@ if (document.querySelector('form.cform')) {  // 칸 밖에 떨어뜨려도 파�
       dlg.innerHTML = '<div class="mh"><h2>새로 넣기</h2><a href="/collect">전체 화면으로</a>' +
         '<button type="button" class="x" aria-label="닫기">×</button></div><div class="mb"></div>';
       dlg.querySelector('.x').addEventListener('click', () => dlg.close());
-      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });  // 바깥(배경) 누르면 닫기
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close();  // 바깥(배경) 누르면 닫기
+        // 알림 화면에서 '대기열 확인'처럼 지금 화면 안으로 가는 링크는 화면이 바뀌지 않으므로 창을 닫아야 보인다
+        const a = e.target.closest('a[href]');
+        if (a && a.hash && a.pathname === location.pathname) dlg.close(); });
       document.body.appendChild(dlg);
     }
     if (!dlg.querySelector('form.cform') && !(await load())) { location.href = '/collect'; return; }
@@ -553,6 +556,15 @@ if (document.querySelector('form.cform')) {  // 칸 밖에 떨어뜨려도 파�
     if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault(); open();
   }));
+})();
+// 휴대폰 아래 메뉴: 누른 순간 표시한다. 설치한 앱에는 주소창이 없어 다음 화면이 늦으면 안 눌린 것처럼 보인다
+(function () {
+  const tabs = [...document.querySelectorAll('.tabs a')], clear = () => tabs.forEach(a => a.classList.remove('going'));
+  tabs.forEach(a => a.addEventListener('click', e => {
+    if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    clear(); a.classList.add('going');
+  }));
+  window.addEventListener('pageshow', clear);  // 뒤로 가기로 돌아왔을 때 남지 않게
 })();
 // 코드 블록: 복사 버튼, 언어 고르기(고른 언어로 서버가 색을 다시 입힘, 이 기기에 기억)
 (function () {
@@ -1282,9 +1294,12 @@ main{padding:20px 18px}.side{border-left:0;border-top:1px solid var(--line);padd
 .side .gmini{display:none}h1.title{font-size:24px}
 .msearch{display:block;margin:0 0 12px}
 .tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;left:0;right:0;bottom:0;background:var(--card);
-border-top:1px solid var(--line);padding:4px 0 calc(8px + env(safe-area-inset-bottom));z-index:6}
-.tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;font-size:11px;color:var(--mut)}
+border-top:1px solid var(--line);z-index:6}
+.tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 0 calc(14px + env(safe-area-inset-bottom));position:relative;touch-action:manipulation;font-size:11px;color:var(--mut)}
 .tabs a.on{color:var(--acc);font-weight:500}.tabs a:hover{text-decoration:none}
+.tabs a:active,.tabs a.going{color:var(--acc);background:var(--soft)}
+.tabs a.going::before{content:"";position:absolute;left:20%;right:20%;top:0;height:3px;border-radius:3px;background:var(--acc);animation:going .8s ease-in-out infinite alternate}
+@keyframes going{from{opacity:.3}to{opacity:1}}
 .gpage{height:calc(100vh - 57px - 68px);height:calc(100dvh - 57px - 68px)}.gbar .dk{display:none}
 .gbar{position:relative;padding:10px 12px;gap:8px}.gbar .ttl{flex:0 0 auto}.gfilt{position:static}
 .gq{flex:1 1 140px;width:auto;min-width:0;font-size:16px}.gbtns{width:100%;gap:6px;overflow-x:auto}.gbtns .gsort .n,.gbtns .gshow .n{display:none}
