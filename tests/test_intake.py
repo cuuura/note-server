@@ -318,7 +318,7 @@ def test_collect_recording_with_utf16_script(vault, full, vault_dir, tmp_path, m
                files=[("files", ("통화.m4a", audio)), ("files", ("통화.txt", script))])
     assert "넣었습니다" in r.text
     text = next((vault_dir / "00-inbox").glob("*.md")).read_text(encoding="utf-8")
-    assert "점검 갈게요" in text and "10.20.3.15" not in text and "녹음 받아쓰기는" in text
+    assert "점검 갈게요" in text and "10.20.3.15" not in text and "녹음 받아쓰기가 꺼져" in text
     assert next((tmp_path / "raw").rglob("통화.m4a")).stat().st_size == len(audio)
     r = c.post("/collect", data={"csrf": token, "memo": ""}, files=[("files", ("큰.log", b"a" * (6 * 1024 * 1024)))])
     assert "5MB를 넘습니다" in r.text

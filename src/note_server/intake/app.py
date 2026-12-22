@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import html
+import json
 import re
 import secrets
 import threading
@@ -46,13 +47,15 @@ from ..gateway.accounts import Accounts
 from ..gateway.review import login_page
 from ..gateway.viewer import CSS as VIEW_CSS
 from ..gateway.viewer import I_CAL, I_CHECK, I_FOLDER, I_GRAPH, I_PLUS, I_SEARCH, ICON
-from ..masking.llm import CheckFailed, LocalChecker, interactive
+from ..masking.llm import CheckFailed, LocalChecker, ModelError, interactive
 from ..masking.mask import code_segments, link
 from ..masking.private import PrivateStore
+from ..masking.spoken import spoken_value
 from ..core.textfile import AUDIO_EXT, read_text
 from ..core.upload_guard import request_too_big
 from .migrate import ImportQueue, unpack
-from .secrets import SecretFlow, _dump
+from . import stt
+from .secrets import SecretFlow, _atomic_json, _dump, _split
 from .workshop import SecretWorkshop
 
 LOGIC_SPLIT_MARK = ".logic-split-v1"
@@ -134,6 +137,8 @@ class IntakeApp(SecretWorkshop):
                         if settings.llm_url and settings.llm_model else None)
         self.queue = ImportQueue(self.raw, self.tz)
         self._submit_lock = threading.Lock()
+        self._stt_kick = threading.Event()
+        self.stt_error = ""  # 받아쓰기가 밀린 까닭(새로 넣기 화면에 보인다)
         # 공간 설정의 필터 정책(관리 화면에서 바꿈)을 따른다
         self.flow = SecretFlow(self.private, self.vault, self.raw, self._checker, settings.mask_allow, self.tz,
                                self.vault.profile)
@@ -247,6 +252,9 @@ class IntakeApp(SecretWorkshop):
         notice = ""
         if request.query_params.get("share") == "retry":
             notice = ('<p class="flash err">공유한 파일을 아직 받지 못했어요. 이제 준비됐으니 녹음 앱에서 한 번 더 공유해 주세요.</p>')
+        if self.stt_on() and (n := len(list(self._stt_dir().glob("*.json")))):
+            notice += (f'<p class="flash">받아쓰는 중인 녹음 {n}건'
+                       + (f"<br>{html.escape(self.stt_error)}" if self.stt_error else "") + "</p>")
         return self._form(_sid(self.accounts, request), notice)
 
     async def shared(self, request: Request) -> Response:
@@ -358,6 +366,7 @@ class IntakeApp(SecretWorkshop):
         res = await run_in_threadpool(self.process_interactive, user.username, memo, project, files, logic)
         ai = {"failed": " 로컬 AI가 응답하지 않아 새 값은 미분류에 적었습니다(PC가 켜지면 자동 정리).",
               "off": ""}.get(res["ai"], "")
+        rec = "<br>녹음은 PC에서 받아써서 이 노트에 채워요. 길이에 따라 몇 분 걸려요." if res["stt"] == "waiting" else ""
         href = f"/notes/n/{self.vault.ref_of(res['path'])}"
         extra, data = "", {"kind": "note", "title": res["title"], "href": href}
         if logic:
@@ -365,7 +374,7 @@ class IntakeApp(SecretWorkshop):
                      '(노트에는 링크만 남아요).')
             data["logic"] = logic[0]
         return reply(True, f'<div class="okbox">✓ 넣었습니다: <a href="{href}"><b>{html.escape(res["title"])}</b></a><br>'
-                           f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}{extra}'
+                           f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}{extra}{rec}'
                            + "</span></div>", data)
 
     def _texts(self, memo: str, files: list[tuple[str, bytes]]) -> list[tuple[str, str]]:
@@ -461,6 +470,7 @@ class IntakeApp(SecretWorkshop):
         if logic:
             sources = [(n, masker.cut(t, logic[1], logic[0])) for n, t in sources]
         ai_state = "off" if not self.checker else "ok"
+        masked_src: list[tuple[str, str]] = []
         for name, text in sources:
             masked_text = masker.mask(text)
             if self.checker and ai_state == "ok":
@@ -468,15 +478,31 @@ class IntakeApp(SecretWorkshop):
                     masked_text = self.flow.find(masker, masked_text)
                 except CheckFailed:
                     ai_state = "failed"
+            masked_src.append((name, masked_text))
+        masked_src, diffs = self._compare(masker, masked_src)
+        for name, masked_text in masked_src:
             if name == "memo.txt":
                 parts.append(("지시", close_fences(masked_text.strip())))  # 안 닫힌 ``` 가 뒤 섹션을 삼키지 않게
+            elif name.endswith(stt.SUFFIX):
+                parts.append((f"녹음 받아쓰기: {masker.mask(name.removesuffix(stt.SUFFIX))}",
+                              "PC의 AI가 받아쓴 글이라 잘못 들은 곳이 있을 수 있음. 원본 녹음은 서버에만 있음\n\n"
+                              + _fence(masked_text)))
             else:
                 parts.append((f"첨부: {masker.mask(name)}", _fence(masked_text)))
+        if diffs:
+            parts.append(("스크립트와 녹음이 다르게 적힌 곳",
+                          "휴대폰 스크립트와 PC 받아쓰기를 맞대어 본 것. 어느 쪽이 맞는지는 확인되지 않음\n\n" + "\n".join(diffs)))
+        done_audio = {n.removesuffix(stt.SUFFIX) for n, _ in sources if n.endswith(stt.SUFFIX)}
+        attachments = [a for a in attachments if a not in done_audio]
+        audio = [a for a in attachments if Path(a).suffix.lower() in AUDIO_EXT]
+        stt_state = (again.get("stt") if again else "waiting" if audio and self.stt_on() else "") or ""
+        stt_note = {"waiting": "PC에서 받아쓰는 중. 끝나면 이 노트에 채워짐",
+                    "later": "PC가 켜지면 받아써서 이 노트에 채움",
+                    "failed": "녹음을 받아쓰지 못함"}.get(stt_state, "녹음 받아쓰기가 꺼져 있음")
         if attachments:
             parts.append(("본문을 읽지 못한 첨부", "\n".join(
                 f"- {masker.mask(a)} (원본은 서버에만 있음. "
-                + ("녹음 받아쓰기는" if Path(a).suffix.lower() in AUDIO_EXT else "사진의 글자 인식은")
-                + " 아직 지원하지 않음)"
+                + (stt_note if a in audio else "사진의 글자 인식은 아직 지원하지 않음") + ")"
                 for a in attachments)))
 
         memo_view = sources[0][1] if memo else ""
@@ -509,10 +535,158 @@ class IntakeApp(SecretWorkshop):
                     props[k] = old[k]
             props["ai_rechecked"] = now.isoformat(timespec="seconds")
             rel = again["rel"]
+        if stt_state:
+            props["stt"] = stt_state
+            # 받아쓰기가 끝나기 전에 AI가 정리해 버리지 않게 '정리 전(new)'으로 두지 않는다
+            if stt_state == "waiting":
+                props["status"] = "waiting"
+            elif props["status"] == "waiting" or (again and again.get("fresh")):
+                props["status"] = "new"
         self.flow.save_mapping(rid, masker.mapping)
         text = self.flow.render(f"---\n{_dump(props)}\n---\n\n{body}\n", masker.mapping, inbox=True)
         self.vault.system_write(rel, text, username, f"{'AI 재검토' if again else '수집'}: {rel}", expect=None)
-        return {"path": rel, "title": title, "raw": rid, "masked": masker.total, "ai": ai_state}
+        if stt_state == "waiting" and not again:
+            _atomic_json(self._stt_dir() / f"{rid}.json", {"rel": rel, "user": username, "at": now.timestamp(),
+                                                            "audio": audio, "parts": {}})
+            self._stt_kick.set()
+        return {"path": rel, "title": title, "raw": rid, "masked": masker.total, "ai": ai_state, "stt": stt_state}
+
+    # --- 녹음 받아쓰기 ---
+    def stt_on(self) -> bool:
+        return bool(self.checker and self.settings.stt_model)
+
+    def _stt_dir(self) -> Path:
+        d = self.raw / ".stt"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _compare(self, masker, src: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list[str]]:
+        """녹음을 받아쓴 글과 휴대폰 스크립트가 같이 있으면 맞대어 본다. 한쪽에서만 가린 값은 다른 쪽도 가린다."""
+        heard = [i for i, (n, _) in enumerate(src) if n.endswith(stt.SUFFIX)]
+        if len(heard) != 1:
+            return src, []
+        h = heard[0]
+        cand = [(stt.similarity(t, src[h][1]), i) for i, (_, t) in enumerate(src) if i != h and len(t) >= 30]
+        if not cand or max(cand)[0] < 0.3:
+            return src, []
+        i = max(cand)[1]
+
+        def value(ph: str, text: str) -> str:
+            kind = masker.mapping[ph][0]
+            # 값처럼 생긴 글(영문·숫자, 말로 부른 값)만 새 값으로 적고, 아니면 같은 자리표시자로 가리기만 한다
+            if re.search(r"[A-Za-z0-9]", text) or spoken_value(text):
+                ph = masker.placeholder(kind, text.strip(" .,?!"))
+            masker.counts[kind] = masker.counts.get(kind, 0) + 1
+            return ph
+
+        a, b = stt.cross_mask(src[i][1], src[h][1], value)
+        out = list(src)
+        out[i], out[h] = (src[i][0], a), (src[h][0], b)
+        return out, stt.differences(a, b)
+
+    def _raw_source(self, rid: str) -> tuple[str, list[tuple[str, bytes]]]:
+        """원본 폴더의 메모와 첨부. 녹음은 글로 읽지 않으므로 이름만 있으면 된다."""
+        memo, files = "", []
+        for p in sorted((self.raw / rid[:4] / rid[4:6] / rid).iterdir()):
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            if p.name == "memo.txt":
+                memo = p.read_text(encoding="utf-8")
+            else:
+                files.append((p.name, b"" if p.suffix.lower() in AUDIO_EXT else p.read_bytes()))
+        return memo, files
+
+    def _stt_note(self, rid: str, rel: str) -> tuple[str, dict] | None:
+        """이 녹음의 수집함 노트(이름이 바뀌었으면 찾아서). 지웠으면 None."""
+        root = self.vault.root
+        for p in [root / rel, *sorted((root / INBOX).glob("*.md"))]:
+            if p.is_file():
+                props = _split(p.read_text(encoding="utf-8"))[1]
+                if props.get("raw") == rid:
+                    return p.relative_to(root).as_posix(), props
+        return None
+
+    def _stt_write(self, rid: str, job: dict, state: str, fresh: bool = False) -> None:
+        with self._submit_lock:
+            found = self._stt_note(rid, job["rel"])
+            if not found:
+                return
+            rel, props = found
+            memo, files = self._raw_source(rid)
+            self.process(job["user"], memo, "".join(link_targets(props.get("project"))[:1]), files, None,
+                         again={"rid": rid, "rel": rel, "props": props, "stt": state, "fresh": fresh})
+
+    def stt_run(self) -> int:
+        """밀린 녹음을 차례로 받아쓴다. PC가 꺼져 있으면 그대로 두고 다음에 이어서 한다. 끝낸 건수를 돌려준다."""
+        jobs = sorted(self._stt_dir().glob("*.json"))
+        if not jobs or not self.stt_on():
+            return 0
+        n, model, works = 0, self.settings.stt_model, False
+        try:
+            if not self.checker.ping():
+                raise CheckFailed("PC(로컬 AI)가 꺼져 있어요. 켜지면 이어서 받아써요.")
+            self.checker.ensure_model(model)
+            for p in jobs:
+                job, rid = json.loads(p.read_text(encoding="utf-8")), p.stem
+                if not self._stt_note(rid, job["rel"]):  # 노트를 지웠다
+                    p.unlink()
+                    continue
+                d, bad = self.raw / rid[:4] / rid[4:6] / rid, 0
+                for name in job["audio"]:
+                    got = job["parts"].setdefault(name, [])
+                    try:
+                        for k, (sec, wav) in enumerate(stt.chunks(d / name)):
+                            if k < len(got):  # 지난번에 여기까지 했다
+                                continue
+                            try:
+                                got.append([sec, stt.clean(self.checker.transcribe(wav, model)) if wav else ""])
+                                works = works or bool(wav)
+                            except ModelError:
+                                if not works:  # 모델 자체를 못 쓰는 것
+                                    raise
+                                got.append([sec, "(이 부분은 받아쓰지 못함)"])
+                            _atomic_json(p, job)
+                    except stt.BadAudio as e:
+                        print(f"녹음 받아쓰기 실패({rid}): {e}", flush=True)
+                        bad += 1
+                        continue
+                    text = "\n".join(f"{stt.stamp(sec)} {t}" for sec, t in got if t) or "(말소리를 찾지 못함)"
+                    (d / (name + stt.SUFFIX)).write_text(text + "\n", encoding="utf-8")
+                self._stt_write(rid, job, "failed" if bad else "done", fresh=True)
+                p.unlink()
+                n += 1
+            self.stt_error = ""
+        except CheckFailed as e:
+            self.stt_error = f"받아쓰기 모델을 쓸 수 없어요: {e}" if isinstance(e, ModelError) else str(e)
+            self._stt_release()
+        return n
+
+    def _stt_release(self, after: float = 600) -> None:
+        """PC를 오래 못 쓰면, 스크립트가 같이 있는 것은 그것만으로 먼저 정리할 수 있게 연다. 받아쓰기는 나중에 채운다."""
+        for p in self._stt_dir().glob("*.json"):
+            job = json.loads(p.read_text(encoding="utf-8"))
+            if job.get("released") or datetime.now(self.tz).timestamp() - job["at"] < after:
+                continue
+            if any(len(t) >= 200 for _, t in self._texts(*self._raw_source(p.stem))):
+                self._stt_write(p.stem, job, "later")
+            job["released"] = True
+            _atomic_json(p, job)
+
+    def start_stt(self, every: float = 120):
+        def loop():
+            while True:
+                try:
+                    n = self.stt_run()
+                    if n:
+                        print(f"녹음 받아쓰기: {n}건", flush=True)
+                except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
+                    print(f"녹음 받아쓰기 오류: {type(e).__name__}: {e}", flush=True)
+                self._stt_kick.wait(every)
+                self._stt_kick.clear()
+
+        t = threading.Thread(target=loop, name=f"note-stt-{self.space}", daemon=True)
+        t.start()
+        return t
 
     def process_interactive(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]],
                             logic: tuple[str, list[str]] | None = None) -> dict:
@@ -524,8 +698,6 @@ class IntakeApp(SecretWorkshop):
         """수집함 노트 하나를 원본부터 로컬 AI로 다시 검사한다(종류 판단, 핵심 로직 떼기, 새 비밀값 찾기·분류).
         PC(로컬 AI)가 꺼져 있으면 아무것도 바꾸지 않는다. 통째로 핵심 로직이면 비밀 노트로 옮기고 수집함 노트는 휴지통으로."""
         from ..core.vault import Agent
-        from .secrets import _split
-
         rel = self.vault.locate(ref)
         if not rel.startswith(INBOX + "/"):
             raise NoteError("bad_request", "수집함 노트만 AI 재검토를 할 수 있습니다.")
@@ -543,15 +715,7 @@ class IntakeApp(SecretWorkshop):
             raise NoteError("ai_off", "로컬 AI가 설정되어 있지 않습니다(NOTE_LLM_URL·NOTE_LLM_MODEL).")
         if not self.checker.ping():
             raise NoteError("ai_off", "로컬 AI(PC의 Ollama)가 응답하지 않습니다. PC를 켠 뒤 다시 눌러 주세요.")
-        memo, files = "", []
-        for p in sorted(d.iterdir()):
-            if not p.is_file() or p.name.startswith("."):
-                continue
-            if p.name == "memo.txt":
-                memo = p.read_text(encoding="utf-8")
-            else:
-                # 녹음은 글로 읽지 않으므로 이름만 있으면 된다
-                files.append((p.name, b"" if p.suffix.lower() in AUDIO_EXT else p.read_bytes()))
+        memo, files = self._raw_source(rid)
         project = "".join(link_targets(props.get("project"))[:1])
         with self._submit_lock, interactive():
             kind, guess = self.judge_kind(memo, files)
@@ -575,13 +739,11 @@ class IntakeApp(SecretWorkshop):
                     lg = self.add_logic(username, "", "\n\n".join(cut), [])
                 logic = (lg["title"], cut)
             res = self.process(username, memo, project, files, logic,
-                               again={"rid": rid, "rel": rel, "props": props})
+                               again={"rid": rid, "rel": rel, "props": props, "stt": props.get("stt")})
         return {**res, "kind": kind, "logic": logic[0] if logic else ""}
 
     def recheck_failed(self, limit: int = 20) -> int:
         """로컬 AI가 응답하지 않아 ai_check: failed로 들어간 정리 전 수집물을, PC가 켜져 있으면 다시 검사한다."""
-        from .secrets import _split
-
         if not self.checker or not self.checker.ping():
             return 0
         n = 0
@@ -943,6 +1105,7 @@ class IntakeRouter:
                 self._apps[name] = app
                 if self._recheck is not None:
                     app.start_worker()
+                    app.start_stt()
                     app.start_maintenance(self._recheck)
             return app
 
@@ -953,6 +1116,7 @@ class IntakeRouter:
             opened = list(self._apps.values())
         for app in opened:
             app.start_worker()
+            app.start_stt()
             app.start_maintenance(recheck_every)
         for name in self.spaces.names():
             try:

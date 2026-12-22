@@ -77,3 +77,9 @@ def spoken_spans(text: str) -> list[tuple[int, int, str]]:
                 flush()
     flush()
     return out
+
+
+def spoken_value(text: str) -> bool:
+    """이 글 전체가 말로 부른 값으로 보이는가(글자 이름·숫자·기호만 4개 이상)."""
+    words = [_WORD.fullmatch(w) for w in text.split()]
+    return bool(words) and all(words) and sum(len(_UNIT.findall(m.group(1))) for m in words) >= _MIN

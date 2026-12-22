@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import ipaddress
 import json
@@ -127,6 +128,14 @@ REVIEW_SCHEMA = {
 
 class CheckFailed(Exception):
     pass
+
+
+class ModelError(CheckFailed):
+    """Ollama는 켜져 있지만 요청을 처리하지 못했다(모델 없음, 버전이 낮음 등)."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 class Gate:
@@ -272,6 +281,49 @@ class LocalChecker:
         except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError, AttributeError) as e:
             raise CheckFailed(f"로컬 AI 응답 없음: {e}") from e
         return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
+
+    def _post(self, path: str, body: dict, timeout: float) -> dict:
+        if _public_addrs(self._host):
+            raise CheckFailed("로컬 AI 주소가 집 밖 주소를 가리켜 보내지 않았습니다.")
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with self._open(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            try:
+                why = str(json.loads(e.read().decode()).get("error", ""))[:200]
+            except (OSError, ValueError, AttributeError):
+                why = ""
+            raise ModelError(e.code, why or f"HTTP {e.code}") from e
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            raise CheckFailed(f"로컬 AI 응답 없음: {e}") from e
+        if not isinstance(data, dict):
+            raise CheckFailed("로컬 AI 답을 읽을 수 없습니다.")
+        if data.get("error"):
+            raise ModelError(500, str(data["error"])[:200])
+        return data
+
+    def ensure_model(self, model: str) -> None:
+        """PC의 Ollama에 이 모델이 없으면 받게 한다(몇 GB라 오래 걸릴 수 있다)."""
+        try:
+            self._post("/api/show", {"model": model}, 15)
+        except ModelError as e:
+            if e.code != 404:
+                raise
+            self._post("/api/pull", {"model": model, "stream": False}, 3600)
+
+    def transcribe(self, wav: bytes, model: str) -> str:
+        """짧은 녹음 한 조각(16kHz WAV)을 받아쓴다. 뒤에서 도는 일이라 사람이 기다리는 요청보다 뒤에 선다."""
+        body = {"model": model, "stream": False, "think": False, "keep_alive": "2m",
+                "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 1200},
+                "messages": [{"role": "user", "content": "", "images": [base64.b64encode(wav).decode()]}]}
+        with self.gate.slot(self.queue_wait, front=getattr(_local, "front", False)):
+            data = self._post("/api/chat", body, self.timeout)
+        text = (data.get("message") or {}).get("content")
+        if not isinstance(text, str):
+            raise CheckFailed("받아쓰기 답을 읽을 수 없습니다.")
+        return text
 
     def judge_logic(self, text: str) -> tuple[bool, str]:
         """수집물이 '핵심 로직'(따로 보관할 자체 로직)인지와 붙일 이름. 가린 사본만 보낸다."""

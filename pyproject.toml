@@ -14,6 +14,7 @@ dependencies = [
     "holidays>=0.60",
     "webauthn>=2.5",
     "segno>=1.6",
+    "av>=19.1.0",
 ]
 
 [project.scripts]

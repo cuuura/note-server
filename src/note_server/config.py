@@ -10,6 +10,10 @@ from typing import Any
 import yaml
 
 
+# 받아쓰기 기본 모델(Apache 2.0, 약 2.2GB). PC의 Ollama에 없으면 서버가 받게 한다. NOTE_STT_MODEL=off면 끈다
+STT_MODEL = "hf.co/ggml-org/Qwen3-ASR-1.7B-GGUF:Q8_0"
+
+
 @dataclass(frozen=True)
 class AgentRule:
     name: str
@@ -49,6 +53,7 @@ class Settings:
     llm_url: str = ""
     llm_model: str = ""
     llm_timeout: float = 180.0
+    stt_model: str = ""  # 녹음 받아쓰기 모델(같은 Ollama). 비우면 받아쓰지 않는다
     # 회원별 공간. 기본 공간은 위 경로(vault·private_dir·raw_dir) 그대로, 다른 공간은 아래 루트의 <이름> 폴더
     default_space: str = "main"
     spaces_dir: Path | None = None  # 볼트 루트 (창구·수집·린터·알림·WebDAV)
@@ -135,6 +140,7 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         llm_url=e.get("NOTE_LLM_URL", ""),
         llm_model=e.get("NOTE_LLM_MODEL", ""),
         llm_timeout=float(e.get("NOTE_LLM_TIMEOUT", "180")),
+        stt_model="" if (stt := e.get("NOTE_STT_MODEL", "").strip() or STT_MODEL).lower() == "off" else stt,
         default_space=e.get("NOTE_DEFAULT_SPACE", "main").strip() or "main",
         spaces_dir=_path(e.get("NOTE_SPACES_DIR")),
         spaces_private_dir=_path(e.get("NOTE_SPACES_PRIVATE_DIR")),

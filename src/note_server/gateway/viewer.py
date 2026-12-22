@@ -73,7 +73,8 @@ FOLDERS = [
     (LOGS, "일지"), (SCHEDULE, "일정"), (INBOX, "수집함"), (META, "관리"),
 ]
 FOLDER_KO = dict(FOLDERS)
-STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집", "done": "정리됨"}
+STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집", "done": "정리됨",
+             "waiting": "받아쓰는 중"}
 
 
 # 그래프 표시 항목: 키 → (그 폴더, 이름). 폴더가 없으면 노트 종류가 아닌 선·점 종류.
