@@ -114,6 +114,17 @@ class _Stopped(Exception):
     """받아쓰는 중에 취소했다."""
 
 
+# 휴대폰 공유하기로 왔는데 파일을 담지 못한 까닭(서비스 워커 keepShared가 고른다)
+_PICK = "급하면 아래 버튼으로 파일을 직접 골라 넣을 수 있어요."
+SHARE_NOTE = {
+    "retry": "공유한 파일을 아직 받지 못했어요. 이제 준비됐으니 녹음 앱에서 한 번 더 공유해 주세요.",
+    "empty": "공유는 됐지만 Chrome이 파일을 넘겨주지 않았어요. Chrome 153에 있는 오류일 수 있으니 "
+             f"Play 스토어에서 Chrome을 업데이트한 뒤 다시 공유해 주세요. {_PICK}",
+    "zero": f"공유한 파일 가운데 내용이 비어서 온 것이 있어 담지 못했어요. {_PICK}",
+    "error": f"공유한 파일을 읽지 못했어요. 한 번 더 공유해 주세요. {_PICK}",
+}
+
+
 class IntakeApp(SecretWorkshop):
     """공간 하나의 수집 처리. 여러 공간은 IntakeRouter가 로그인한 계정의 공간으로 나눠 보낸다."""
 
@@ -263,8 +274,10 @@ class IntakeApp(SecretWorkshop):
         if not self._user(request):
             return self._login()
         notice = ""
-        if request.query_params.get("share") == "retry":
-            notice = ('<p class="flash err">공유한 파일을 아직 받지 못했어요. 이제 준비됐으니 녹음 앱에서 한 번 더 공유해 주세요.</p>')
+        why = SHARE_NOTE.get(request.query_params.get("share", ""))
+        if why:
+            m = re.search(r"Chrome/(\d+)", request.headers.get("user-agent", ""))
+            notice = f'<p class="flash err">{why}{f" (지금 Chrome {m[1]})" if m else ""}</p>'
         return self._form(_sid(self.accounts, request), notice)
 
     async def shared(self, request: Request) -> Response:

@@ -389,3 +389,13 @@ def test_submit_queue(vault, full, vault_dir, tmp_path, monkeypatch):
     n = len(list(inbox.glob("*.md")))
     r = c.post("/collect/queue", data={"csrf": token, "action": "clear"}, headers={"X-Part": "1"})
     assert "끝남" not in r.text and len(list(inbox.glob("*.md"))) == n
+
+
+def test_shared_files_missing_reason():
+    """공유로 열렸는데 파일이 안 온 까닭을 화면에 보인다(Chrome 153은 파일을 빼고 넘긴다)."""
+    from note_server.intake.app import SHARE_NOTE
+    from note_server.gateway.viewer import SW_JS
+
+    assert {"retry", "empty", "zero", "error"} == set(SHARE_NOTE)
+    assert "share=empty" in SW_JS and "share=zero" in SW_JS and "'error'" in SW_JS
+    assert r"/Chrome\/153\./" in SW_JS and r"/\.[a-z0-9]{2,5}$/i" in SW_JS

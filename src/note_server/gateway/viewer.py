@@ -418,8 +418,8 @@ function initCollect(form) {
       list.appendChild(li);
     });
   }
-  function add(fs) {
-    say('');
+  function add(fs, keep) {
+    if (!keep) say('');  // 공유한 파일은 하나씩 담으므로 앞 파일의 오류를 지우지 않는다
     for (let f of fs) {
       if (files.length >= MAX) { say('파일은 ' + MAX + '개까지 넣을 수 있어요.'); break; }
       const cap = isAudio(f.name) ? MAXA : MAXB;
@@ -437,7 +437,8 @@ function initCollect(form) {
   }
   form.reset_files = () => { files = []; sync(); };
   form.file_count = () => files.length;
-  form.add_shared = (f, key) => { shared.set(f, key); add([f]); };
+  form.add_shared = (f, key) => { shared.set(f, key); add([f], true); };
+  form.say = say;
   pick.addEventListener('change', () => add([...pick.files]));
   box.addEventListener('paste', e => {
     const fs = [...((e.clipboardData && e.clipboardData.files) || [])];
@@ -475,7 +476,7 @@ document.querySelectorAll('form.cform').forEach(initCollect);
       if (name) form.add_shared(new File([b], name, {type: r.headers.get('Content-Type') || ''}), k);
       else { const t = await b.text(); if (!form.memo.value.includes(t)) form.memo.value = (form.memo.value + '\n' + t).trim(); await c.delete(k); }
     }
-  } catch (e) {}
+  } catch (e) { if (form) form.say('공유한 파일을 꺼내지 못했어요. 아래 버튼으로 파일을 골라 넣어 주세요.'); }
 })();
 if (document.querySelector('form.cform')) {  // 칸 밖에 떨어뜨려도 파일이 열리지 않게
   window.addEventListener('dragover', e => e.preventDefault());
@@ -661,16 +662,29 @@ self.addEventListener('fetch', e => {
 });
 // 휴대폰 공유하기: 받은 파일·글을 서버로 바로 보내지 않고 기기에 잠시 두었다가 새로 넣기 칸에 담는다.
 // 다른 사이트가 이 주소로 보내도 사람이 '넣기'를 눌러야 들어간다. 긴 글은 스크립트로 보고 파일로 담는다.
+// 이름에 확장자가 없으면 녹음인지 글인지 알 수 없어(크기 한도·받아쓰기) 형식을 보고 붙인다
+function sharedName(f) {
+  const name = f.name || '공유한 파일', t = (f.type || '').split(';')[0].toLowerCase();
+  if (/\\.[a-z0-9]{2,5}$/i.test(name)) return name;
+  const ext = {'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/mp4a-latm': 'm4a', 'audio/mpeg': 'mp3',
+    'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/aac': 'aac', 'audio/amr': 'amr', 'audio/3gpp': '3ga', 'audio/ogg': 'ogg',
+    'audio/flac': 'flac', 'text/plain': 'txt'}[t];
+  return ext ? name + '.' + ext : name;
+}
 async function keepShared(req) {
+  const lost = /Chrome\\/153\\./.test(navigator.userAgent);
   try {
     const form = await req.formData(), c = await caches.open('shared-v1'), now = Date.now();
     const put = (i, body, name, type) => c.put('/collect/share/' + now + '-' + i, new Response(body, {headers: {
       'Content-Type': type || 'application/octet-stream', 'X-Name': encodeURIComponent(name), 'X-At': String(now)}}));
-    const files = form.getAll('files').filter(f => typeof f !== 'string' && f.size);
-    for (let i = 0; i < files.length; i++) await put(i, files[i], files[i].name || '공유한 파일', files[i].type);
+    const got = form.getAll('files').filter(f => typeof f !== 'string' && (f.name || f.size)), files = got.filter(f => f.size);
+    for (let i = 0; i < files.length; i++) await put(i, files[i], sharedName(files[i]), files[i].type);
     const text = ['title', 'text', 'url'].map(k => String(form.get(k) || '').trim()).filter((t, i, a) => t && a.indexOf(t) === i).join('\\n');
     if (text) await put('t', text, text.length > 300 ? '공유한 글.txt' : '', 'text/plain');
-  } catch (e) { return Response.redirect('/collect?share=retry', 303); }
+    // Chrome 153은 공유한 파일을 모두 빼고 넘긴다(154에서 고침). 조용히 빈 화면을 보이지 않고 까닭을 알린다
+    if (files.length < got.length) return Response.redirect('/collect?share=zero', 303);
+    if (!files.length && (!text || lost)) return Response.redirect('/collect?share=empty', 303);
+  } catch (e) { return Response.redirect('/collect?share=' + (lost ? 'empty' : 'error'), 303); }
   return Response.redirect('/collect', 303);
 }
 // 웹 푸시: 알림 표시, 누르면 해당 화면 열기. 버튼(완료·1시간 뒤)은 알림에 든 서명으로 처리한다.
