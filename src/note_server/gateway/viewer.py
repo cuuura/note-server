@@ -768,6 +768,7 @@ I_GRAPH = _svg('<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/>
                '<path d="M8.2 11l7.6-4M8.2 13l7.6 4"/>')
 I_CAL = _svg('<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>')
 I_PLUS = _svg('<path d="M12 5v14M5 12h14"/>', 18)
+I_TRASH = _svg('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/>')
 I_GEAR = _svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1'
               'a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3'
               'l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1'
@@ -1851,7 +1852,8 @@ class Viewer:
                 f'<div class="upop" role="menu"><div class="uinfo"><span class="avatar big">{self._avatar(user)}</span>'
                 f'<div><b>{e(user.display)}</b>{f"<small>@{e(user.username)}</small>" if user.nickname else ""}<small>공간 {e(self._space_label(user))} · 권한 {e(grade)}</small>'
                 f'<small>{" · ".join(roles)}</small></div></div>'
-                f'<a href="/notes/settings">{I_GEAR}설정</a><a href="/notes/lint">{I_CHECK}볼트 점검</a>{admin}'
+                f'<a href="/notes/settings">{I_GEAR}설정</a><a href="/notes/lint">{I_CHECK}볼트 점검</a>'
+                f'<a href="/notes/trash">{I_TRASH}휴지통</a>{admin}'
                 f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                 f'<button class="out">{I_OUT}로그아웃</button></form></div></details>')
 

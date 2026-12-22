@@ -170,6 +170,7 @@ def test_web_trash_bulk_restore_erase_empty(vault, full, vault_dir, tmp_path):
     c.post("/review/login", data={"username": "me", "password": PW})
     page = c.get("/notes/trash").text
     assert "모두 고르기" in page and "휴지통 비우기" in page
+    assert 'href="/notes/trash"' in c.get("/notes").text  # 계정 메뉴(휴대폰 포함)
     tok = _csrf(page)
     r = c.post("/notes/trash", data={"csrf": tok, "action": "restore", "id": ids[:2]})
     assert "2개 되돌림" in r.text and (vault_dir / "50-schedule/점검 0.md").exists()
