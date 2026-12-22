@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Callable
+from collections.abc import Callable
 
 from ..masking import detect
 from .errors import NoteError
@@ -16,16 +16,17 @@ from .schema import (
     DATE_PROPS,
     DUE_BASES,
     MAX_TASK_LINKS,
-    TASK_PRIORITIES,
-    TASK_TEXT_PROPS,
     NO_LINK_PROPS,
     PROJECT_STATES,
     STATUS_VALUES,
+    TASK_PRIORITIES,
     TASK_STATES,
+    TASK_TEXT_PROPS,
     TYPES,
 )
 
 _DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ID_PREFIX = re.compile(r"^(?:[A-Z]{2,}-\d+|\d{8,}|\d{12,})[\s_-]")
 _BAD_CHARS = re.compile(r'[\\/:*?"<>|#^\[\]]')
 
@@ -318,7 +319,7 @@ def check_note(
             "repeated_link", "속성에 넣은 링크를 본문에 다시 썼습니다.",
             fix="본문에서는 링크 없이 이름만 쓰세요.", details={"links": repeated},
         ))
-    date_links = sorted(t for t in linked if _DATE_LIKE.match(t))
+    date_links = sorted(t for t in linked if _DATE_ONLY.match(t))  # '2026-12-10 회의' 같은 회의록·일지 제목은 된다
     if date_links:
         errs.append(NoteError("link_not_allowed", "날짜는 링크로 만들지 않습니다.", details={"links": date_links}))
 

@@ -65,8 +65,10 @@ def _related(title: str, note: Note, rows: list[NoteRow], texts: dict[str, dict]
     return [(pool[x["path"]], x["why"]) for x in suggest(bag, [me], {me: skip}).get(me, [])]
 
 
-def link_hints(title: str, note: Note, rows: list[NoteRow], texts: dict[str, dict]) -> list[dict]:
-    """texts: Index.texts(). 제목·본문을 견줘 관련 노트 후보를 찾는 데만 쓴다."""
+def link_hints(title: str, note: Note, rows: list[NoteRow], texts: dict[str, dict],
+               incoming: list[str] = ()) -> list[dict]:
+    """texts: Index.texts(). 제목·본문을 견줘 관련 노트 후보를 찾는 데만 쓴다.
+    incoming: 이 노트를 가리키는 노트 경로. 저쪽에서 이미 이었으면 이어진 것으로 친다."""
     pr = note.properties
     ntype = pr.get("type")
     if ntype == "hub":
@@ -97,7 +99,7 @@ def link_hints(title: str, note: Note, rows: list[NoteRow], texts: dict[str, dic
         return {"number": r.number, "title": r.title, "summary": r.summary[:120]}
 
     if ntype in LINKED_TYPES:
-        content = [r for r in rows if r.path in linked and r.folder in CANDIDATE_FOLDERS]
+        content = [r for r in rows if (r.path in linked or r.path in incoming) and r.folder in CANDIDATE_FOLDERS]
         if not content:
             cand = _related(title, note, rows, texts, skip)
             hints.append({

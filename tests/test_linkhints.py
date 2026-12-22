@@ -1,5 +1,8 @@
 """연결 규칙 알림: 저장은 되고, 빠진 연결만 알려 준다."""
 
+import pytest
+
+from note_server.core.errors import Problems
 from note_server.core.note import Note
 
 from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
@@ -26,6 +29,8 @@ def test_no_related_suggests_similar_note(vault, full):
     assert r["ok"] and [c["title"] for c in h["candidates"]] == [a["title"]]
     r2 = vault.set_properties(full, path=r["path"], base_hash=r["version"], properties={"related": [f"[[{a['title']}]]"]})
     assert "no_related" not in _codes(r2)
+    r3 = vault.append_section(full, path=a["path"], base_hash=a["version"], section="비고", content="메모")
+    assert "no_related" not in _codes(r3)  # 저쪽에서 이미 이었다
 
 
 def test_source_and_class_links_do_not_count(vault, full):
@@ -71,3 +76,11 @@ def test_proposal_and_hub(vault, full, drafter):
     assert "hub_summary" in _codes(r)
     r = vault.propose_edit(drafter, note=rel, base_hash=n["version"], reason="설명", properties={"summary": "DB 운영"})
     assert "link_hints" not in r and Note.parse(vault.proposals.get(r["proposal"]).text).properties["summary"] == "DB 운영"
+
+
+def test_dated_note_title_can_be_linked_in_body(vault, full):
+    r = _ts(vault, full, "접속 지연")
+    r = vault.append_section(full, path=r["path"], base_hash=r["version"], section="관련 노트",
+                             content="- [[2026-12-10 인증 협의]]: 이 연동을 정한 회의")
+    with pytest.raises(Problems):
+        vault.append_section(full, path=r["path"], base_hash=r["version"], section="비고", content="[[2026-12-10]]")
