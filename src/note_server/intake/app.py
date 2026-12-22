@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import Request
 from starlette.responses import (
     HTMLResponse,
@@ -121,8 +122,7 @@ _PICK = "급하면 아래 버튼으로 파일을 직접 골라 넣을 수 있어
 SHARE_NOTE = {
     "open": "공유한 파일 없이 화면만 열렸어요. 녹음 앱에서 한 번 더 공유해 주세요. " + _PICK,
     "big": f"공유한 파일이 너무 커서 받지 못했어요(녹음은 100MB, 다른 파일은 5MB, 모두 {MAX_FILES}개까지).",
-    "empty": "공유는 됐지만 Chrome이 파일을 넘겨주지 않았어요. Chrome 153에 있는 오류일 수 있으니 "
-             f"Play 스토어에서 Chrome을 업데이트한 뒤 다시 공유해 주세요. {_PICK}",
+    "empty": f"공유는 됐지만 브라우저가 파일을 넘겨주지 않았어요. {_PICK}",
     "zero": f"공유한 파일 가운데 내용이 비어서 온 것이 있어 담지 못했어요. {_PICK}",
     "error": f"공유한 파일을 읽지 못했어요. 한 번 더 공유해 주세요. {_PICK}",
 }
@@ -131,6 +131,21 @@ _HELD_ID = re.compile(r"[0-9a-f]{16}")
 _TYPE_EXT = {"audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/m4a": ".m4a", "audio/mp4a-latm": ".m4a",
              "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/aac": ".aac", "audio/amr": ".amr",
              "audio/3gpp": ".3ga", "audio/ogg": ".ogg", "audio/flac": ".flac", "text/plain": ".txt"}
+
+
+async def _drop_nul(stream, boundary: bytes):
+    """삼성 인터넷은 공유 파일 뒤 구분선 앞에 0바이트를 하나 더 넣는다(CRLF 0 --구분선). 그러면 파일의 끝을 못 찾아
+    모두 사라지므로 그 0만 뺀다. 조각 사이에 걸린 것도 찾게 끝부분을 조금 남겨 둔다."""
+    bad = b"\r\n\0--" + boundary
+    buf = b""
+    async for chunk in stream:
+        buf = (buf + chunk).replace(bad, b"\r\n--" + boundary)
+        keep = len(bad) - 1
+        if len(buf) > keep:
+            yield buf[:-keep]
+            buf = buf[-keep:]
+    if buf:
+        yield buf
 
 
 def _browser(ua: str) -> str:
@@ -307,6 +322,8 @@ class IntakeApp(SecretWorkshop):
         notice = ""
         why = SHARE_NOTE.get(request.query_params.get("share", ""))
         if why:
+            if request.query_params["share"] == "empty" and re.search(r"Chrome/153\.", request.headers.get("user-agent", "")):
+                why += " Chrome 153에 있는 오류예요. Play 스토어에서 Chrome을 업데이트해 주세요."
             # 마지막 기록이 있으면 파일이 서버까지 왔는지 화면 캡처만으로 알 수 있다
             last = self._share_last.get(self._user(request).username, "서버에 온 파일 없음")
             notice = (f'<p class="flash err">{why}{_browser(request.headers.get("user-agent", ""))}'
@@ -342,7 +359,15 @@ class IntakeApp(SecretWorkshop):
         if request_too_big(request.headers, MAX_TOTAL + 2 * 1024 * 1024):
             self._share_last[user.username] = f"{now} 너무 크거나 크기를 알 수 없음"
             return go("big")
-        form = await request.form(max_files=MAX_FILES, max_part_size=MAX_FILE)
+        m = re.search(r'boundary="?([^";]+)', request.headers.get("content-type", ""))
+        if not m:
+            return go("empty")
+        try:
+            form = await MultiPartParser(request.headers, _drop_nul(request.stream(), m[1].strip().encode("latin-1")),
+                                         max_files=MAX_FILES, max_part_size=MAX_FILE).parse()
+        except MultiPartException:
+            self._share_last[user.username] = f"{now} 형식을 읽지 못함"
+            return go("error")
         got, why = [], ""
         for f in form.getlist("files"):
             if not getattr(f, "filename", "") and not getattr(f, "size", 0):
@@ -357,7 +382,7 @@ class IntakeApp(SecretWorkshop):
                 why = "big"
             else:
                 got.append((name, data))
-        self._share_last[user.username] = f"{now} 파일 {len(got)}개 받음"
+        self._share_last[user.username] = f"{now} 파일 {len(got)}개 받음(크기 {request.headers['content-length']})"
         texts = list(dict.fromkeys(t for k in ("title", "text", "url") if (t := str(form.get(k) or "").strip())))
         text = "\n".join(texts)
         if len(text) > 300:

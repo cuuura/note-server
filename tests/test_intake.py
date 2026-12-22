@@ -1,4 +1,5 @@
 import re
+import shutil
 
 from starlette.testclient import TestClient
 
@@ -454,3 +455,51 @@ def test_post_only_address_opened_directly(vault, full, vault_dir, tmp_path):
     assert g.get("/review/login", headers=h).headers["location"] == "/review"
     assert g.get("/notes/settings/avatar", headers=h).headers["location"] == "/notes/settings"
     assert g.get("/push/act", headers=h).status_code == 405
+
+
+def test_share_from_samsung_internet_extra_nul(vault, full, vault_dir, tmp_path):
+    """삼성 인터넷은 구분선 앞에 0바이트를 하나 더 넣는다. 그대로 읽으면 파일이 하나도 없는 것으로 보인다."""
+    app, _ = _app(vault, tmp_path)
+    c = TestClient(app.app(), base_url="http://localhost", follow_redirects=False)
+    c.post("/collect/login", data={"username": "me", "password": PW})
+    audio, script = bytes(range(256)) * 900, "화자 1\r\n안녕하세요".encode("utf-16")
+    b = "----MultipartBoundary--abc123----"
+    ct = {"Content-Type": f"multipart/form-data; boundary={b}"}
+
+    def body(nul: bytes, last: bytes) -> bytes:
+        out = b""
+        for name, typ, data in (("통화.m4a", "audio/mp4", audio), ("통화.txt", "text/plain", script)):
+            out += (f'--{b}\r\nContent-Disposition: form-data; name="files"; filename="{name}"\r\n'
+                    f"Content-Type: {typ}\r\n\r\n").encode() + data + b"\r\n" + (nul if name.endswith("m4a") else last)
+        return out + f"--{b}--\r\n".encode()
+
+    for nul, last in ((b"\0", b"\0"), (b"", b"\0"), (b"", b"")):
+        r = c.post("/collect/share", content=body(nul, last), headers=ct)
+        assert r.headers["location"] == "/collect", (nul, last)
+        got = {m["name"]: (d / "data").read_bytes() for d, m in app._held("me")}
+        assert got == {"통화.m4a": audio, "통화.txt": script}
+        for d, _ in app._held("me"):
+            shutil.rmtree(d)
+    r = c.post("/collect/share", content=f"--{b}--\r\n".encode(), headers=ct)
+    assert r.headers["location"] == "/collect?share=empty"
+    page = c.get("/collect?share=empty", headers={"User-Agent": "Chrome/148.0 SamsungBrowser/31.0"}).text
+    assert "삼성 인터넷 31" in page and "Chrome 153" not in page and "파일 0개" in page
+    page = c.get("/collect?share=empty", headers={"User-Agent": "Chrome/153.0"}).text
+    assert "Chrome 153" in page
+
+
+def test_drop_stray_nul_across_chunks():
+    import asyncio
+
+    from note_server.intake.app import _drop_nul
+
+    raw = b"--B\r\n\r\nda\0ta\r\n\0--B\r\n\r\nx\r\n\0--B--\r\n"
+    for size in range(1, len(raw) + 1):
+        async def src(size=size):
+            for i in range(0, len(raw), size):
+                yield raw[i:i + size]
+
+        async def run(it):
+            return b"".join([x async for x in it])
+
+        assert asyncio.run(run(_drop_nul(src(), b"B"))) == b"--B\r\n\r\nda\0ta\r\n--B\r\n\r\nx\r\n--B--\r\n"

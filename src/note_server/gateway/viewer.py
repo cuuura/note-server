@@ -656,7 +656,7 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
   if (e.request.method === 'POST' && url.pathname === '/collect/share') {
-    // 삼성 인터넷은 서비스 워커에서 공유 파일을 읽으면 실패한다(Failed to fetch). 건드리지 않고 서버가 바로 받게 둔다
+    // 삼성 인터넷은 서비스 워커에서 공유 파일을 읽으면 실패한다(구분선 앞에 0바이트가 끼어 있음). 건드리지 않고 서버가 바로 받게 둔다
     if (!/SamsungBrowser/.test(navigator.userAgent)) e.respondWith(keepShared(e.request));
     return;
   }
