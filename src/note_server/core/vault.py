@@ -1090,6 +1090,20 @@ class Vault:
             data = full.read_bytes()
         return {"ok": True, "path": rel, "number": meta.get("number"), "version": version_hash(data)}
 
+    def erase(self, agent: Agent, trash_ids: list[str] | None = None) -> int:
+        """휴지통 항목을 아주 지운다(되돌릴 수 없음). trash_ids가 None이면 휴지통 전체. 사람 화면 전용(full).
+        git 기록의 예전 판은 남는다. 지운 개수."""
+        agent.require("full")
+        root = self.root / TRASH_DIR
+        with self._write_lock():
+            if trash_ids is None:
+                boxes = [b for b in root.iterdir() if b.is_dir()] if root.is_dir() else []
+            else:
+                boxes = [self._trash_box(t) for t in dict.fromkeys(trash_ids)]
+            for box in boxes:
+                shutil.rmtree(box, ignore_errors=True)
+        return len(boxes)
+
     def purge_trash(self, days: int | None = None) -> int:
         """TRASH_DAYS(기본 30일)가 지난 휴지통 항목을 아주 지운다. 지운 개수."""
         root = self.root / TRASH_DIR

@@ -601,6 +601,14 @@ CATS_JS = r"""
 """
 APP_JS += SUGGEST_JS + CATS_JS
 APP_JS += AREAS_JS
+# '모두 고르기': data-checkall="이름" 체크박스가 같은 이름의 체크박스를 모두 켜고 끈다(휴지통)
+APP_JS += r"""
+document.addEventListener('change', ev => {
+  const all = ev.target.closest && ev.target.closest('input[data-checkall]');
+  if (all) { document.querySelectorAll('input[type=checkbox][name="' + all.dataset.checkall + '"]')
+    .forEach(c => { c.checked = all.checked; }); }
+});
+"""
 
 # 네트워크 우선. 실패(오프라인)할 때만 기기 사본을 보여 준다. 로그인 화면으로 돌려보내진 응답은 저장하지 않는다.
 SW_JS = """'use strict';
@@ -1065,7 +1073,11 @@ max-height:70vh;overflow-y:auto;z-index:30;box-shadow:0 8px 32px rgba(0,0,0,.25)
 @media (max-width:760px){.nedit-head h1.title{font-size:20px}.nedit-hint{display:none}}
 .form .row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:16px}
 .delgo{background:#b3261e!important;color:#fff!important}
-.trow{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0 0 8px}.trow form{margin:0;flex:none}
+.trow{display:flex;align-items:center;gap:12px;margin:0 0 8px;cursor:pointer}.trow .tx{flex:1;min-width:0}.trow>button{flex:none}
+.trow input[type=checkbox],.tall input{width:18px;height:18px;flex:none;accent-color:var(--acc)}
+.tbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}.tall{display:flex;align-items:center;gap:6px;font-size:14px;margin-right:auto}
+.tbar .delx2{color:#9f1f13}.tlist{margin:0 0 8px;padding-left:20px;font-size:14px}
+@media (prefers-color-scheme:dark){.tbar .delx2{color:#f4a596}}
 @media (prefers-color-scheme:dark){.meta .delx{color:#f4a596}}
 /* 수집 */
 .form label{display:block;margin:16px 0 6px;font-size:13px;font-weight:500}.form label small{color:var(--mut);font-weight:400}
@@ -2550,36 +2562,82 @@ class Viewer:
         return self._shell(request, user, "다시 정리 요청", main)
 
     async def trash(self, request: Request) -> Response:
-        """휴지통: 지운 노트·일정 목록과 되돌리기."""
+        """휴지통: 지운 노트·일정 목록. 고른 것 되돌리기, 고른 것 영구 삭제, 전체 비우기(영구 삭제는 확인 화면을 거친다)."""
         user = self.r._user(request)
         if not user:
             return self.r._login_page(next_="/notes")
         vault = self.r.vault_for(user)
+        who = Agent(user.username, "full")
         sid = request.cookies.get(COOKIE, "")
         q = request.query_params
         notice = f'<p class="flash">✓ {html.escape(q["ok"][:200])}</p>' if q.get("ok") else ""
+        csrf = f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
         if request.method == "POST":
             form = await request.form()
+            action = str(form.get("action", "restore"))
+            ids = [str(x) for x in form.getlist("id") if str(x)]
             if not self.r._check_csrf(sid, form):
                 notice = '<p class="flash err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
-            else:
-                try:
-                    r = vault.restore(Agent(user.username, "full"), str(form.get("id", "")))
-                    return RedirectResponse(note_url(vault, r["path"]), status_code=303)
-                except NoteError as e:
-                    notice = f'<p class="flash err">{html.escape(e.message + (" " + e.fix if e.fix else ""))}</p>'
+            elif action == "restore":
+                if not ids:
+                    notice = '<p class="flash err">되돌릴 항목을 골라 주세요.</p>'
+                else:
+                    done, errs = [], []
+                    for tid in ids:
+                        try:
+                            done.append(vault.restore(who, tid))
+                        except NoteError as e:
+                            errs.append(e.message + (" " + e.fix if e.fix else ""))
+                    if len(done) == 1 and not errs:
+                        return RedirectResponse(note_url(vault, done[0]["path"]), status_code=303)
+                    if done and not errs:
+                        return RedirectResponse(f"/notes/trash?ok={quote(f'{len(done)}개 되돌림')}", status_code=303)
+                    notice = ((f'<p class="flash">✓ {len(done)}개 되돌림</p>' if done else "")
+                              + "".join(f'<p class="flash err">{html.escape(m)}</p>' for m in errs))
+            elif action in ("erase", "empty"):
+                every = action == "empty"
+                if not every and not ids:
+                    notice = '<p class="flash err">영구 삭제할 항목을 골라 주세요.</p>'
+                elif form.get("confirm") == "1":
+                    try:
+                        n = vault.erase(who, None if every else ids)
+                        return RedirectResponse(f"/notes/trash?ok={quote(f'{n}개 영구 삭제')}", status_code=303)
+                    except NoteError as e:
+                        notice = f'<p class="flash err">{html.escape(e.message)}</p>'
+                else:  # 확인 화면
+                    items = vault.trash()
+                    pick = items if every else [m for m in items if m["id"] in set(ids)]
+                    lis = "".join(f'<li>{html.escape((f"#{m["number"]} " if m.get("number") else "") + m.get("title", ""))}</li>'
+                                  for m in pick[:50]) + (f"<li>… 외 {len(pick) - 50}개</li>" if len(pick) > 50 else "")
+                    hidden = "".join(f'<input type="hidden" name="id" value="{html.escape(m["id"])}">' for m in pick)
+                    main = (f'<div class="inner"><h1 class="title">{"휴지통 비우기" if every else "영구 삭제"}</h1>'
+                            f'<p class="flash err">{len(pick)}개를 아주 지워요. 휴지통에서 되돌릴 수 없어요.</p>'
+                            f'<ul class="tlist">{lis}</ul>'
+                            f'<form method="post" action="/notes/trash" class="form">{csrf}{hidden}'
+                            f'<input type="hidden" name="action" value="{action}"><input type="hidden" name="confirm" value="1">'
+                            f'<div class="row2"><button class="pri delgo">{len(pick)}개 영구 삭제</button>'
+                            f'<a class="gh" href="/notes/trash">취소</a></div></form></div>')
+                    return self._shell(request, user, "휴지통", main, tab="settings")
         vault.purge_trash()
         items = vault.trash()
         rows = "".join(
-            f'<div class="card trow"><div><b>{html.escape((f"#{m["number"]} " if m.get("number") else "") + m.get("title", ""))}</b>'
+            f'<label class="card trow"><input type="checkbox" name="id" value="{html.escape(m["id"])}" form="tsel">'
+            f'<div class="tx"><b>{html.escape((f"#{m["number"]} " if m.get("number") else "") + m.get("title", ""))}</b>'
             f'<div class="tiny">{html.escape(m.get("path", ""))}</div>'
             f'<div class="tiny">{html.escape(_when(m.get("at", "")))} · {html.escape(m.get("by", ""))}'
             + (f' · {html.escape(m["reason"])}' if m.get("reason") else "") + '</div></div>'
-            f'<form method="post" action="/notes/trash"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
-            f'<input type="hidden" name="id" value="{html.escape(m["id"])}"><button class="gh">되돌리기</button></form></div>'
-            for m in items) or '<p class="empty">휴지통이 비었어요.</p>'
+            f'<button class="gh" form="tone" name="id" value="{html.escape(m["id"])}">되돌리기</button></label>'
+            for m in items)
+        bar = (f'<form id="tsel" method="post" action="/notes/trash" class="tbar">{csrf}'
+               '<label class="tall"><input type="checkbox" data-checkall="id"> 모두 고르기</label>'
+               '<button class="gh" name="action" value="restore">고른 것 되돌리기</button>'
+               '<button class="gh" name="action" value="erase">고른 것 영구 삭제</button>'
+               '<button class="gh delx2" name="action" value="empty">휴지통 비우기</button></form>'
+               f'<form id="tone" method="post" action="/notes/trash" hidden>{csrf}'
+               '<input type="hidden" name="action" value="restore"></form>') if items else ""
         main = (f'<div class="inner"><div class="phead"><h1 class="title">휴지통</h1></div>{notice}'
-                f'<p class="lead">지운 노트·일정은 {TRASH_DAYS}일 동안 여기 남아요. 그 뒤엔 자동으로 비워져요.</p>{rows}</div>')
+                f'<p class="lead">지운 노트·일정은 {TRASH_DAYS}일 동안 여기 남아요. 그 뒤엔 자동으로 비워져요.</p>'
+                + (bar + rows if items else '<p class="empty">휴지통이 비었어요.</p>') + '</div>')
         return self._shell(request, user, "휴지통", main, tab="settings")
 
     async def secret(self, request: Request) -> Response:
