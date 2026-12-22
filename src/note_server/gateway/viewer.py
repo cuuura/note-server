@@ -33,8 +33,9 @@ from starlette.responses import (
     Response,
 )
 
+from ..core import graph_check
 from ..core.checks import rule_label, sensitive_summary
-from ..core.colors import SUGGEST_JS
+from ..core.colors import SUGGEST_JS, candidates
 from ..core.errors import NoteError, Problems
 from ..core.numbers import title_key
 from ..core.schema import (
@@ -790,7 +791,7 @@ svg text.c{font-weight:700}.gbox.mini svg text{font-size:15px}
 .seg{display:inline-flex;background:var(--soft);border-radius:10px;padding:3px}
 .seg a{padding:7px 14px;border-radius:8px;color:var(--mut);font-size:13px}.seg a.on{background:var(--card);color:var(--fg);font-weight:500}
 .gbar .lbl{font-size:12px;color:var(--mut)}.gbar .ttl{font-weight:500;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gpage .gbox{flex:1;border:0;border-radius:0;background:var(--panel)}
+.gmain{flex:1;display:flex;min-height:0}.gpage .gbox{flex:1;min-width:0;min-height:0;border:0;border-radius:0;background:var(--panel)}
 .zoom{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:6px}
 .zoom button{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:20px}
 .legend{position:absolute;left:12px;top:12px;font-size:11px;background:var(--card);
@@ -942,7 +943,34 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .lsec form.rules .go{width:auto;padding:10px 20px;margin-top:6px}
 .lintline{font-size:13px;margin:-8px 0 16px}.lintline a{color:var(--mut)}.lintline.warn a{color:#c0392b;font-weight:500}
 @media (prefers-color-scheme:dark){.lsec.warn{border-color:#5a2a22}.lsec.warn summary .n{background:#3a1d19;color:#f4a596}}
-.gfilt{position:relative;margin-left:auto}.gsort+.gfilt{margin-left:0}
+.gfilt{position:relative}.gbtns{display:flex;gap:8px;align-items:center}
+.gq{width:210px;padding:7px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font:inherit;font-size:13px}
+.gchk{font:inherit;font-size:13px;padding:7px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);cursor:pointer;white-space:nowrap}
+.gchk:hover{text-decoration:none}.gchk[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+.gchk .n{margin-left:6px;padding:0 7px;border-radius:99px;background:var(--draft-bg);color:var(--draft-fg);font-size:12px}
+.gfilt summary{white-space:nowrap}.garea.act summary{border-color:var(--acc)}.garea.act summary .n{color:var(--acc)}
+.alist{display:flex;flex-direction:column;gap:2px;max-height:46vh;overflow:auto}
+.alist button,.lga button{display:flex;align-items:center;border:0;background:none;color:var(--fg);font:inherit;cursor:pointer;text-align:left}
+.alist button{gap:8px;padding:7px 8px;border-radius:8px;font-size:13px}.alist button:hover{background:var(--soft)}
+.alist button.on{background:var(--soft);font-weight:600}.alist i{width:9px;height:9px;border-radius:99px;flex:none}
+.alist small{margin-left:auto;color:var(--mut)}.alist .dp1{padding-left:24px}.alist .dp2{padding-left:40px}.alist .dp3{padding-left:56px}.alist .dp4{padding-left:72px}
+.lga{display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--line);margin-top:5px;padding-top:5px}
+.lga button{padding:3px 4px;margin:0 -4px;border-radius:6px;font-size:11px}.lga button:hover{background:var(--soft)}.lga button.on{font-weight:700}
+.legend.byarea .lgi i:not(.missing):not(.secret){background:var(--g-inbox)}
+.gcheck{width:320px;flex:none;overflow:auto;background:var(--card);border-left:1px solid var(--line);padding:12px 14px;font-size:14px;overscroll-behavior:contain}
+.gcheck[hidden]{display:none}.gcheck .tiny{font-size:12px;color:var(--mut);margin:4px 0 8px}
+.gch{display:flex;justify-content:space-between;align-items:center}.gcx{border:0;background:none;color:var(--mut);font-size:16px;cursor:pointer;padding:8px}
+.gcheck details{border-top:1px solid var(--line);padding:8px 0}.gcheck summary{cursor:pointer;font-weight:500;padding:4px 0}
+.gcheck summary .n{margin-left:8px;font-size:12px;color:var(--mut);font-weight:400}
+.gci{padding:6px 0}.gci .row{display:flex;gap:8px;align-items:center}.gci .pill{flex:none}.gce{flex:none;font-size:12px;padding:4px}
+.gct{flex:1;min-width:0;border:0;background:none;color:var(--fg);font:inherit;text-align:left;padding:4px 6px;margin-left:-6px;border-radius:6px;cursor:pointer;word-break:break-word}
+.gct:hover,.gcs:hover{background:var(--soft)}.gct small{color:var(--mut)}
+.gcs{display:block;width:100%;border:0;border-left:2px dashed var(--acc);background:none;color:var(--fg);font:inherit;font-size:13px;text-align:left;padding:4px 10px;margin:2px 0;cursor:pointer}
+.gcs b{display:block;font-weight:500}.gcs small{color:var(--mut);font-size:12px}.gct.on,.gcs.on{background:var(--soft)}
+svg .nd.ctx{opacity:.38}svg text.ctx{opacity:.55}svg text.lo{display:none}
+svg.foc .nd:not(.nb){opacity:.15}svg.foc .e:not(.hl){stroke-opacity:.18}svg.foc text:not(.nb){opacity:.15}
+svg.foc text.gbl,svg.foc text.gbubl{opacity:.6}svg.foc .nd.nb,svg.foc text.nb{opacity:1}
+svg .sug{stroke:var(--acc);stroke-width:2.4;stroke-dasharray:6 5}
 .gpanel h4{margin:12px 0 6px;font-size:12px;color:var(--mut);font-weight:500}.fchips.fold{margin-top:6px}
 .fchips button:disabled{opacity:.4;cursor:default}
 svg .e.x{stroke-opacity:.3}svg .e.x.hl{stroke-opacity:1}
@@ -950,7 +978,7 @@ svg .gb{fill:var(--acc);fill-opacity:.05;stroke:var(--acc);stroke-opacity:.25;st
 svg text.gbl{font-size:13px;font-weight:600;fill:var(--mut);pointer-events:auto;cursor:pointer}svg text.gbl:hover{fill:var(--acc)}
 svg .gbub{fill:var(--acc);fill-opacity:.85;stroke:var(--card);stroke-width:2;cursor:pointer}
 svg text.gbubl{font-weight:600}
-.fchips button{padding:6px 12px;border-radius:99px;background:var(--soft);color:var(--fg);font-size:13px;border:0;cursor:pointer;font:inherit}
+.fchips button{padding:6px 12px;border-radius:99px;background:var(--soft);color:var(--fg);border:0;cursor:pointer;font:inherit;font-size:13px}
 .fchips button.on{background:var(--acc);color:var(--acc-fg)}
 .gbox svg.dragging,.gbox svg.dragging .nd{cursor:grabbing}svg .nd.drag{stroke:var(--acc);stroke-width:3}
 svg .nd.pin{stroke:var(--fg);stroke-dasharray:2 2}
@@ -1163,7 +1191,9 @@ border-top:1px solid var(--line);padding:4px 0 calc(8px + env(safe-area-inset-bo
 .tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;font-size:11px;color:var(--mut)}
 .tabs a.on{color:var(--acc);font-weight:500}.tabs a:hover{text-decoration:none}
 .gpage{height:calc(100vh - 57px - 68px);height:calc(100dvh - 57px - 68px)}.gbar .dk{display:none}
-.gbar{position:relative;padding:10px 12px;gap:8px}.gbar .ttl{flex:1 0 auto}.gfilt{position:static}
+.gbar{position:relative;padding:10px 12px;gap:8px}.gbar .ttl{flex:0 0 auto}.gfilt{position:static}
+.gq{flex:1 1 140px;width:auto;min-width:0;font-size:16px}.gbtns{width:100%;gap:6px;overflow-x:auto}.gbtns .gsort .n,.gbtns .gshow .n{display:none}
+.gpage .hint{left:84px;right:64px}.gmain{flex-direction:column}.gcheck{width:auto;flex:0 0 58%;border-left:0;border-top:1px solid var(--line);order:2}
 .gpanel{left:12px;right:12px;top:calc(100% + 4px);width:auto;max-height:calc(100dvh - 57px - 68px - 80px);overflow:auto;overscroll-behavior:contain}
 .shead h1{font-size:21px}.shead .seg{width:100%;display:grid;grid-template-columns:repeat(4,1fr)}.shead .seg a{text-align:center}
 .cell{min-height:58px;padding:3px}.cell .evs{display:none}.dots{display:block;margin-top:2px;text-align:center}
@@ -1180,7 +1210,6 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .week{grid-template-columns:1fr}.wcol{min-height:0}.wcol .none{display:none}
 .rvwrap{position:static}.bulk .bl{display:none}.bulk button{flex:1}
 }
-@media (max-width:380px){.gsort summary .n{display:none}}
 .bell{position:relative;display:inline-flex;align-items:center;padding:8px;color:var(--fg);border-radius:8px}
 .bell:hover{background:var(--soft);text-decoration:none}.bell.on{color:var(--acc)}
 .bell .badge{position:absolute;top:2px;right:0;margin:0}.mhead .bell{margin-left:auto}
@@ -2570,13 +2599,18 @@ class Viewer:
                 return hit[1]
         rows = vault.index.link_rows()
         titles = vault.index.titles()
+        view = vault.areas()
+        nums = {p: no for p, no, *_ in vault.index.numbers()}
+        texts = vault.index.texts()
         nodes: dict[str, dict] = {}
         for r in rows:
             nodes[r["path"]] = {"id": r["path"], "t": r["title"], "k": "note",
                                 "f": FOLDER_GROUP.get(r["path"].split("/", 1)[0], "note"),
                                 "h": note_url(vault, r["path"]),
                                 "st": STATUS_KO.get(r["status"] or "", ""), "ty": KIND_KO.get(r["type"] or "", ""),
-                                "m": _plain(r["summary"] or "")[:120]}
+                                "m": _plain(r["summary"] or "")[:120], "no": nums.get(r["path"]) or 0,
+                                "a": view.path_of(view.area_of(r["path"])),
+                                "al": " ".join(texts.get(r["path"], {}).get("aliases", ()))[:200]}
         adj: dict[str, set[str]] = {k: set() for k in nodes}
         sadj: dict[str, set[str]] = {k: set() for k in nodes}  # 출처(source) 링크
         for r in rows:
@@ -2586,14 +2620,22 @@ class Viewer:
                     tid = p
                 else:
                     tid = "t:" + t.lower()
-                    nodes.setdefault(tid, {"id": tid, "t": t, "k": "ext", "f": "", "st": "", "ty": "", "m": "",
+                    nodes.setdefault(tid, {"id": tid, "t": t, "k": "ext", "f": "", "st": "", "ty": "", "m": "", "no": 0, "a": "", "al": "",
                                            "h": f"/notes/open?title={quote(t)}"})
                     adj.setdefault(tid, set())
                     sadj.setdefault(tid, set())
                 if tid != r["path"]:
                     a.setdefault(r["path"], set()).add(tid)
                     a.setdefault(tid, set()).add(r["path"])
-        g = {"nodes": nodes, "adj": adj, "sadj": sadj, "hidden": {r["path"] for r in rows if _tucked(r)}}
+        # 영역 색: 이름으로 정한 추천 색(두 테마 모두에서 보이고 서로 겹치지 않게)
+        areas: list[dict] = []
+        for a in view.tree():
+            col = candidates(a["name"], [x["c"] for x in areas], "both", 1)
+            areas.append({"p": a["path"], "t": a["name"], "d": a["depth"], "n": a["notes_with_children"],
+                          "past": a["state"] == "past", "c": col[0] if col else "#8a918d"})
+        hidden = {r["path"] for r in rows if _tucked(r)}
+        found = graph_check.check({k: n for k, n in nodes.items() if n["k"] == "note"}, adj, sadj, texts, hidden)
+        g = {"nodes": nodes, "adj": adj, "sadj": sadj, "hidden": hidden, "areas": areas, "check": found}
         with self._glock:
             self._gcache[id(vault)] = (key, g)
         return g
@@ -2617,7 +2659,9 @@ class Viewer:
         if "missing" not in show:
             hidden |= {k for k, n in nodes.items() if n["k"] == "ext" and kind(k) == "missing"}
         # 정리된 수집함 노트도 빼고 잇는다. 지금 보는 노트는 늘 가운데에 둔다.
-        hidden = (hidden | g["hidden"]) - {center}
+        # 영역 노트는 분류라 선을 긋지 않는다. 본문 링크도 없으면 떠 있는 점일 뿐이라 뺀다(영역은 색·필터·묶기로 본다).
+        bare = {k for k in nodes if k.split("/", 1)[0] == AREAS and not g["adj"].get(k)}
+        hidden = (hidden | g["hidden"] | bare) - {center}
         src_on = "source" in show
         adj = {k: {n for n in (v | (g["sadj"].get(k, set()) if src_on else set())) if n not in hidden}
                for k, v in g["adj"].items() if k not in hidden}
@@ -2651,6 +2695,43 @@ class Viewer:
             out_nodes.append(n)
         edges = sorted({(min(idx[a], idx[b]), max(idx[a], idx[b])) for a in keep for b in adj.get(a, ()) if b in idx})
         return {"nodes": out_nodes, "edges": [list(e) for e in edges]}
+
+    def _check_panel(self, vault, g: dict, is_open: bool) -> str:
+        """점검 모드 옆 칸: 고립 노트·약한 연결(이어 볼 노트 제안)·허브 후보·설명 없는 허브."""
+        e, nodes, chk = html.escape, g["nodes"], g["check"]
+
+        def name(p: str) -> str:
+            n = nodes[p]
+            return (f'<button type="button" class="gct" data-h="{e(n["h"])}">'
+                    + (f'<small>#{n["no"]}</small> ' if n["no"] else "") + f'{e(n["t"])}</button>')
+
+        def item(it: dict) -> str:
+            p = it["path"]
+            extra = f'<span class="pill">{it["n"]}개</span>' if "n" in it else ""
+            if self._editable(p) and "sug" in it:
+                extra += f'<a class="gce" href="/notes/edit?{ref_q(vault, p)}">편집</a>'
+            sug = "".join(f'<button type="button" class="gcs" data-h="{e(nodes[p]["h"])}" data-to="{e(nodes[x["path"]]["h"])}">'
+                          f'<b>{e(nodes[x["path"]]["t"])}</b><small>{e(x["why"])}</small></button>' for x in it.get("sug", ()))
+            return f'<div class="gci"><div class="row">{name(p)}{extra}</div>{sug}</div>'
+
+        out = []
+        for key, label, desc in (
+                ("isolated", "고립 노트", "어디로도 이어지지 않은 노트예요."),
+                ("weak", "약한 연결", "허브·고객사·프로젝트에만 걸려 있고, 다른 내용 노트와는 이어지지 않았어요."),
+                ("hubs", "허브 후보", f"허브가 아닌데 내용 노트 {graph_check.HUB_MIN}개 이상과 이어져 있어요. 길잡이 노트로 다듬어 볼 만해요."),
+                ("nohub", "설명 없는 허브", "허브인데 요약이 비어 있어요. 한두 줄이라도 적어 두면 길잡이가 돼요.")):
+            items = chk[key]
+            top = graph_check.MAX_ITEMS
+            body = "".join(item(i) for i in items[:top]) or '<p class="tiny">없어요 ✓</p>'
+            if len(items) > top:
+                body += f'<p class="tiny">외 {len(items) - top}개</p>'
+            out.append(f'<details{" open" if items else ""} data-sec="{key}"><summary>{label}<span class="n">{len(items)}</span></summary>'
+                       f'<p class="tiny">{desc}</p>{body}</details>')
+        return (f'<aside class="gcheck" aria-label="그래프 점검"{"" if is_open else " hidden"}><div class="gch"><b>점검</b>'
+                '<button type="button" class="gcx" aria-label="점검 닫기">✕</button></div>'
+                '<p class="tiny">이름을 누르면 그래프에서 찾아가요. 그 아래 제안을 누르면 두 노트를 점선으로 이어 보여요. '
+                '제안은 참고용이고 실제 링크는 편집에서 걸어요.</p>'
+                + "".join(out) + '<p class="tiny"><a href="/notes/lint">볼트 점검 전체 보기</a></p></aside>')
 
     async def settings(self, request: Request) -> Response:
         """회원 설정. 일정 칸은 계정(공간)에 저장돼 모든 기기에 같고, 단축키 칸은 이 브라우저(localStorage)에만 둔다."""
@@ -2793,6 +2874,7 @@ class Viewer:
         center = path if path in g0["nodes"] else None
         everything = mode == "all" or center is None
         data = self._subgraph(user, vault, center, depth=depth, everything=everything, show=show)
+        data["areas"] = g0["areas"]
         title = g0["nodes"][center]["t"] if center else "전체 노트"
 
         def href(**kw) -> str:
@@ -2809,7 +2891,7 @@ class Viewer:
         n_off = sum(1 for k in GRAPH_FILTERS if k not in show)
         chips = "".join(f'<a class="{"on" if k in show else ""}" href="{toggle(k)}" aria-pressed="{str(k in show).lower()}">'
                         f'{lbl}</a>' for k, (_, lbl) in GRAPH_FILTERS.items())
-        filt = (f'<details class="gfilt"><summary>표시 설정<span class="n">{n_off}개 숨김</span></summary>'
+        filt = (f'<details class="gfilt gshow"><summary>표시 설정<span class="n">{n_off}개 숨김</span></summary>'
                 f'<div class="gpanel"><div class="fchips">{chips}</div><p>끈 항목은 그래프에서 빠져요. '
                 f'<a href="{href(show=",".join(sorted(GRAPH_DEFAULT)))}">기본값으로</a></p></div></details>')
 
@@ -2818,11 +2900,27 @@ class Viewer:
                     ("force", "자동 배치"), ("circle", "원형"), ("rings", "동심원"), ("group", "종류별"), ("grid", "격자")))
                 + '</div><h4>묶기</h4><div class="fchips">'
                 + "".join(f'<button type="button" data-grp="{k}">{v}</button>' for k, v in (
-                    ("none", "묶지 않음"), ("hub", "허브별"), ("customer", "고객사별"), ("project", "프로젝트별"), ("folder", "폴더별")))
+                    ("none", "묶지 않음"), ("hub", "허브별"), ("customer", "고객사별"), ("project", "프로젝트별"), ("area", "영역별"), ("folder", "폴더별")))
                 + '</div><div class="fchips fold"><button type="button" data-fold="all">모두 접기</button>'
                 '<button type="button" data-fold="none">모두 펼치기</button></div>'
                 '<p>점을 끌어 옮기면 그 자리에 고정돼요. 두 번 누르면 고정을 풀어요. 자동 배치를 다시 누르면 처음부터 펼쳐요. '
                 '묶음 이름을 누르면 그 묶음이 점 하나로 접히고, 접힌 점을 누르면 다시 펼쳐져요. 묶음은 끌어서 통째로 옮길 수 있어요.</p></div></details>')
+        find = ('<input type="search" class="gq" placeholder="그래프에서 찾기" aria-label="그래프에서 노트 찾기" autocomplete="off" '
+                'title="제목·별칭·요약·번호(#12)로 찾아요">')
+        rows = "".join(f'<button type="button" data-area="{html.escape(a["p"])}" class="dp{min(a["d"], 4)}">'
+                       f'<i style="background:{a["c"]}"></i>{html.escape(a["t"])}{" (지난)" if a["past"] else ""}'
+                       f'<small>{a["n"]}</small></button>' for a in g0["areas"])
+        area = ('<details class="gfilt garea"><summary>영역<span class="n">전체</span></summary><div class="gpanel">'
+                f'<div class="alist"><button type="button" data-area="">전체</button>{rows}</div>'
+                '<h4>점 색</h4><div class="fchips"><button type="button" data-color="kind">종류별</button>'
+                '<button type="button" data-color="area">영역별</button></div>'
+                '<p>영역을 고르면 그 아래 영역까지 함께 보여요. 이어진 허브·고객사·프로젝트는 흐리게 남겨요.</p></div></details>')
+        n_chk = len(g0["check"]["isolated"]) + len(g0["check"]["weak"])
+        chk_n = f'<span class="n">{n_chk}</span>' if n_chk else ""
+        chk_on = everything and request.query_params.get("check") == "1"
+        chk = (f'<button type="button" class="gchk" aria-pressed="{str(chk_on).lower()}">점검{chk_n}</button>' if everything
+               else f'<a class="gchk" href="{href(mode="all", check="1")}">점검{chk_n}</a>')
+        panel = self._check_panel(vault, g0, chk_on) if everything else ""
         seg = ""
         if center:
             seg = (f'<span class="seg"><a{" class=on" if not everything else ""} href="{href(mode="")}">이 노트 주변</a>'
@@ -2837,12 +2935,13 @@ class Viewer:
             ("note", "노트·개념"), ("customer", "고객사"), ("project", "프로젝트"), ("hub", "허브"), ("log", "일지"),
             ("task", "일정"), ("inbox", "수집함"), ("missing", "아직 없는 노트"), ("secret", "비밀 노트")))
         main = (f'<div class="gpage"><div class="gbar"><span class="dk">{back}</span><span class="ttl"><span class="dk">{html.escape(title)} </span>'
-                f'<span class="chip">{len(data["nodes"])}개</span></span>{seg}{sort}{filt}</div>'
+                f'<span class="chip gcount">{len(data["nodes"])}개</span></span>{seg}{find}<span class="gbtns">{area}{sort}{filt}{chk}</span></div><div class="gmain">'
                 f'<div class="gbox" data-graph="full"><script type="application/json" class="gdata">{_json_attr(data)}</script>'
                 f'<details class="legend" open><summary>색인</summary><div class="lgi">{legend}</div></details><div class="zoom"><button type="button" data-z="in" aria-label="확대">+</button>'
                 f'<button type="button" data-z="out" aria-label="축소">−</button>'
                 f'<button type="button" data-z="fit" aria-label="전체 맞추기">{I_TARGET}</button></div>'
                 '<p class="hint">빈 곳을 끌면 화면 이동, 점을 끌면 점 이동. 두 손가락이나 휠로 확대. 점을 누르면 미리보기</p></div>'
+                f'{panel}</div>'
                 '<section class="sheet" hidden aria-live="polite"><div class="row"><div><b class="st"></b>'
                 '<div class="tiny sm2"></div></div><a class="open" href="#">열기</a></div><p class="sp"></p>'
                 '<p><a class="center" href="#">이 노트를 가운데로</a> <a class="unpin" href="#" hidden>고정 풀기</a></p></section></div>'
@@ -2949,8 +3048,8 @@ VIEWER_JS = r"""'use strict';
       const w = G && G.gid[i] !== G.gid[j] ? 0.03 : 1;
       const f = (d - k) / d * 0.12 * alpha * w; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; }
     for (let i = 0; i < n; i++) { const d = nodes[i];
-      if (G) { const [ax, ay] = G.anc[i]; d.vx += (ax - d.x) * 0.08 * alpha; d.vy += (ay - d.y) * 0.08 * alpha; }
-      else { d.vx -= d.x * 0.02 * alpha; d.vy -= d.y * 0.02 * alpha; }
+      if (G) { const [ax, ay] = G.anc[i]; const p = d.d ? 0.08 : 0.3; d.vx += (ax - d.x) * p * alpha; d.vy += (ay - d.y) * p * alpha; }
+      else { const p = d.d ? 0.02 : 0.05; d.vx -= d.x * p * alpha; d.vy -= d.y * p * alpha; } // 연결 없는 점은 잡아 줄 선이 없어 더 세게 당긴다
       if (d.fx != null) { d.x = d.fx; d.y = d.fy; d.vx = 0; d.vy = 0; continue; }
       d.x += Math.max(-30, Math.min(30, d.vx)); d.y += Math.max(-30, Math.min(30, d.vy)); d.vx *= 0.5; d.vy *= 0.5; }
   }
@@ -2970,7 +3069,14 @@ VIEWER_JS = r"""'use strict';
   const catOf = d => d.k === 'note' ? (d.f || 'note') : d.k;
   function groupNodes(by, nodes, edges) {
     const n = nodes.length, gid = new Array(n).fill(null), names = new Map();
-    if (by === 'folder') { nodes.forEach((d, i) => { gid[i] = catOf(d); names.set(gid[i], CAT_NAME[gid[i]] || gid[i]); }); }
+    if (by === 'area') { // 영역 경로로 나눈다. 영역이 없는 점(없는 노트·비밀 노트)은 이웃이 많은 쪽을 따른다
+      const adj = nodes.map(() => []); for (const [a, b] of edges) { adj[a].push(b); adj[b].push(a); }
+      nodes.forEach((d, i) => { if (d.a) { gid[i] = 'a:' + d.a; names.set(gid[i], d.a.split('/').pop()); } });
+      const own = gid.slice();
+      nodes.forEach((d, i) => { if (own[i]) return; const cnt = new Map();
+        for (const j of adj[i]) if (own[j]) cnt.set(own[j], (cnt.get(own[j]) || 0) + 1);
+        let bk = '_', bv = 0; cnt.forEach((v, k) => { if (v > bv) { bk = k; bv = v; } }); gid[i] = bk; if (bk === '_') names.set('_', CAT_NAME._); });
+    } else if (by === 'folder') { nodes.forEach((d, i) => { gid[i] = catOf(d); names.set(gid[i], CAT_NAME[gid[i]] || gid[i]); }); }
     else {
       const adj = nodes.map(() => []); for (const [a, b] of edges) { adj[a].push(b); adj[b].push(a); }
       const isT = d => d.k === 'note' && d.f === by;
@@ -3037,21 +3143,34 @@ VIEWER_JS = r"""'use strict';
     const data = JSON.parse(box.querySelector('.gdata').textContent);
     const nodes = data.nodes, edges = data.edges, mini = box.dataset.graph === 'mini';
     if (!nodes.length) { box.insertAdjacentHTML('afterbegin', '<p class="hint">연결된 노트가 없어요.</p>'); return; }
-    // 끌어 옮긴 자리·정렬 방식은 이 화면(주소)마다 기억한다. 점은 링크 주소(d.h)로 구분한다.
-    const key = 'ngraph:' + (mini ? 'mini:' : '') + location.pathname + location.search;
-    let saved = null; try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { saved = null; }
+    // 끌어 옮긴 자리·정렬 방식은 보는 범위(어느 노트 주변·몇 단계·전체)마다 기억한다. 점은 링크 주소(d.h)로 구분한다.
+    // '표시 설정'이 달라도 같은 범위면 같은 자리를 쓴다. 예전에는 주소 전체로 기억했으므로 없으면 그것을 읽는다.
+    const qp = new URLSearchParams(location.search), oldKey = 'ngraph:' + (mini ? 'mini:' : '') + location.pathname + location.search;
+    const ref = qp.get('n') || qp.get('path') || '';
+    const key = mini ? oldKey : 'ngraph:v2:' + (ref ? ref + ':' + (qp.get('mode') === 'all' ? 'all' : qp.get('depth') === '2' ? '2' : '1') : 'all');
+    let saved = null; try { saved = JSON.parse(localStorage.getItem(key) || localStorage.getItem(oldKey) || 'null'); } catch (e) { saved = null; }
     let mode = saved && saved.m || 'force';
     let groupBy = !mini && saved && saved.g || 'none', fold = new Set(!mini && saved && saved.f || []);
     let G = groupBy !== 'none' ? groupNodes(groupBy, nodes, edges) : null;
     layout(nodes, edges, G);
     if (saved && saved.p) nodes.forEach(d => { const p = saved.p[d.h]; if (!p) return; d.x = p[0]; d.y = p[1];
       if (p[2] || mode !== 'force') { d.fx = d.x; d.fy = d.y; } });
-    function save() { try { const p = {}; nodes.forEach(d => { p[d.h] = [Math.round(d.x), Math.round(d.y), d.fx != null && !d.c ? 1 : 0]; });
-      localStorage.setItem(key, JSON.stringify({m: mode, p, g: groupBy, f: [...fold]})); } catch (e) { /* 저장 공간 없음: 무시 */ } }
+    // 기억에 없는 점(새 노트, 방금 켠 종류)은 이웃 곁에 놓고 그 점들만 자리를 잡게 한다
+    if (saved && saved.p) { const known = nodes.map(d => !!saved.p[d.h]);
+      if (known.some(Boolean) && !known.every(Boolean)) {
+        const fx = nodes.map(d => [d.fx, d.fy]);
+        nodes.forEach((d, i) => { if (known[i]) { d.fx = d.x; d.fy = d.y; return; }
+          let x = 0, y = 0, c = 0; for (const [a, b] of edges) { const o = a === i ? b : b === i ? a : -1; if (o >= 0 && known[o]) { x += nodes[o].x; y += nodes[o].y; c++; } }
+          if (c) { d.x = x / c + Math.cos(i * 2.4) * 40; d.y = y / c + Math.sin(i * 2.4) * 40; } });
+        for (let t = 0; t < 120; t++) tick(nodes, edges, 1 - t / 120, G);
+        nodes.forEach((d, i) => { if (known[i]) { d.fx = fx[i][0]; d.fy = fx[i][1]; } else if (mode !== 'force') { d.fx = d.x; d.fy = d.y; } d.vx = d.vy = 0; }); } }
+    function save() { try { const p = Object.assign({}, saved && saved.p); nodes.forEach(d => { p[d.h] = [Math.round(d.x), Math.round(d.y), d.fx != null && !d.c ? 1 : 0]; });
+      saved = {m: mode, p, g: groupBy, f: [...fold]}; localStorage.setItem(key, JSON.stringify(saved)); } catch (e) { /* 저장 공간 없음: 무시 */ } }
     const svg = el('svg', {role: 'img', 'aria-label': '연결 그래프, 노트 ' + nodes.length + '개'});
     const view = el('g', {}); svg.appendChild(view);
     const gB = el('g', {class: 'gbg'}), gE = el('g', {}), gN = el('g', {}), gT = el('g', {}), gF = el('g', {});
-    view.append(gB, gE, gN, gT, gF);
+    const sugL = el('line', {class: 'sug hide'}); let pair = null; // 점검의 '이어 볼 노트' 점선
+    view.append(gB, gE, sugL, gN, gT, gF);
     // 묶음 그림: 펼친 묶음은 옅은 원+이름(누르면 접기), 접은 묶음은 큰 점 하나(누르면 펼치기)
     let gfx = new Map();
     function buildGroups() {
@@ -3076,11 +3195,29 @@ VIEWER_JS = r"""'use strict';
       const tt = el('title', {}); tt.textContent = d.t; c.appendChild(tt);
       c.addEventListener('click', ev => { ev.stopPropagation(); if (!dragged) pick(i); });
       c.addEventListener('keydown', ev => { if (ev.key === 'Enter') pick(i); });
+      c.addEventListener('pointerenter', ev => { if (ev.pointerType === 'mouse' && !dragging) { hov = i; focus(); } });
+      c.addEventListener('pointerleave', () => { if (hov === i && !dragging) { hov = -1; focus(); } });
       gN.appendChild(c);
-      if (!many || d.c || (d.d || 0) >= 4) { const t = el('text', {'text-anchor': 'middle', class: d.c ? 'c' : ''});
+      { const t = el('text', {'text-anchor': 'middle', class: d.c ? 'c' : ''});
         t.textContent = d.t.length > 18 ? d.t.slice(0, 17) + '…' : d.t; gT.appendChild(t); labels[i] = t; }
       return c; });
-    let off = nodes.map(() => false);
+    let off = nodes.map(() => false), full = nodes.map(() => true);
+    const near = nodes.map(() => new Set()); for (const [a, b] of edges) { near[a].add(b); near[b].add(a); }
+    // 이웃 강조: 마우스를 올린 점(없으면 고른 점)과 바로 이어진 점만 또렷하게
+    let sel = -1, hov = -1, finding = false;
+    function focus() {
+      const f = hov >= 0 ? hov : sel; svg.classList.toggle('foc', f >= 0);
+      nodes.forEach((d, i) => { const nb = f >= 0 && (i === f || near[f].has(i) || (!!pair && f === pair[0] && i === pair[1]));
+        circles[i].classList.toggle('nb', nb); labels[i].classList.toggle('nb', nb); });
+      edges.forEach(([a, b], n) => lines[n].classList.toggle('hl', f >= 0 && (a === f || b === f)));
+      names();
+    }
+    // 이름: 점이 많으면 연결 많은 것만 보이다가, 확대할수록 연결 적은 것까지 나온다. 찾은 점·강조한 점은 늘 보인다
+    function names() {
+      nodes.forEach((d, i) => { const show = !many || d.c || (d.d || 0) >= 4 || s >= 1.15 - (d.d || 0) * 0.15
+          || (finding && full[i]) || labels[i].classList.contains('nb');
+        if (labels[i].lo === !show) return; labels[i].lo = !show; labels[i].classList.toggle('lo', !show); });
+    }
     const folded = i => G && fold.has(G.gid[i]) && !nodes[i].c;
     function render() {
       // 묶음마다 보이는 점들의 가운데와 반지름
@@ -3107,7 +3244,10 @@ VIEWER_JS = r"""'use strict';
         circles[i].setAttribute('cx', d.x); circles[i].setAttribute('cy', d.y);
         circles[i].classList.toggle('pin', d.fx != null && !d.c && mode === 'force');
         const t = labels[i]; if (t) { t.setAttribute('x', d.x); t.setAttribute('y', d.y + d.r + 13); } });
+      const a = pair && pos(pair[0]), b = pair && pos(pair[1]); sugL.classList.toggle('hide', !a || !b);
+      if (a && b) { sugL.setAttribute('x1', a[0]); sugL.setAttribute('y1', a[1]); sugL.setAttribute('x2', b[0]); sugL.setAttribute('y2', b[1]); }
     }
+    let s = 1, tx = 0, ty = 0;
     render();
     box.prepend(svg);
     // 움직임: 힘 배치는 살아 있는 시뮬레이션(끄는 동안 이웃이 따라옴), 정렬은 목표 자리로 부드럽게 이동
@@ -3124,30 +3264,28 @@ VIEWER_JS = r"""'use strict';
     function heat(a) { if (mode !== 'force') return; alpha = Math.max(alpha, a); if (!raf) raf = requestAnimationFrame(loop); }
     function moveTo(targets) { tween = {t0: performance.now(), from: nodes.map(d => [d.x, d.y]), to: targets}; alpha = 0;
       if (!raf) raf = requestAnimationFrame(loop); }
-    let s = 1, tx = 0, ty = 0;
-    function apply() { view.setAttribute('transform', 'translate(' + tx + ',' + ty + ') scale(' + s + ')'); }
+    function apply() { view.setAttribute('transform', 'translate(' + tx + ',' + ty + ') scale(' + s + ')'); names(); }
     function bounds(pts) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
       return [x0, y0, x1, y1]; }
-    function fit(pts) { const w = box.clientWidth, h = box.clientHeight;
-      let [x0, y0, x1, y1] = bounds(pts || nodes.map(d => [d.x, d.y]));
+    function fit(pts, pad = 40) { const w = box.clientWidth, h = box.clientHeight;
+      let [x0, y0, x1, y1] = bounds(pts || (off.every(Boolean) ? nodes : nodes.filter((d, i) => !off[i])).map(d => [d.x, d.y]));
       if (G) { x0 -= 40; x1 += 40; y0 -= 80; y1 += 40; } // 묶음 원과 이름까지
-      const pad = 40; s = Math.min(1.5, (w - pad * 2) / Math.max(1, x1 - x0), (h - pad * 2) / Math.max(1, y1 - y0));
+      s = Math.min(1.5, (w - pad * 2) / Math.max(1, x1 - x0), (h - pad * 2) / Math.max(1, y1 - y0));
       tx = w / 2 - (x0 + x1) / 2 * s; ty = h / 2 - (y0 + y1) / 2 * s; apply(); }
     function zoomAt(f, cx, cy) { const ns = Math.max(0.2, Math.min(5, s * f)); tx = cx - (cx - tx) * ns / s;
       ty = cy - (cy - ty) * ns / s; s = ns; apply(); }
     fit(); window.addEventListener('resize', () => fit());
-    const page = box.parentElement, sheet = page.querySelector('.sheet');
-    let sel = -1;
+    const page = box.closest('.gpage') || box.parentElement, sheet = page.querySelector('.sheet');
     function pick(i) {
       const d = nodes[i];
       if (mini || !sheet) { location.href = d.h; return; }
       if (sel >= 0) circles[sel].classList.remove('sel');
-      sel = i; circles[i].classList.add('sel');
-      edges.forEach(([a, b], n) => lines[n].classList.toggle('hl', a === i || b === i));
+      if (pair && pair[0] !== i) { pair = null; render(); }
+      sel = i; circles[i].classList.add('sel'); focus();
       sheet.hidden = false; const hn = box.querySelector('.hint'); if (hn) hn.hidden = true;
       sheet.querySelector('.st').textContent = d.t;
-      sheet.querySelector('.sm2').textContent = [d.ty, d.st, '연결 ' + (d.d || 0) + '개'].filter(Boolean).join(' · ');
+      sheet.querySelector('.sm2').textContent = [d.no ? '#' + d.no : '', d.ty, d.st, d.a.split('/').join(' › '), '연결 ' + (d.d || 0) + '개'].filter(Boolean).join(' · ');
       sheet.querySelector('.sp').textContent = d.m || '';
       sheet.querySelector('.open').href = d.h;
       const c = sheet.querySelector('.center');
@@ -3156,16 +3294,51 @@ VIEWER_JS = r"""'use strict';
       if (u) { u.hidden = !(mode === 'force' && d.fx != null && !d.c); u.onclick = ev => { ev.preventDefault();
         d.fx = d.fy = null; u.hidden = true; heat(0.3); }; }
     }
+    function unpick() { if (sel < 0) return; circles[sel].classList.remove('sel'); sel = -1; pair = null; render(); focus(); if (sheet) sheet.hidden = true; }
+    svg.addEventListener('click', ev => { if (ev.target === svg && !moved) unpick(); });
     // 왼쪽 색인: 눌러서 접고 펼친다. 상태 기억(처음엔 넓은 화면은 펼침, 휴대폰은 접음)
     // 색인 항목을 누르면 그 종류의 점(과 이어진 선)을 숨기거나 다시 보인다. 가운데 노트는 늘 보인다.
     const cat = d => d.k === 'note' ? (d.f || 'note') : d.k;
     const hideKey = 'ngraph:hide';
     let hidden = new Set(); try { hidden = new Set(JSON.parse(localStorage.getItem(hideKey) || '[]')); } catch (e) { hidden = new Set(); }
+    // 좁혀 보기: 검색어·영역에 맞는 점은 또렷하게, 맥락이 되는 이웃은 흐리게, 나머지는 숨긴다.
+    // 영역만 골랐을 때 남기는 이웃은 분류 노트(허브·고객사·프로젝트)와 영역이 없는 점(없는 노트·비밀 노트)뿐이다.
+    const areas = data.areas || [], aCol = new Map(areas.map(a => [a.p, a.c])), viewKey = 'ngraph:view';
+    let query = '', area = '', color = 'kind';
+    if (!mini) try { const v = JSON.parse(localStorage.getItem(viewKey) || '{}'); if (aCol.has(v.area)) area = v.area; if (v.color === 'area') color = 'area'; } catch (e) { /* 무시 */ }
+    function keepView() { try { localStorage.setItem(viewKey, JSON.stringify({area, color})); } catch (e) { /* 무시 */ } }
+    const hay = nodes.map(d => [d.t, d.al, d.m, d.ty].join(' ').toLowerCase());
+    function hits(i) { const no = /^(?:#(\d+)|(\d+)번)$/.exec(query); if (no) return nodes[i].no === +(no[1] || no[2]);
+      return query.split(/\s+/).every(w => hay[i].includes(w)); }
+    const inArea = d => d.a === area || d.a.startsWith(area + '/');
+    const anchor = d => d.k !== 'note' || ['hub', 'customer', 'project'].includes(d.f);
     function applyHide() {
-      off = nodes.map(d => !d.c && hidden.has(cat(d))); render();
+      const ok = nodes.map(d => d.c || !hidden.has(cat(d))), on = !!(query || area); finding = !!query;
+      full = nodes.map((d, i) => ok[i] && (!area || inArea(d)) && (!query || hits(i)));
+      const ctx = nodes.map((d, i) => on && ok[i] && !full[i] && (d.c || ((query || anchor(d)) && [...near[i]].some(j => full[j]))));
+      off = nodes.map((d, i) => !full[i] && !ctx[i]); render();
+      nodes.forEach((d, i) => { circles[i].classList.toggle('ctx', ctx[i]); labels[i].classList.toggle('ctx', ctx[i]); });
+      if (sel >= 0 && off[sel]) unpick(); names();
+      const nF = full.filter(Boolean).length, cnt = page.querySelector('.gcount'); if (!mini && cnt) cnt.textContent = nF < nodes.length ? nF + '/' + nodes.length + '개' : nF + '개';
+      let em = box.querySelector('.gnone'); if (!em && on && !nF) { em = document.createElement('p'); em.className = 'hint gnone'; em.textContent = '맞는 노트가 없어요.'; box.appendChild(em); }
+      if (em) { em.hidden = !on || !!nF; const h = box.querySelector('.hint:not(.gnone)'); if (h && !em.hidden) h.hidden = true; }
       box.querySelectorAll('.lgi [data-cat]').forEach(b => { const o = hidden.has(b.dataset.cat);
         b.classList.toggle('off', o); b.setAttribute('aria-pressed', String(!o)); });
       const all = box.querySelector('.lgall'); if (all) all.hidden = !hidden.size;
+      const ab = page.querySelector('.garea');
+      if (ab) { ab.classList.toggle('act', !!area); ab.querySelector('summary .n').textContent = area ? area.split('/').pop() : '전체'; }
+      page.querySelectorAll('[data-area]').forEach(b => { b.classList.toggle('on', b.dataset.area === area); b.setAttribute('aria-pressed', String(b.dataset.area === area)); });
+    }
+    function paint() { // 점 색: 종류별(CSS) 또는 영역별
+      nodes.forEach((d, i) => { circles[i].style.fill = color === 'area' && d.k === 'note' && !d.c ? aCol.get(d.a) || 'var(--g-inbox)' : ''; });
+      page.querySelectorAll('[data-color]').forEach(b => b.classList.toggle('on', b.dataset.color === color));
+      const lg = box.querySelector('.legend'); if (!lg) return; lg.classList.toggle('byarea', color === 'area');
+      let la = lg.querySelector('.lga');
+      if (!la) { la = document.createElement('div'); la.className = 'lga'; const have = new Set(nodes.map(d => d.a));
+        areas.filter(a => have.has(a.p)).forEach(a => { const b = document.createElement('button'), i = document.createElement('i'); b.type = 'button'; b.dataset.area = a.p;
+          b.title = a.p.split('/').join(' › ') + ' · 눌러서 이 영역만 보기'; i.style.background = a.c; b.append(i, a.t); la.appendChild(b); });
+        lg.appendChild(la); }
+      la.hidden = color !== 'area' || !la.children.length; la.style.display = la.hidden ? 'none' : '';
     }
     const present = new Set(nodes.map(cat));
     box.querySelectorAll('.lgi [data-cat]').forEach(b => {
@@ -3177,7 +3350,47 @@ VIEWER_JS = r"""'use strict';
     if (lgi) { const a = document.createElement('button'); a.type = 'button'; a.className = 'lgall'; a.textContent = '모두 보이기';
       a.addEventListener('click', () => { hidden.clear(); try { localStorage.removeItem(hideKey); } catch (e) { /* 무시 */ } applyHide(); });
       lgi.appendChild(a); }
-    applyHide();
+    if (!mini) paint();
+    applyHide(); if (area) fit();
+    if (!mini) {
+      page.querySelectorAll('[data-area]').forEach(b => b.addEventListener('click', () => {
+        area = b.closest('.lga') && area === b.dataset.area ? '' : b.dataset.area; keepView(); applyHide(); fit();
+        const d = b.closest('details.garea'); if (d) d.open = false; }));
+      page.querySelectorAll('[data-color]').forEach(b => b.addEventListener('click', () => { color = b.dataset.color; keepView(); paint(); applyHide(); }));
+      const inp = page.querySelector('.gq'); let wait = 0;
+      if (inp) { const go = () => { const v = inp.value.trim().toLowerCase(); if (v === query) return; query = v; applyHide(); if (!off.every(Boolean)) fit(); };
+        inp.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(go, 180); });
+        inp.addEventListener('keydown', ev => { if (ev.isComposing) return;
+          if (ev.key === 'Escape') { inp.value = ''; go(); }
+          if (ev.key === 'Enter') { ev.preventDefault(); clearTimeout(wait); go(); const best = nodes.map((d, i) => i).filter(i => full[i])
+            .sort((a, b) => nodes[b].t.toLowerCase().includes(query) - nodes[a].t.toLowerCase().includes(query) || (nodes[b].d || 0) - (nodes[a].d || 0))[0];
+            if (query && best != null) goTo(best); } });
+        if (inp.value) go(); } // 뒤로 가기로 돌아오면 브라우저가 입력값을 되살린다
+      // 점검 칸: 이름을 누르면 그 점으로, 제안을 누르면 두 점을 점선으로 이어 보인다
+      const panel = page.querySelector('.gcheck'), btn = page.querySelector('button.gchk'), at = new Map(nodes.map((d, i) => [d.h, i]));
+      const openPanel = v => { panel.hidden = !v; btn.setAttribute('aria-pressed', String(v)); if (!v && pair) { pair = null; render(); focus(); } };
+      if (panel && btn) {
+        btn.addEventListener('click', () => { openPanel(panel.hidden); fit(); });
+        panel.querySelector('.gcx').addEventListener('click', () => { openPanel(false); fit(); });
+        panel.querySelectorAll('[data-h]').forEach(b => b.addEventListener('click', () => {
+          const i = at.get(b.dataset.h), j = b.dataset.to ? at.get(b.dataset.to) : -1;
+          if (i == null || j == null) { location.href = b.dataset.to && i != null ? b.dataset.to : b.dataset.h; return; } // 표시 설정으로 뺀 노트
+          panel.querySelectorAll('.on').forEach(x => x.classList.remove('on')); b.classList.add('on');
+          if (window.innerWidth <= 860) openPanel(false); // 휴대폰은 칸이 그래프를 가리므로 접는다
+          goTo(i, j); })); }
+    }
+    // 그 점이 보이게(숨김·접힘·거르기를 풀고) 하고 가운데로 옮긴다. j가 있으면 두 점을 함께 담는다
+    function goTo(i, j = -1) {
+      const both = j >= 0 ? [i, j] : [i];
+      if (both.some(k => !full[k])) { both.forEach(k => hidden.delete(cat(nodes[k])));
+        try { localStorage.setItem(hideKey, JSON.stringify([...hidden])); } catch (e) { /* 무시 */ }
+        applyHide(); if (both.some(k => !full[k])) { area = ''; query = ''; const q = page.querySelector('.gq'); if (q) q.value = ''; keepView(); applyHide(); } }
+      if (G) both.forEach(k => fold.delete(G.gid[k]));
+      pair = null; hov = -1; pick(i); if (j >= 0) pair = [i, j]; render(); focus();
+      const P = both.map(k => [nodes[k].x, nodes[k].y]);
+      if (j >= 0) { fit(P, Math.min(130, box.clientWidth / 5, box.clientHeight / 4)); return; }
+      s = Math.max(s, 1.1); tx = box.clientWidth / 2 - P[0][0] * s; ty = box.clientHeight / 2 - P[0][1] * s; apply();
+    }
     const lg = box.querySelector('.legend');
     if (lg) { let v = null; try { v = localStorage.getItem('ngraph:legend'); } catch (e) { v = null; }
       lg.open = v ? v === '1' : window.innerWidth > 860;
@@ -3192,10 +3405,10 @@ VIEWER_JS = r"""'use strict';
       if (kind === 'force') {
         // 끌어 놓은 고정을 모두 풀고 처음부터 다시 펼친다
         relayout();
-      } else { const to = arrange(kind, nodes, edges); moveTo(to); fit(to); }
+      } else { saved = null; const to = arrange(kind, nodes, edges); moveTo(to); fit(to); }
       markSort(); if (sel >= 0) pick(sel);
     }));
-    function relayout() {
+    function relayout() { saved = null; // 새로 펼치면 숨어 있는 점의 옛 자리도 잊는다
       const from = nodes.map(d => [d.x, d.y]); layout(nodes, edges, G); const to = nodes.map(d => [d.x, d.y]);
       nodes.forEach((d, i) => { d.x = from[i][0]; d.y = from[i][1]; d.fx = d.fy = null; if (d.c && !G) { d.fx = 0; d.fy = 0; } });
       moveTo(to); fit(to);
@@ -3253,7 +3466,7 @@ VIEWER_JS = r"""'use strict';
     const up = ev => { pts.delete(ev.pointerId); if (pts.size < 2) last = null;
       if (dragging && dragging.id === ev.pointerId) { svg.classList.remove('dragging'); dragging.c.classList.remove('drag');
         if (dragging.g !== undefined) { if (dragging.live) save(); else toggleFold(dragging.g); dragging = null; return; }
-        if (dragging.live) { if (mode === 'force') { heat(0.1); } else save(); render(); if (sel >= 0) pick(sel); }
+        if (dragging.live) { if (mode === 'force') { heat(0.1); } else save(); render(); hov = -1; if (sel >= 0) pick(sel); else focus(); }
         dragging = null; } };
     svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
     svg.addEventListener('click', ev => { if (moved) { ev.stopPropagation(); ev.preventDefault(); } }, true);
@@ -3263,6 +3476,9 @@ VIEWER_JS = r"""'use strict';
   }
   if (window.innerWidth > 860) document.querySelectorAll('[data-open-wide]').forEach(d => { d.open = true; });
   document.querySelectorAll('[data-graph]').forEach(draw);
+  // 그래프 위쪽 메뉴는 하나만 펼치고, 바깥을 누르면 닫는다
+  const menus = document.querySelectorAll('.gbar .gfilt');
+  if (menus.length) document.addEventListener('pointerdown', ev => menus.forEach(m => { if (m.open && !m.contains(ev.target)) m.open = false; }));
   // 일정 칸반: 카드를 다른 칸으로 끌면 상태를 바꾼다(폼 전송). 끌기 없이도 ⋯ 버튼으로 옮길 수 있다.
   const drop = document.getElementById('kdrop');
   if (drop) {

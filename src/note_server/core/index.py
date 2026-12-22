@@ -255,6 +255,13 @@ class Index:
                         "project": link_targets(pr.get("project"))})
         return out
 
+    def texts(self) -> dict[str, dict]:
+        """비밀 노트를 뺀 모든 노트의 제목·별칭·본문. 그래프 점검(이어 볼 노트 제안)용."""
+        q = "SELECT m.path, m.title, f.aliases, f.body FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed = 0"
+        with self._lock:
+            rows = self._db.execute(q).fetchall()
+        return {p: {"title": t, "aliases": al.split("\n") if al else [], "body": b or ""} for p, t, al, b in rows}
+
     def get_meta(self, rel: str) -> dict | None:
         with self._lock:
             cur = self._db.execute("SELECT * FROM meta WHERE path=?", (rel,))
