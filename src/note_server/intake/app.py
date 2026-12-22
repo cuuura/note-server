@@ -19,6 +19,7 @@ import html
 import json
 import re
 import secrets
+import shutil
 import threading
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -39,7 +40,7 @@ from starlette.routing import Route
 
 from ..config import Settings
 from ..core.errors import NoteError
-from ..core.note import close_fences, link_targets
+from ..core.note import close_fences, link_targets, version_hash
 from ..core.schema import INBOX
 from ..core.spaces import SpacePaths, Spaces
 from ..core.vault import Vault
@@ -65,6 +66,9 @@ SHARED = "note_review"  # 노트 보기·승인·일정과 같은 로그인
 MAX_FILE = 5 * 1024 * 1024
 MAX_AUDIO = 100 * 1024 * 1024  # 녹음 파일(통화·회의)은 길어서 따로 둔다
 MAX_FILES = 10
+QUEUE_TRIES = 3
+STT_NOTE = {"waiting": "PC에서 받아쓰는 중. 끝나면 이 노트에 채워짐", "later": "PC가 켜지면 받아써서 이 노트에 채움",
+            "failed": "녹음을 받아쓰지 못함", "canceled": "녹음 받아쓰기를 취소함"}
 MAX_TOTAL = 200 * 1024 * 1024
 MAX_IMPORT = 200 * 1024 * 1024
 MAX_IMPORT_FILES = 2000
@@ -106,6 +110,10 @@ def _limit(name: str) -> int:
     return MAX_AUDIO if Path(name).suffix.lower() in AUDIO_EXT else MAX_FILE
 
 
+class _Stopped(Exception):
+    """받아쓰는 중에 취소했다."""
+
+
 class IntakeApp(SecretWorkshop):
     """공간 하나의 수집 처리. 여러 공간은 IntakeRouter가 로그인한 계정의 공간으로 나눠 보낸다."""
 
@@ -137,6 +145,11 @@ class IntakeApp(SecretWorkshop):
                         if settings.llm_url and settings.llm_model else None)
         self.queue = ImportQueue(self.raw, self.tz)
         self._submit_lock = threading.Lock()
+        self._queue_on = False  # 일꾼이 돌 때만 대기열에 넣는다(아니면 그 자리에서 처리)
+        self._queue_kick = threading.Event()
+        self._queue_now = ""  # 지금 처리 중인 것
+        self._queue_lock = threading.Lock()  # 대기열·받아쓰기 목록을 바꿀 때(취소와 일꾼이 부딪히지 않게)
+        self._stt_last = ""  # 받아쓰기가 끝나 노트에 쓰는 중인 것(이때는 취소하지 않는다)
         self._stt_kick = threading.Event()
         self.stt_error = ""  # 받아쓰기가 밀린 까닭(새로 넣기 화면에 보인다)
         # 공간 설정의 필터 정책(관리 화면에서 바꿈)을 따른다
@@ -236,6 +249,7 @@ class IntakeApp(SecretWorkshop):
 <p class="lead">메모·로그·설정·사진을 넣으면 수집함에 들어가요. 원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봐요.
 휴대폰에서는 녹음 앱 등의 공유하기에서 NeuroNote를 골라도 돼요. 어느 화면에서나 <kbd>Ctrl</kbd>+<kbd>Space</kbd>로 바로 넣을 수 있어요.</p>{notice}
 {self.form_html(sid)}
+{self.status_html(sid)}
 <p class="foot"><a href="/collect/import">기존 노트 이관 →</a> · <a href="/collect/secret">비밀 작업실(비밀 노트 고치기) →</a></p>""", sid=sid)
 
     async def form_part(self, request: Request) -> Response:
@@ -252,9 +266,6 @@ class IntakeApp(SecretWorkshop):
         notice = ""
         if request.query_params.get("share") == "retry":
             notice = ('<p class="flash err">공유한 파일을 아직 받지 못했어요. 이제 준비됐으니 녹음 앱에서 한 번 더 공유해 주세요.</p>')
-        if self.stt_on() and (n := len(list(self._stt_dir().glob("*.json")))):
-            notice += (f'<p class="flash">받아쓰는 중인 녹음 {n}건'
-                       + (f"<br>{html.escape(self.stt_error)}" if self.stt_error else "") + "</p>")
         return self._form(_sid(self.accounts, request), notice)
 
     async def shared(self, request: Request) -> Response:
@@ -336,9 +347,40 @@ class IntakeApp(SecretWorkshop):
             files.append((_safe_name(f.filename), data))
         kind = str(form.get("kind", "auto"))
         title = str(form.get("logic_title", "")).strip()
+        if kind == "logic":  # 직접 고른 핵심 로직은 AI를 기다리지 않으므로 바로 끝낸다(이름이 틀리면 바로 알려 준다)
+            res = self.add_logic(user.username, title, memo, files)
+            if "error" in res:
+                return reply(False, html.escape(res["error"]), status=400)
+            res["kind"] = "logic"
+        elif self._queue_on:
+            # 가리기·AI 확인·받아쓰기는 오래 걸릴 수 있다. 파일만 받아 두고 뒤에서 차례로 한다
+            await run_in_threadpool(self._enqueue, user.username, memo, project, files, kind, title)
+            return reply(True, '<div class="okbox">✓ 받았어요. 이제 이 화면을 닫아도 돼요.<br><span class="meta">'
+                               '가리기와 받아쓰기는 뒤에서 차례로 해요. 진행 상황은 새로 넣기 화면 아래에 나와요.'
+                               '</span></div>', {"kind": "queued"})
+        else:
+            res = await run_in_threadpool(self.handle, user.username, memo, project, files, kind, title)
+        return reply(True, self._done_html(res), {k: res[k] for k in ("kind", "title", "href", "logic") if res.get(k)})
+
+    def _done_html(self, res: dict) -> str:
+        if res["kind"] == "logic":
+            return (f'<div class="okbox">✓ 핵심 로직으로 보관했습니다: <b>{html.escape(res["title"])}</b><br>'
+                    '<span class="meta">볼트와 AI에는 들어가지 않습니다. 수집물에 다시 나오면 이 노트 링크로 바뀝니다.</span></div>')
+        ai = {"failed": " 로컬 AI가 응답하지 않아 새 값은 미분류에 적었습니다(PC가 켜지면 자동 정리)."}.get(res["ai"], "")
+        extra = ""
+        if res.get("logic"):
+            extra = (f'<br>핵심 로직 코드 {res["cut"]}곳은 비밀 노트 <b>{html.escape(res["logic"])}</b>로 떼어 보관했어요'
+                     '(노트에는 링크만 남아요).')
+        rec = "<br>녹음은 PC에서 받아써서 이 노트에 채워요. 길이에 따라 몇 분 걸려요." if res["stt"] == "waiting" else ""
+        return (f'<div class="okbox">✓ 넣었습니다: <a href="{res["href"]}"><b>{html.escape(res["title"])}</b></a><br>'
+                f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}{extra}{rec}</span></div>')
+
+    def handle(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]], kind: str = "auto",
+               title: str = "", at: datetime | None = None) -> dict:
+        """수집물 하나: 종류 판단, 핵심 로직 떼기, 가려서 수집함에 넣기."""
         cut: list[str] = []
-        if kind not in ("note", "logic"):
-            kind, guess = await run_in_threadpool(self.judge_kind, memo, files)
+        if kind != "note":
+            kind, guess = self.judge_kind(memo, files)
             title = title or guess
             if kind == "logic":
                 # 핵심 로직이라도 코드 부분만 떼어 낸다. 코드를 못 찾으면 '핵심 로직'이라고 적은 경우만 통째로.
@@ -348,34 +390,202 @@ class IntakeApp(SecretWorkshop):
                 elif not cut and not _LOGIC_WORD.search(memo[:300]):
                     kind = "note"
         if kind == "logic":
-            res = self.add_logic(user.username, title, memo, files)
-            if "error" in res:
-                return reply(False, html.escape(res["error"]), status=400)
-            return reply(True, f'<div class="okbox">✓ 핵심 로직으로 보관했습니다: <b>{html.escape(res["title"])}</b><br>'
-                               '<span class="meta">볼트와 AI에는 들어가지 않습니다. 수집물에 다시 나오면 이 노트 링크로 바뀝니다.'
-                               '</span></div>', {"kind": "logic", "title": res["title"]})
+            res = self.add_logic(username, title, memo, files)
+            if "error" in res:  # 이름이 맞지 않으면 자동 이름으로
+                res = self.add_logic(username, "", memo, files)
+            if "error" not in res:
+                return {"kind": "logic", "title": res["title"]}
         if project not in {p["title"] for p in self.vault.index.list(type="project")}:
             project = ""
         logic = None
         if kind == "split":
-            lg = self.add_logic(user.username, title, "\n\n".join(cut), [])
-            if "error" in lg:  # 이름이 맞지 않으면 자동 이름으로
-                lg = self.add_logic(user.username, "", "\n\n".join(cut), [])
+            lg = self.add_logic(username, title, "\n\n".join(cut), [])
+            if "error" in lg:
+                lg = self.add_logic(username, "", "\n\n".join(cut), [])
             logic = (lg["title"], cut)
-        # 로컬 AI를 기다리는 동안 서버 전체가 멈추지 않도록 따로 돌린다
-        res = await run_in_threadpool(self.process_interactive, user.username, memo, project, files, logic)
-        ai = {"failed": " 로컬 AI가 응답하지 않아 새 값은 미분류에 적었습니다(PC가 켜지면 자동 정리).",
-              "off": ""}.get(res["ai"], "")
-        rec = "<br>녹음은 PC에서 받아써서 이 노트에 채워요. 길이에 따라 몇 분 걸려요." if res["stt"] == "waiting" else ""
-        href = f"/notes/n/{self.vault.ref_of(res['path'])}"
-        extra, data = "", {"kind": "note", "title": res["title"], "href": href}
-        if logic:
-            extra = (f'<br>핵심 로직 코드 {len(cut)}곳은 비밀 노트 <b>{html.escape(logic[0])}</b>로 떼어 보관했어요'
-                     '(노트에는 링크만 남아요).')
-            data["logic"] = logic[0]
-        return reply(True, f'<div class="okbox">✓ 넣었습니다: <a href="{href}"><b>{html.escape(res["title"])}</b></a><br>'
-                           f'<span class="meta">가린 값 {res["masked"]}개, 비밀 노트에 자동 기록{ai}{extra}{rec}'
-                           + "</span></div>", data)
+        res = self.process_interactive(username, memo, project, files, logic, at)
+        return {**res, "kind": "note", "href": f"/notes/n/{self.vault.ref_of(res['path'])}",
+                "logic": logic[0] if logic else "", "cut": len(cut)}
+
+    # --- 넣기 대기열 ---
+    def _queue_dir(self) -> Path:
+        d = self.raw / ".queue"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _enqueue(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]], kind: str,
+                 title: str) -> None:
+        """받은 것을 디스크에 다 쓴 뒤에 대기열에 올린다(서버가 다시 떠도 이어서 한다)."""
+        now = datetime.now(self.tz)
+        jid = now.strftime("%Y%m%d-%H%M%S-%f-") + secrets.token_hex(3)
+        tmp = self._queue_dir() / f".tmp-{jid}"
+        tmp.mkdir()
+        for i, (_, data) in enumerate(files):
+            (tmp / str(i)).write_bytes(data)
+        first = next((ln.strip() for ln in memo.splitlines() if ln.strip()), "") or (files[0][0] if files else "")
+        _atomic_json(tmp / "job.json", {"user": username, "memo": memo, "project": project, "kind": kind, "title": title,
+                                        "at": now.isoformat(), "names": [n for n, _ in files], "label": first[:60],
+                                        "tries": 0, "error": ""})
+        tmp.rename(self._queue_dir() / jid)
+        self._queue_kick.set()
+
+    def queue_jobs(self) -> list[tuple[Path, dict]]:
+        out = []
+        for d in sorted(p for p in self._queue_dir().iterdir() if p.is_dir() and not p.name.startswith(".")):
+            try:
+                out.append((d, json.loads((d / "job.json").read_text(encoding="utf-8"))))
+            except (OSError, ValueError):  # 방금 끝나 지워졌거나 깨진 것
+                continue
+        return out
+
+    def _recent(self) -> list[dict]:
+        try:
+            return json.loads((self._queue_dir() / "recent.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+
+    def queue_run(self) -> int:
+        """대기열을 넣은 차례대로 처리한다. 실패하면 3번까지 다시 하고, 그 뒤에는 화면에서 다시 시도할 수 있게 둔다."""
+        n = 0
+        for d, job in self.queue_jobs():
+            if job["tries"] >= QUEUE_TRIES:
+                continue
+            with self._queue_lock:
+                if not d.exists():  # 그사이 취소했다
+                    continue
+                job["tries"] += 1  # 처리 중에 서버가 죽어도 끝없이 되풀이하지 않게 먼저 적는다
+                _atomic_json(d / "job.json", job)
+                self._queue_now = d.name
+            try:
+                files = [(name, (d / str(i)).read_bytes()) for i, name in enumerate(job["names"])]
+                res = self.handle(job["user"], job["memo"], job["project"], files, job["kind"], job["title"],
+                                  datetime.fromisoformat(job["at"]))
+            except Exception as e:  # noqa: BLE001 한 건이 막혀도 다음 것은 한다
+                print(f"수집 처리 오류({d.name}): {type(e).__name__}: {e}", flush=True)
+                job["error"] = f"{type(e).__name__}"
+                _atomic_json(d / "job.json", job)
+                continue
+            finally:
+                self._queue_now = ""
+            done = {"at": job["at"], "user": job["user"],
+                    **{k: res[k] for k in ("kind", "title", "href", "masked", "ai") if k in res}}
+            with self._queue_lock:
+                _atomic_json(self._queue_dir() / "recent.json", [done, *self._recent()][:10])
+            shutil.rmtree(d, ignore_errors=True)
+            n += 1
+        return n
+
+    def start_queue(self, every: float = 60):
+        self._queue_on = True
+
+        def loop():
+            while True:
+                try:
+                    self.queue_run()
+                except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
+                    print(f"수집 대기열 오류: {type(e).__name__}: {e}", flush=True)
+                self._queue_kick.wait(every)
+                self._queue_kick.clear()
+
+        t = threading.Thread(target=loop, name=f"note-queue-{self.space}", daemon=True)
+        t.start()
+        return t
+
+    def status_html(self, sid: str) -> str:
+        """처리 상황: 기다리는 것, 받아쓰는 것, 최근에 끝난 것. data-live가 있으면 화면이 스스로 새로 고친다."""
+        rows, live = [], False
+
+        def btn(action: str, label: str, jid: str = "") -> str:
+            return (f'<form method="post" action="/collect/queue" class="inl"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                    f'<input type="hidden" name="action" value="{action}"><input type="hidden" name="id" value="{html.escape(jid)}">'
+                    f'<button class="linkbtn">{label}</button></form>')
+
+        def row(state: str, body: str, when: str = "") -> None:
+            t = f' <span class="meta">{html.escape(when[11:16])}</span>' if when else ""
+            rows.append(f"<li><b>{state}</b> {body}{t}</li>")
+
+        for d, job in self.queue_jobs():
+            label = html.escape(self.flow.masker().mask(job["label"]) or "수집")
+            if d.name == self._queue_now:
+                live = True
+                row("처리 중", label, job["at"])
+            elif job["tries"] >= QUEUE_TRIES:
+                row("실패", label + btn("retry", "다시 시도", d.name) + btn("cancel", "버리기", d.name), job["at"])
+            else:
+                live = True
+                row("대기", label + btn("cancel", "취소", d.name), job["at"])
+        for p in sorted(self._stt_dir().glob("*.json")) if self.stt_on() else []:
+            try:
+                job = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            live = True
+            row("받아쓰는 중", html.escape(PurePosixPath(job["rel"]).stem)
+                + (btn("stop", "받아쓰기 취소", p.stem) if p.stem != self._stt_last else "")
+                + (f'<br><span class="meta">{html.escape(self.stt_error)}</span>' if self.stt_error else ""))
+        recent = self._recent()
+        for x in recent:
+            t = html.escape(x["title"])
+            body = f'<a href="{html.escape(x["href"])}">{t}</a>' if x.get("href") else f"{t} (비밀 노트)"
+            row("끝남", body + (f' <span class="meta">가린 값 {x["masked"]}개</span>' if x.get("masked") else ""), x["at"])
+        if not rows:
+            return '<section id="cstat"></section>'
+        clear = btn("clear", "완료 목록 지우기") if recent else ""
+        return (f'<section id="cstat"{" data-live" if live else ""}><h2 class="sec">처리 상황{clear}</h2>'
+                f'<ul class="cstat">{"".join(rows)}</ul></section>')
+
+    async def status(self, request: Request) -> Response:
+        if not self._user(request):
+            return PlainTextResponse("login required", status_code=401)
+        body = await run_in_threadpool(self.status_html, _sid(self.accounts, request))
+        return HTMLResponse(body, headers={"Cache-Control": "no-store"})
+
+    def queue_action(self, action: str, jid: str) -> None:
+        """retry 다시 시도, cancel 처리 전에 빼기(받은 파일도 지움), stop 받아쓰기만 멈추기(노트와 원본은 남음), clear 끝난 목록 비우기."""
+        if action == "stop":
+            return self._stt_stop(jid)
+        with self._queue_lock:
+            if action == "clear":  # 목록만 비운다. 노트는 그대로다
+                _atomic_json(self._queue_dir() / "recent.json", [])
+            for d, job in self.queue_jobs():
+                if d.name != jid or d.name == self._queue_now:
+                    continue
+                if action == "retry" and job["tries"] >= QUEUE_TRIES:
+                    job["tries"] = 0
+                    _atomic_json(d / "job.json", job)
+                    self._queue_kick.set()
+                elif action == "cancel":
+                    shutil.rmtree(d)
+
+    def _stt_stop(self, rid: str) -> None:
+        with self._queue_lock:
+            p = next((x for x in self._stt_dir().glob("*.json") if x.stem == rid), None)
+            if not p or rid == self._stt_last:
+                return
+            job = json.loads(p.read_text(encoding="utf-8"))
+            p.unlink()
+        with self._submit_lock:
+            found = self._stt_note(rid, job["rel"])
+            if not found:
+                return
+            rel, _ = found
+            old = (self.vault.root / rel).read_text(encoding="utf-8")
+            _, props, body = _split(old)
+            for k in ("waiting", "later"):
+                body = body.replace(STT_NOTE[k], STT_NOTE["canceled"])
+            props["stt"] = "canceled"
+            if props.get("status") == "waiting":
+                props["status"] = "new"
+            self.vault.system_write(rel, f"---\n{_dump(props)}\n---\n\n{body}", job["user"], f"받아쓰기 취소: {rel}",
+                                    expect=version_hash(old.encode()))
+
+    async def queue_post(self, request: Request) -> Response:
+        sid, form = _sid(self.accounts, request), await request.form()
+        if self._user(request) and hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+            await run_in_threadpool(self.queue_action, str(form.get("action", "")), str(form.get("id", "")))
+        if request.headers.get("x-part"):  # 화면을 다시 열지 않고 목록만 바꾼다(적던 메모가 남게)
+            return await self.status(request)
+        return RedirectResponse("/collect", status_code=303)
 
     def _texts(self, memo: str, files: list[tuple[str, bytes]]) -> list[tuple[str, str]]:
         """(이름, 글) 메모와 읽을 수 있는 텍스트 첨부."""
@@ -438,10 +648,10 @@ class IntakeApp(SecretWorkshop):
 
     # --- 처리 ---
     def process(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]],
-                logic: tuple[str, list[str]] | None = None, *, again: dict | None = None) -> dict:
+                logic: tuple[str, list[str]] | None = None, *, at: datetime | None = None, again: dict | None = None) -> dict:
         """logic: (핵심 로직 노트 이름, 떼어 낼 코드). 그 코드는 노트 링크 자리표시자로 바뀐다.
         again: AI 재검토. {"rid", "rel", "props"} 원본은 다시 저장하지 않고 같은 수집함 노트(경로·번호)를 새로 쓴다."""
-        now = datetime.now(self.tz)
+        now = at or datetime.now(self.tz)  # 대기열에서 늦게 처리해도 넣은 때로 적는다
         if again:
             rid = again["rid"]
         else:
@@ -496,9 +706,7 @@ class IntakeApp(SecretWorkshop):
         attachments = [a for a in attachments if a not in done_audio]
         audio = [a for a in attachments if Path(a).suffix.lower() in AUDIO_EXT]
         stt_state = (again.get("stt") if again else "waiting" if audio and self.stt_on() else "") or ""
-        stt_note = {"waiting": "PC에서 받아쓰는 중. 끝나면 이 노트에 채워짐",
-                    "later": "PC가 켜지면 받아써서 이 노트에 채움",
-                    "failed": "녹음을 받아쓰지 못함"}.get(stt_state, "녹음 받아쓰기가 꺼져 있음")
+        stt_note = STT_NOTE.get(stt_state, "녹음 받아쓰기가 꺼져 있음")
         if attachments:
             parts.append(("본문을 읽지 못한 첨부", "\n".join(
                 f"- {masker.mask(a)} (원본은 서버에만 있음. "
@@ -515,6 +723,8 @@ class IntakeApp(SecretWorkshop):
         title = f"{now.strftime('%Y-%m-%d %H%M')} {short}"
         if again:
             title = PurePosixPath(again["rel"]).stem
+        else:
+            title, _ = self._unique_inbox(title)  # 같은 때 비슷한 것을 여러 번 넣어도 덮어쓰지 않게
         body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
         new_notes, failed = self.flow.resolve(masker.new_values(), body, f"[[{title}]]",
                                               use_ai=ai_state == "ok")
@@ -546,7 +756,7 @@ class IntakeApp(SecretWorkshop):
         text = self.flow.render(f"---\n{_dump(props)}\n---\n\n{body}\n", masker.mapping, inbox=True)
         self.vault.system_write(rel, text, username, f"{'AI 재검토' if again else '수집'}: {rel}", expect=None)
         if stt_state == "waiting" and not again:
-            _atomic_json(self._stt_dir() / f"{rid}.json", {"rel": rel, "user": username, "at": now.timestamp(),
+            _atomic_json(self._stt_dir() / f"{rid}.json", {"rel": rel, "user": username, "at": datetime.now(self.tz).timestamp(),
                                                             "audio": audio, "parts": {}})
             self._stt_kick.set()
         return {"path": rel, "title": title, "raw": rid, "masked": masker.total, "ai": ai_state, "stt": stt_state}
@@ -616,45 +826,66 @@ class IntakeApp(SecretWorkshop):
             self.process(job["user"], memo, "".join(link_targets(props.get("project"))[:1]), files, None,
                          again={"rid": rid, "rel": rel, "props": props, "stt": state, "fresh": fresh})
 
+    def _stt_listen(self, p: Path, job: dict, model: str) -> int:
+        """녹음마다 받아써서 원본 폴더에 글로 둔다. 읽지 못한 녹음 수를 돌려준다."""
+        rid = p.stem
+        d, bad, works = self.raw / rid[:4] / rid[4:6] / rid, 0, False
+        for name in job["audio"]:
+            got = job["parts"].setdefault(name, [])
+            try:
+                for k, (sec, wav) in enumerate(stt.chunks(d / name)):
+                    if k < len(got):  # 지난번에 여기까지 했다
+                        continue
+                    try:
+                        got.append([sec, stt.clean(self.checker.transcribe(wav, model)) if wav else ""])
+                        works = works or bool(wav)
+                    except ModelError:
+                        if not works:  # 모델 자체를 못 쓰는 것
+                            raise
+                        got.append([sec, "(이 부분은 받아쓰지 못함)"])
+                    with self._queue_lock:
+                        if not p.exists():
+                            raise _Stopped
+                        _atomic_json(p, job)
+            except stt.BadAudio as e:
+                print(f"녹음 받아쓰기 실패({rid}): {e}", flush=True)
+                bad += 1
+                continue
+            text = "\n".join(f"{stt.stamp(sec)} {t}" for sec, t in got if t) or "(말소리를 찾지 못함)"
+            (d / (name + stt.SUFFIX)).write_text(text + "\n", encoding="utf-8")
+        return bad
+
     def stt_run(self) -> int:
         """밀린 녹음을 차례로 받아쓴다. PC가 꺼져 있으면 그대로 두고 다음에 이어서 한다. 끝낸 건수를 돌려준다."""
         jobs = sorted(self._stt_dir().glob("*.json"))
         if not jobs or not self.stt_on():
             return 0
-        n, model, works = 0, self.settings.stt_model, False
+        n, model = 0, self.settings.stt_model
         try:
             if not self.checker.ping():
                 raise CheckFailed("PC(로컬 AI)가 꺼져 있어요. 켜지면 이어서 받아써요.")
             self.checker.ensure_model(model)
             for p in jobs:
-                job, rid = json.loads(p.read_text(encoding="utf-8")), p.stem
-                if not self._stt_note(rid, job["rel"]):  # 노트를 지웠다
-                    p.unlink()
+                try:
+                    job, rid = json.loads(p.read_text(encoding="utf-8")), p.stem
+                except FileNotFoundError:  # 그사이 취소했다
                     continue
-                d, bad = self.raw / rid[:4] / rid[4:6] / rid, 0
-                for name in job["audio"]:
-                    got = job["parts"].setdefault(name, [])
-                    try:
-                        for k, (sec, wav) in enumerate(stt.chunks(d / name)):
-                            if k < len(got):  # 지난번에 여기까지 했다
-                                continue
-                            try:
-                                got.append([sec, stt.clean(self.checker.transcribe(wav, model)) if wav else ""])
-                                works = works or bool(wav)
-                            except ModelError:
-                                if not works:  # 모델 자체를 못 쓰는 것
-                                    raise
-                                got.append([sec, "(이 부분은 받아쓰지 못함)"])
-                            _atomic_json(p, job)
-                    except stt.BadAudio as e:
-                        print(f"녹음 받아쓰기 실패({rid}): {e}", flush=True)
-                        bad += 1
-                        continue
-                    text = "\n".join(f"{stt.stamp(sec)} {t}" for sec, t in got if t) or "(말소리를 찾지 못함)"
-                    (d / (name + stt.SUFFIX)).write_text(text + "\n", encoding="utf-8")
-                self._stt_write(rid, job, "failed" if bad else "done", fresh=True)
-                p.unlink()
-                n += 1
+                if not self._stt_note(rid, job["rel"]):  # 노트를 지웠다
+                    p.unlink(missing_ok=True)
+                    continue
+                try:
+                    bad = self._stt_listen(p, job, model)
+                    with self._queue_lock:
+                        if not p.exists():
+                            continue
+                        self._stt_last = rid
+                    self._stt_write(rid, job, "failed" if bad else "done", fresh=True)
+                    p.unlink()
+                    n += 1
+                except _Stopped:
+                    continue
+                finally:
+                    self._stt_last = ""
             self.stt_error = ""
         except CheckFailed as e:
             self.stt_error = f"받아쓰기 모델을 쓸 수 없어요: {e}" if isinstance(e, ModelError) else str(e)
@@ -670,7 +901,9 @@ class IntakeApp(SecretWorkshop):
             if any(len(t) >= 200 for _, t in self._texts(*self._raw_source(p.stem))):
                 self._stt_write(p.stem, job, "later")
             job["released"] = True
-            _atomic_json(p, job)
+            with self._queue_lock:
+                if p.exists():
+                    _atomic_json(p, job)
 
     def start_stt(self, every: float = 120):
         def loop():
@@ -689,10 +922,10 @@ class IntakeApp(SecretWorkshop):
         return t
 
     def process_interactive(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]],
-                            logic: tuple[str, list[str]] | None = None) -> dict:
+                            logic: tuple[str, list[str]] | None = None, at: datetime | None = None) -> dict:
         """화면에서 기다리는 수집 제출. 같은 공간의 제출은 한 건씩, 로컬 AI 줄에서는 앞에 선다."""
         with self._submit_lock, interactive():
-            return self.process(username, memo, project, files, logic)
+            return self.process(username, memo, project, files, logic, at=at)
 
     def recheck_inbox(self, username: str, ref: str) -> dict:
         """수집함 노트 하나를 원본부터 로컬 AI로 다시 검사한다(종류 판단, 핵심 로직 떼기, 새 비밀값 찾기·분류).
@@ -1057,6 +1290,8 @@ class IntakeApp(SecretWorkshop):
             Route("/collect", self.index, methods=["GET"]),
             Route("/collect", self.submit, methods=["POST"]),
             Route("/collect/share", self.shared, methods=["POST"]),
+            Route("/collect/status", self.status, methods=["GET"]),
+            Route("/collect/queue", self.queue_post, methods=["POST"]),
             Route("/collect/login", self.login, methods=["POST"]),
             Route("/collect/logout", self.logout, methods=["POST"]),
             Route("/collect/health", self.health, methods=["GET"]),
@@ -1105,6 +1340,7 @@ class IntakeRouter:
                 self._apps[name] = app
                 if self._recheck is not None:
                     app.start_worker()
+                    app.start_queue()
                     app.start_stt()
                     app.start_maintenance(self._recheck)
             return app
@@ -1116,6 +1352,7 @@ class IntakeRouter:
             opened = list(self._apps.values())
         for app in opened:
             app.start_worker()
+            app.start_queue()
             app.start_stt()
             app.start_maintenance(recheck_every)
         for name in self.spaces.names():
@@ -1141,6 +1378,8 @@ class IntakeRouter:
             Route("/collect", r("index"), methods=["GET"]),
             Route("/collect", r("submit"), methods=["POST"]),
             Route("/collect/share", r("shared"), methods=["POST"]),
+            Route("/collect/status", r("status"), methods=["GET"]),
+            Route("/collect/queue", r("queue_post"), methods=["POST"]),
             Route("/collect/login", r("login"), methods=["POST"]),
             Route("/collect/logout", r("logout"), methods=["POST"]),
             Route("/collect/health", r("health"), methods=["GET"]),
@@ -1163,6 +1402,25 @@ class IntakeRouter:
 
 # 넣는 동안 로딩 가림막: 두 번 누르기를 막고, 지난 시간을 보여 준다(로컬 AI 확인이 길 수 있다).
 COLLECT_JS = r"""'use strict';
+// 처리 상황: 기다리는 것이 있는 동안만 5초마다 새로 고친다
+(function () {
+  const part = h => { const box = document.getElementById('cstat'); if (box) box.outerHTML = h; };
+  setInterval(async () => {
+    const box = document.getElementById('cstat');
+    if (!box || !('live' in box.dataset) || document.hidden || box.dataset.busy) return;
+    try { const r = await fetch('/collect/status', {credentials: 'same-origin'}); if (r.ok) part(await r.text()); } catch (e) {}
+  }, 5000);
+  document.addEventListener('submit', async ev => {  // 취소·다시 시도·목록 지우기: 적던 메모가 남게 목록만 바꾼다
+    const f = ev.target, box = f.closest && f.closest('#cstat');
+    if (!box) return;
+    ev.preventDefault(); box.dataset.busy = '1';
+    f.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    try {
+      const r = await fetch(f.getAttribute('action'), {method: 'POST', body: new FormData(f), credentials: 'same-origin', headers: {'X-Part': '1'}});
+      if (r.ok) part(await r.text()); else location.href = '/collect';
+    } catch (e) { delete box.dataset.busy; f.querySelectorAll('button').forEach(b => { b.disabled = false; }); }
+  });
+})();
 (function () {
   const busy = document.querySelector('.busy');
   if (!busy) return;
@@ -1172,7 +1430,8 @@ COLLECT_JS = r"""'use strict';
     f.dataset.sent = '1';
     f.querySelectorAll('button').forEach(b => { b.disabled = true; });
     const imp = f.action.indexOf('/import') >= 0, re = f.action.indexOf('/recheck') >= 0;
-    busy.querySelector('.bt').textContent = imp ? '올리는 중이에요' : re ? 'AI가 다시 확인하는 중이에요' : '넣는 중이에요';
+    busy.querySelector('.bt').textContent = imp ? '올리는 중이에요' : re ? 'AI가 다시 확인하는 중이에요' : '올리는 중이에요';
+    if (!imp && !re) busy.querySelector('.bm').textContent = '다 올라가면 바로 끝나요. 가리기와 받아쓰기는 뒤에서 이어져요.';
     if (imp) busy.querySelector('.bm').textContent = '파일을 올리고 있어요. 이관은 올린 뒤 한 건씩 차례로 처리돼요.';
     busy.hidden = false;
     const t0 = Date.now(), st = busy.querySelector('.bs');

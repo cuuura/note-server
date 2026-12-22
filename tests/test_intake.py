@@ -334,3 +334,58 @@ def test_share_without_service_worker_stores_nothing(vault, full, vault_dir, tmp
     r = c.post("/collect/share", files=[("files", ("통화.m4a", b"x"))])
     assert "한 번 더 공유" in r.text
     assert not list((vault_dir / "00-inbox").glob("*.md"))
+
+
+def test_submit_queue(vault, full, vault_dir, tmp_path, monkeypatch):
+    """일꾼이 돌면 '넣기'는 받기만 하고 바로 끝난다. 처리는 넣은 차례대로, 실패하면 다시 시도할 수 있다."""
+    app, _ = _app(vault, tmp_path)
+    c = TestClient(app.app(), base_url="http://localhost")
+    c.post("/collect/login", data={"username": "me", "password": PW})
+    token = re.search(r'name="csrf" value="([^"]+)"', c.get("/collect").text).group(1)
+    app._queue_on = True  # 일꾼 대신 시험에서 직접 돌린다
+
+    def send(memo, **kw):
+        r = c.post("/collect", data={"csrf": token, "memo": memo, **kw}, files=[("files", ("a.log", b"x 10.9.9.8"))],
+                   headers={"Accept": "application/json"}).json()
+        assert r["ok"] and "okbox" in r["html"]
+        return r
+
+    inbox = vault_dir / "00-inbox"
+    assert send("같은 메모 10.9.9.7")["kind"] == "queued" and send("같은 메모 10.9.9.7")["kind"] == "queued"
+    assert not list(inbox.glob("*.md"))
+    page = c.get("/collect").text
+    assert page.count("<b>대기</b>") == 2 and "data-live" in page and "10.9.9.7" not in page
+    assert app.queue_run() == 2 and len(list(inbox.glob("*.md"))) == 2  # 같은 이름이어도 덮어쓰지 않는다
+    st = c.get("/collect/status").text
+    assert st.count("<b>끝남</b>") == 2 and "/notes/n/" in st and "data-live" not in st
+    assert not app.queue_jobs()
+
+    real = app.handle
+    monkeypatch.setattr(app, "handle", lambda *a: 1 / 0)
+    send("막히는 것")
+    for _ in range(4):
+        assert app.queue_run() == 0
+    st = c.get("/collect/status").text
+    assert "<b>실패</b>" in st and "다시 시도" in st
+    monkeypatch.setattr(app, "handle", real)
+    jid = re.search(r'name="id" value="([^"]+)"', st).group(1)
+    c.post("/collect/queue", data={"csrf": "x", "action": "retry", "id": jid})
+    assert app.queue_run() == 0
+    c.post("/collect/queue", data={"csrf": token, "action": "retry", "id": jid})
+    assert app.queue_run() == 1 and len(list(inbox.glob("*.md"))) == 3
+    assert send("SELECT 1", kind="logic", logic_title="A사 로직")["kind"] == "logic"  # 직접 고른 핵심 로직은 바로
+    assert TestClient(app.app(), base_url="http://localhost").get("/collect/status").status_code == 401
+    # 취소: 기다리는 것만 빠진다. 완료 목록 지우기: 노트는 그대로
+    send("남길 것")
+    send("취소할 것")
+    st = c.get("/collect/status").text
+    jid = re.findall(r'name="id" value="([^"]+)"', st)[1]
+    r = c.post("/collect/queue", data={"csrf": token, "action": "cancel", "id": jid}, headers={"X-Part": "1"})
+    assert "남길 것" in r.text and "취소할 것" not in r.text and "<html" not in r.text
+    app._queue_now = app.queue_jobs()[0][0].name  # 처리 중인 것은 취소하지 않는다
+    c.post("/collect/queue", data={"csrf": token, "action": "cancel", "id": app._queue_now})
+    app._queue_now = ""
+    assert app.queue_run() == 1
+    n = len(list(inbox.glob("*.md")))
+    r = c.post("/collect/queue", data={"csrf": token, "action": "clear"}, headers={"X-Part": "1"})
+    assert "끝남" not in r.text and len(list(inbox.glob("*.md"))) == n
