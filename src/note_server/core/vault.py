@@ -1202,7 +1202,7 @@ class Vault:
 
     def _add_link_hints(self, out: dict[str, Any], title: str, note: Note) -> None:
         """연결 규칙에서 빠진 것을 결과에 붙인다. 저장은 막지 않는다."""
-        hints = link_hints(title, note, self.index.note_rows())
+        hints = link_hints(title, note, self.index.note_rows(), self.index.texts())
         if hints:
             out["link_hints"] = hints
 

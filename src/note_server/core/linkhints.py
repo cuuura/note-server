@@ -7,24 +7,19 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from dataclasses import dataclass, field
 
+from .graph_check import suggest
 from .note import Note, body_links, code_spans, link_targets
-from .schema import AREAS, CONCEPTS, CUSTOMERS, HUBS, INBOX, LOGS, META, NOTES, PROJECTS
+from .schema import CONCEPTS, LOGS, NOTES
 
 MAX_RELATED = 3
 # 다른 내용 노트와 이어 볼 종류
 LINKED_TYPES = {"howto", "troubleshooting", "decision", "reference", "meeting", "log"}
 PEOPLE_TYPES = LINKED_TYPES | {"task", "project"}
-# 소속·분류를 나타내는 폴더. 여기로 가는 링크는 '관련 노트'로 치지 않는다
-CLASS_FOLDERS = {AREAS, HUBS, CUSTOMERS, PROJECTS, INBOX, META}
+# 여기로 가는 링크만 '관련 노트'로 친다(허브·고객사·프로젝트 같은 소속, 제품, 사람은 아니다)
 CANDIDATE_FOLDERS = {NOTES, LOGS}
-_WORD = re.compile(r"[A-Za-z][A-Za-z0-9.+#-]+|[가-힣]{2,}")
 _WIKI = re.compile(r"\[\[[^\]]*\]\]")
-# 어느 노트에나 나올 수 있어 관련 근거가 못 되는 말
-_STOP = {"확인", "오류", "조치", "점검", "적용", "검토", "설정", "작업", "절차", "방법", "문제", "관련", "실패", "완료",
-         "내용", "정보", "처리", "기록", "사용", "위한", "대상", "경우", "환경", "노트", "회의", "협의", "결과"}
 
 
 @dataclass
@@ -44,10 +39,6 @@ class NoteRow:
         return self.path.split("/", 1)[0]
 
 
-def _words(text: str) -> set[str]:
-    return {w.lower() for w in _WORD.findall(text)} - _STOP
-
-
 def _prose(note: Note) -> str:
     """링크와 코드 블록을 뺀 본문."""
     out, pos = [], 0
@@ -64,31 +55,18 @@ def _named(text: str, name: str) -> bool:
     return re.search(pat, text, re.IGNORECASE) is not None
 
 
-def _related(title: str, note: Note, rows: list[NoteRow], skip: set[str]) -> list[NoteRow]:
-    """제목·별칭·요약·적용 대상의 말이 겹치는 노트. 드문 말이 겹칠수록 앞에 온다."""
-    pr = note.properties
-    own = [title, str(pr.get("summary") or ""), *map(str, pr.get("aliases") or [])]
-    applies = pr.get("applies_to") or []
-    own += [str(x) for x in (applies if isinstance(applies, list) else [applies])]
-    mine = _words(" ".join(own))
-    # 소속 이름(고객사·프로젝트·허브·영역)은 이미 속성이 잇고 있다
-    for r in rows:
-        if r.folder in CLASS_FOLDERS - {INBOX, META}:
-            mine -= _words(" ".join([r.title, *r.aliases]))
-    pool = [(r, _words(" ".join([r.title, r.summary, *r.aliases]))) for r in rows
-            if r.folder in CANDIDATE_FOLDERS and r.status != "outdated"]
-    freq = Counter(w for _, ws in pool for w in ws)
-    found = []
-    for r, ws in pool:
-        both = mine & ws
-        if r.path in skip or len(both) < 2:
-            continue
-        found.append((sum(1 / freq[w] for w in both), r))
-    found.sort(key=lambda x: (-x[0], x[1].path))
-    return [r for _, r in found[:MAX_RELATED]]
+def _related(title: str, note: Note, rows: list[NoteRow], texts: dict[str, dict], skip: set[str]) -> list[tuple[NoteRow, str]]:
+    """이어 볼 만한 노트와 이유. 그래프 점검(core.graph_check)의 제안과 같은 기준이다."""
+    pool = {r.path: r for r in rows
+            if r.folder in CANDIDATE_FOLDERS and r.status != "outdated" and r.path in texts}
+    me = "(이 노트)"  # 저장 전 제안이면 색인의 옛 본문이 아니라 고친 본문으로 견준다
+    bag = {p: texts[p] for p in pool if texts[p]["title"].lower() != title.lower()}
+    bag[me] = {"title": title, "aliases": [str(a) for a in note.properties.get("aliases") or []], "body": note.body}
+    return [(pool[x["path"]], x["why"]) for x in suggest(bag, [me], {me: skip}).get(me, [])]
 
 
-def link_hints(title: str, note: Note, rows: list[NoteRow]) -> list[dict]:
+def link_hints(title: str, note: Note, rows: list[NoteRow], texts: dict[str, dict]) -> list[dict]:
+    """texts: Index.texts(). 제목·본문을 견줘 관련 노트 후보를 찾는 데만 쓴다."""
     pr = note.properties
     ntype = pr.get("type")
     if ntype == "hub":
@@ -121,12 +99,12 @@ def link_hints(title: str, note: Note, rows: list[NoteRow]) -> list[dict]:
     if ntype in LINKED_TYPES:
         content = [r for r in rows if r.path in linked and r.folder in CANDIDATE_FOLDERS]
         if not content:
-            cand = _related(title, note, rows, skip)
+            cand = _related(title, note, rows, texts, skip)
             hints.append({
                 "code": "no_related", "message": "소속(허브·고객사·프로젝트) 말고 이어진 지식 노트나 기록이 없습니다.",
                 "fix": f"후보와 search 결과를 읽어 보고, 정말 관련 있으면 related에 최대 {MAX_RELATED}개 넣고 본문에 이유를 "
                        "한 줄 쓰세요. 없으면 억지로 잇지 말고 보고에 '관련 노트 없음'이라고 적으세요.",
-                "candidates": [ref(r) for r in cand],
+                "candidates": [{**ref(r), "why": why} for r, why in cand],
             })
         if len(link_targets(pr.get("related"))) > MAX_RELATED:
             hints.append({"code": "many_related", "message": f"related가 {MAX_RELATED}개를 넘습니다.",

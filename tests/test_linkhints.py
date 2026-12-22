@@ -1,8 +1,8 @@
 """연결 규칙 알림: 저장은 되고, 빠진 연결만 알려 준다."""
 
-from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
-
 from note_server.core.note import Note
+
+from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
 
 TS = {"증상": "번호가 다름", "환경": "개발", "원인": "확인 필요", "해결": "확인 필요", "재발 방지": "확인 필요"}
 CONCEPT = {"정의": "DBMS", "버전별 주의점": "확인 필요"}
@@ -19,7 +19,8 @@ def _ts(vault, agent, title, **props):
 
 def test_no_related_suggests_similar_note(vault, full):
     a = _ts(vault, full, "복수 계정 비밀번호 초기화 실패")
-    _ts(vault, full, "인덱스 재구성 지연")
+    for t in ("인덱스 재구성 지연", "차트 항목 누락", "배포본 기동 중단", "보고서 출력 깨짐", "메일 발송 중복"):
+        _ts(vault, full, t)
     r = _ts(vault, full, "복수 계정 비밀번호 찾기 누락")
     h = _codes(r)["no_related"]
     assert r["ok"] and [c["title"] for c in h["candidates"]] == [a["title"]]
