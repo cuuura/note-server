@@ -335,6 +335,32 @@ class Index:
         paths: set[str] | None = None,
     ) -> list[Hit]:
         """paths를 주면 그 경로들 안에서만 찾는다(영역 필터)."""
+        found = self._find(query, type=type, hub=hub, customer=customer, project=project, status=status,
+                           updated_after=updated_after, paths=paths)
+        return [h for h, _ in found[: max(1, min(limit, 50))]]
+
+    def peek(self, query: str, limit: int = 5) -> tuple[int, list[tuple[Hit, str]]]:
+        """검색창 미리보기: (전체 건수, 앞쪽 몇 건과 본문에서 검색어가 처음 나온 줄). 차례는 search와 같다."""
+        found = self._find(query)
+        words = [w.lower() for w in query.split()]
+        return len(found), [
+            (h, next((ln.strip() for ln in body.splitlines() if any(w in ln.lower() for w in words)), ""))
+            for h, body in found[:limit]
+        ]
+
+    def _find(
+        self,
+        query: str,
+        *,
+        type: str | None = None,
+        hub: str | None = None,
+        customer: str | None = None,
+        project: str | None = None,
+        status: str | None = None,
+        updated_after: str | None = None,
+        paths: set[str] | None = None,
+    ) -> list[tuple[Hit, str]]:
+        """맞는 노트 전부와 그 본문, 점수 높은 순."""
         from .numbers import number_ref
 
         where = ["m.sealed=0"]
@@ -395,6 +421,6 @@ class Index:
             if no is not None and number == no:
                 matched.add("number")
                 score += 100.0
-            hits.append(Hit(path, title, ty, st, summary or "", score, sorted(matched), number))
-        hits.sort(key=lambda h: (-h.score, h.path))
-        return hits[: max(1, min(limit, 50))]
+            hits.append((Hit(path, title, ty, st, summary or "", score, sorted(matched), number), body or ""))
+        hits.sort(key=lambda hb: (-hb[0].score, hb[0].path))
+        return hits

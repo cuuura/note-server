@@ -648,7 +648,95 @@ CATS_JS = r"""
   fit();
 })();
 """
-APP_JS += SUGGEST_JS + CATS_JS
+# 노트 검색창: 글자를 치면 맞는 노트를 5개까지 미리 보여 주고, 맨 아래 '더보기'로 검색 결과 화면에 간다.
+FIND_JS = r"""
+(function () {
+  document.querySelectorAll('form.search, form.msearch').forEach((form, no) => {
+    const inp = form.querySelector('input[name=q]'); if (!inp) return;
+    const box = document.createElement('div'); box.className = 'qs'; box.id = 'qs-' + no; box.hidden = true;
+    box.setAttribute('role', 'listbox'); box.setAttribute('aria-label', '검색 미리보기'); form.appendChild(box);
+    inp.autocomplete = 'off'; inp.setAttribute('role', 'combobox'); inp.setAttribute('aria-autocomplete', 'list');
+    inp.setAttribute('aria-controls', box.id); inp.setAttribute('aria-expanded', 'false');
+    let timer = 0, ctl = null, shown = '', opts = [], cur = -1;
+    // 한글을 치는 중간의 낱자(백ㅇ)는 빼고 찾는다
+    const query = () => inp.value.trim().replace(/[ㄱ-ㅎㅏ-ㅣ]+$/, '').trim();
+    function open(on) {
+      box.hidden = !on; inp.setAttribute('aria-expanded', on ? 'true' : 'false');
+      if (!on) select(-1);
+    }
+    function stop() { clearTimeout(timer); if (ctl) ctl.abort(); ctl = null; }
+    function select(i) {
+      if (opts[cur]) { opts[cur].classList.remove('on'); opts[cur].setAttribute('aria-selected', 'false'); }
+      cur = i;
+      if (opts[cur]) { opts[cur].classList.add('on'); opts[cur].setAttribute('aria-selected', 'true');
+        inp.setAttribute('aria-activedescendant', opts[cur].id); }
+      else inp.removeAttribute('aria-activedescendant');
+    }
+    function el(tag, cls, text) { const x = document.createElement(tag); x.className = cls; if (text) x.textContent = text; return x; }
+    function marked(cls, text, words) {
+      const x = el('div', cls), low = text.toLowerCase(); let i = 0;
+      while (i < text.length) {
+        let at = -1, len = 0;
+        for (const w of words) { const p = low.indexOf(w, i); if (p >= 0 && (at < 0 || p < at || (p === at && w.length > len))) { at = p; len = w.length; } }
+        if (at < 0) break;
+        x.append(text.slice(i, at)); x.appendChild(el('mark', '', text.slice(at, at + len))); i = at + len;
+      }
+      x.append(text.slice(i)); return x;
+    }
+    function link(cls, href) {
+      const a = el('a', cls); a.href = href; a.id = box.id + '-' + opts.length; a.tabIndex = -1;
+      a.setAttribute('role', 'option'); a.setAttribute('aria-selected', 'false'); opts.push(a); box.appendChild(a); return a;
+    }
+    function render(q, d) {
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      select(-1); box.textContent = ''; opts = []; shown = q;
+      d.items.forEach(it => {
+        const a = link('', it.url), r = el('div', 'r');
+        r.append(marked('t', it.title, words), el('span', 'k', it.kind)); a.appendChild(r);
+        if (it.line) a.appendChild(marked('s', it.line, words));
+      });
+      if (!d.items.length) box.appendChild(el('div', 'no', '맞는 노트가 없어요'));
+      const more = link('all', '/notes?q=' + encodeURIComponent(q));
+      more.append(el('span', '', d.total ? '검색 결과 더보기 (' + (d.total > 50 ? '50건 이상' : d.total + '건') + ')' : '검색 결과 창 열기'),
+        el('small', '', 'Enter'));
+      open(true);
+    }
+    async function find(q) {
+      const c = ctl = new AbortController();
+      try {
+        const r = await fetch('/notes/find?q=' + encodeURIComponent(q), {signal: c.signal, headers: {Accept: 'application/json'}});
+        if (!r.ok) throw new Error(r.status);
+        const d = await r.json();
+        if (c !== ctl || document.activeElement !== inp) return;
+        // '백업'을 치는 도중의 '백어'처럼 잠깐 안 맞는 때에 목록이 깜빡이지 않게, 없다는 말은 조금 늦게 한다
+        if (d.items.length) render(q, d); else timer = setTimeout(() => render(q, d), 400);
+      } catch (e) { if (c === ctl) open(false); }
+    }
+    inp.addEventListener('input', () => {
+      const q = query();
+      if (q && q === shown && !box.hidden) { stop(); return; }
+      stop();
+      if (!q) { shown = ''; open(false); return; }
+      timer = setTimeout(() => find(q), 150);
+    });
+    const again = () => { if (box.hidden && shown && shown === query()) open(true); };
+    inp.addEventListener('focus', again); inp.addEventListener('click', again);
+    inp.addEventListener('blur', () => { stop(); open(false); });
+    box.addEventListener('mousedown', e => e.preventDefault());  // 누르는 동안 입력칸이 초점을 잃어 목록이 닫히지 않게
+    form.addEventListener('submit', () => { stop(); open(false); });
+    inp.addEventListener('keydown', e => {
+      if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || box.hidden) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = opts.length + 1;  // 한 칸은 '고르지 않음'(입력칸)
+        select((cur + 1 + (e.key === 'ArrowDown' ? 1 : -1) + n) % n - 1);
+      } else if (e.key === 'Enter' && opts[cur]) { e.preventDefault(); opts[cur].click(); }
+      else if (e.key === 'Escape') { e.preventDefault(); stop(); open(false); }
+    });
+  });
+})();
+"""
+APP_JS += SUGGEST_JS + CATS_JS + FIND_JS
 APP_JS += AREAS_JS
 # '모두 고르기': data-checkall="이름" 체크박스가 같은 이름의 체크박스를 모두 켜고 끈다(휴지통)
 APP_JS += r"""
@@ -810,6 +898,17 @@ justify-content:center;font-size:13px;font-weight:600;margin-left:8px}
 .search input:focus,.msearch input:focus{outline:2px solid var(--acc);outline-offset:0;border-color:transparent}
 .search input,.msearch input{width:100%;height:40px;border:1px solid var(--line);border-radius:8px;padding:0 14px;
 font:inherit;font-size:15px;background:var(--bg);color:inherit}
+.search,.msearch{position:relative}
+.qs{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:20;background:var(--card);border:1px solid var(--line);border-radius:12px;
+box-shadow:0 10px 30px rgba(0,0,0,.16);overflow:hidden}.qs[hidden]{display:none}
+.qs a{display:block;padding:9px 14px;color:var(--fg);border-bottom:1px solid var(--line)}.qs a:hover{background:var(--soft);text-decoration:none}
+.qs a.on{background:var(--soft);box-shadow:inset 3px 0 0 var(--acc)}
+.qs .r{display:flex;gap:8px;align-items:center;justify-content:space-between}.qs .k{font-size:12px;color:var(--mut);flex:none}
+.qs .t,.qs .s{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.45}.qs .t{font-size:15px;font-weight:500}
+.qs .s{font-size:13px;color:var(--mut)}.qs mark{background:none;color:var(--acc);font-weight:700}
+.qs .no{padding:12px 14px;font-size:14px;color:var(--mut);border-bottom:1px solid var(--line)}
+.qs a.all{display:flex;justify-content:space-between;align-items:center;min-height:44px;border:0;color:var(--acc);font-weight:600;font-size:14px}
+.qs a.all small{font-weight:400;color:var(--mut)}
 .topnav{display:flex;align-items:center;gap:2px;font-size:14px;white-space:nowrap;flex:none}.topnav a{padding:8px 12px;color:var(--fg);border-radius:8px}
 .topnav a:hover{background:var(--soft);text-decoration:none}.topnav a.on{color:var(--acc);font-weight:600}
 .topnav form{margin:0 0 0 8px}.topnav .who{color:var(--mut);font-size:13px;margin-left:8px}
@@ -1294,6 +1393,7 @@ border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 main{padding:20px 18px}.side{border-left:0;border-top:1px solid var(--line);padding:20px 18px}
 .side .gmini{display:none}h1.title{font-size:24px}
 .msearch{display:block;margin:0 0 12px}
+.qs .s,.qs a.all small{display:none}.qs a{padding:0 14px}.qs .r{height:44px}
 .tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;left:0;right:0;bottom:0;background:var(--card);
 border-top:1px solid var(--line);z-index:6}
 .tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 0 calc(14px + env(safe-area-inset-bottom));position:relative;touch-action:manipulation;font-size:11px;color:var(--mut)}
@@ -1420,6 +1520,13 @@ def _plain(text: str) -> str:
     text = re.sub(r"(?m)^\s*(?:[-*+]|\d+\.)\s+", "", text)  # 목록 기호
     text = re.sub(r"[#>*`]+", "", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _around(text: str, q: str, size: int = 140) -> str:
+    """긴 줄은 검색어가 처음 나온 자리 언저리만 남긴다."""
+    at = min((p for p in (text.lower().find(w) for w in q.lower().split()) if p >= 0), default=0)
+    start = at - 12 if at > 30 else 0
+    return ("…" if start else "") + text[start:start + size]
 
 
 def _when(v: str) -> str:
@@ -1917,6 +2024,23 @@ class Viewer:
     def _respond(self, title: str, body: str, user, request: Request, status: int = 200) -> Response:
         """간단한 안내 화면(오류·없는 노트)."""
         return self._shell(request, user, title, f'<div class="inner">{body}</div>', status=status)
+
+    async def find(self, request: Request) -> Response:
+        """검색창 미리보기(5건). 비밀 노트는 넣지 않는다: 치는 동안 제목이 화면에 드러나지 않게 검색 결과 화면에서만 보인다."""
+        headers = {"Cache-Control": "no-store"}
+        user = self.r._user(request)
+        if not user:
+            return JSONResponse({"error": "login"}, status_code=401, headers=headers)
+        vault = self.r.vault_for(user)
+        vault.maybe_sync()
+        q = request.query_params.get("q", "").strip()[:200]
+        total, found = vault.index.peek(q) if q else (0, [])
+        items = []
+        for h, line in found:
+            kind = KIND_KO.get(h.type or "", "") or FOLDER_KO.get(h.path.split("/", 1)[0], "")
+            items.append({"title": h.title, "url": note_url(vault, h.path), "line": _around(_plain(line) or _plain(h.summary), q),
+                          "kind": " · ".join(x for x in (f"#{h.number}" if h.number else "", kind) if x)})
+        return JSONResponse({"total": total, "items": items}, headers=headers)
 
     # --- 목록 ---
     async def index(self, request: Request) -> Response:
@@ -3206,7 +3330,7 @@ class Viewer:
                         headers={"Cache-Control": "max-age=86400"})
 
     def mount(self, server) -> None:
-        for path, fn in (("/notes", self.index), ("/notes/folder", self.folder), ("/notes/open", self.open_title),
+        for path, fn in (("/notes", self.index), ("/notes/find", self.find), ("/notes/folder", self.folder), ("/notes/open", self.open_title),
                          ("/notes/view", self.view_legacy), ("/notes/n/{ref}", self.view), ("/notes/settings", self.settings), ("/notes/avatar", self.avatar), ("/notes/secret", self.secret), ("/notes/graph", self.graph),
                          ("/notes/manifest.webmanifest", self.manifest), ("/notes/app.js", self.app_js),
                          ("/notes/viewer.js", self.viewer_js), ("/notes/file", self.file), ("/notes/sw.js", self.sw_js),
