@@ -1,0 +1,13 @@
+label: 절차
+kind: 지식
+type: howto
+modes: [업무]
+when: 다음에도 그대로 따라 할 업무 작업
+not_when: 한 번만 한 작업은 issue(요청·장애)의 경과. 생활 속 방법은 method(방법)
+title: 대상 + 작업
+title_example: DB 이관 절차
+sections:
+  - {name: 사전 조건, required: true, guide: 시작하기 전에 갖춰야 할 것}
+  - {name: 절차, required: true, guide: 한 단계에 한 동작. 명령과 예상 결과를 함께}
+  - {name: 확인 방법, required: true, guide: 잘 됐는지 보는 방법}
+  - {name: 되돌리기, required: true, guide: 실패했을 때 원래대로 돌리는 순서}

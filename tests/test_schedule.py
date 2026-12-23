@@ -23,10 +23,15 @@ def test_task_create_defaults_and_customer_from_project(vault, full):
     assert props["date"] == date(2026, 12, 10)  # 따옴표 없는 YAML 날짜로 저장
 
 
-def test_task_needs_date_or_due_and_valid_state(vault, full):
+def test_task_dates_are_optional_but_checked(vault, full):
     with pytest.raises(Problems) as e:
-        vault.create(full, type="task", title="날짜 없는 일", properties={"state": "later"}, sections={"내용": "x"})
-    assert {"missing_property", "bad_property"} <= codes(e.value)
+        vault.create(full, type="task", title="잘못된 상태", properties={"state": "later"}, sections={"내용": "x"})
+    assert codes(e.value) == {"bad_property"}
+    vault.create(full, type="task", title="날짜 없는 일", sections={"내용": "x"})
+    s = vault.schedule(range="today")
+    assert [x["title"] for x in s["undated"]] == ["날짜 없는 일"] and s["items"] == []
+    vault.update_task(full, task="날짜 없는 일", state="done")
+    assert "undated" not in vault.schedule(range="today")
     with pytest.raises(Problems) as e:
         vault.create(full, type="task", title="잘못된 날짜", properties={"date": "2026-13-01"}, sections={"내용": "x"})
     assert "bad_date" in codes(e.value)

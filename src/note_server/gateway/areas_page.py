@@ -97,13 +97,19 @@ def area_tree(vault, view, tree: list[dict], csrf: str, opt) -> str:
                  + ('<span class="chip past">지난 소속</span>' if x["state"] == "past" else "")
                  + ('<span class="chip star" title="기본 소속">★ 기본 소속</span>' if x["default"] else ""))
         cnt = f'노트 {x["notes"]}' + (f' · 하위 포함 {x["notes_with_children"]}' if x["notes_with_children"] != x["notes"] else "")
-        edit = ""
+        about = (f'<form method="post" action="/notes/areas">{csrf}<input type="hidden" name="area" value="{e(name)}">'
+                 f'<label class="tiny">들어가는 것·들어가지 않는 것<textarea name="summary" rows="2" maxlength="300">{e(x["summary"] or "")}</textarea></label>'
+                 f'<label class="tiny">노트마다 함께 정리할 항목<input name="extras" maxlength="300" value="{e(x["extras"] or "")}" '
+                 'placeholder="예: 악보 위치, 연습 속도"></label>'
+                 '<div class="row"><button class="pri" name="action" value="describe">설명 저장</button></div>'
+                 '<p class="tiny">AI가 노트를 어느 영역에 넣을지, 무엇을 더 적을지 정할 때 봐요.</p></form>')
+        edit = f'<details class="aed"><summary>✎ 고치기</summary>{about}</details>'
         if not root:
             targets = "".join(opt(y, x["parent"] or "") for y in tree if y["name"].lower() not in below)
             into = "".join(opt(y) for y in tree if y["name"].lower() not in below)
             state_btn = ('<button class="gh" name="action" value="active">다시 지금 소속으로</button>' if x["state"] == "past"
                          else '<button class="gh" name="action" value="past">지난 소속으로 닫기</button>')
-            edit = (f'<details class="aed"><summary>✎ 고치기</summary>'
+            edit = (f'<details class="aed"><summary>✎ 고치기</summary>{about}'
                     f'<form method="post" action="/notes/areas">{csrf}<input type="hidden" name="area" value="{e(name)}">'
                     f'<div class="row"><input name="to" value="{e(name)}" maxlength="80" aria-label="새 이름">'
                     '<button class="pri" name="action" value="rename">이름 바꾸기</button></div>'
@@ -126,7 +132,7 @@ def area_tree(vault, view, tree: list[dict], csrf: str, opt) -> str:
             '<input type="hidden" name="action" value="move"><input type="hidden" name="area">'
             '<input type="hidden" name="target"></form>'
             '<p class="tiny">★ 기본 소속: AI가 영역을 정할 단서가 없는 업무 노트를 여기에 넣고 "영역 추정"으로 알려 줘요. '
-            '고객사·프로젝트에 단 영역은 거기 딸린 일지·회의록·일정이 따라가요.</p></div>')
+            '고객사·프로젝트에 단 영역은 거기 딸린 기록·일정이 따라가요.</p></div>')
 
 
 # 영역 나무 끌어 옮기기. 포인터 이벤트라 마우스·터치 둘 다 된다. 자기 자신·자기 하위·지금 상위에는 놓을 수 없다.
@@ -226,6 +232,9 @@ class AreasPage:
         if action == "move":
             r = vault.move_area(who, str(form.get("area", "")), str(form.get("target", "")))
             return f"옮김: {r['area']}"
+        if action == "describe":
+            r = vault.describe_area(who, str(form.get("area", "")), str(form.get("summary", "")), str(form.get("extras", "")))
+            return f"설명 저장: {r['area']}"
         if action == "merge":
             r = vault.merge_area(who, str(form.get("area", "")), str(form.get("into") or form.get("target", "")))
             return f"합침: → {r['into']} (노트 {r['notes_updated']}개 옮김)"

@@ -1,6 +1,6 @@
 """일정 페이지 (/schedule). 사람만 쓴다. 로그인은 승인 화면과 같다(검토자 계정).
 
-보기: 월간(달력 + 업무 진행판), 주간, 일간, 칸반(업무 진행판). 화면 틀은 노트 보기와 같다.
+보기: 월간(달력 + 진행판), 주간, 일간, 칸반(진행판). 화면 틀은 노트 보기와 같다.
 버튼으로 완료·진행 중·보류·할 일로 되돌리기·하루/일주일 미루기를 한다. 칸반은 카드를 끌어 옮길 수도 있다.
 바꾼 내용은 일정 노트의 '진행 기록'에 남고, git 커밋 작성자는 로그인한 사람이다.
 """
@@ -15,6 +15,7 @@ from starlette.datastructures import QueryParams
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
+from ..core.areas import PERSONAL, WORK
 from ..core.errors import NoteError, Problems
 from ..core.schema import CUSTOMERS, DUE_BASIS_KO, PRIORITY_KO, PROJECTS, TASK_PRIORITIES
 from ..core.schedule_settings import country_name, supported_countries
@@ -68,8 +69,13 @@ def _when(it: dict) -> str:
     return " · ".join(parts)
 
 
+def _me(it: dict) -> bool:
+    """개인 영역의 일정인가."""
+    return (it.get("area") or "").split("/", 1)[0] == PERSONAL
+
+
 def _cls(it: dict) -> str:
-    return "late" if it.get("overdue") else it["state"]
+    return ("late" if it.get("overdue") else it["state"]) + (" me" if _me(it) else "")
 
 
 class _Filtered:
@@ -159,7 +165,7 @@ class SchedulePage:
 
     def _actions(self, it: dict, sid: str, back: str, *, compact: bool = False) -> str:
         st = it["state"]
-        keys = [a for a in ACTIONS if a != st and not (a == "todo" and st == "todo")]
+        keys = [a for a in ACTIONS if a != st and (_span(it) or not a.startswith("later"))]  # 날짜가 없으면 미룰 것도 없다
         if st == "done":
             keys = ["todo"]
         btns = "".join(f'<button class="{"pri" if a == "done" else "gh"}" name="action" value="{a}">{ACTIONS[a]}</button>'
@@ -185,7 +191,7 @@ class SchedulePage:
 
     def _tags(self, it: dict) -> str:
         """구분·중요도·추정 표시."""
-        out = ""
+        out = '<span class="pill me">개인</span>' if _me(it) else ""
         cat = it.get("category")
         if cat:
             c = self._colors.get(cat) or "#8a948f"
@@ -198,7 +204,7 @@ class SchedulePage:
         return out
 
     def _meta(self, it: dict) -> str:
-        bits = [it.get("number") and f"#{it['number']}", _when(it),
+        bits = [it.get("number") and f"#{it['number']}", _when(it) or "날짜 없음",
                 it.get("internal_due") and f"내부 마감 {_md(it['internal_due'])}",
                 it.get("owner") and f"담당 {it['owner']}", it.get("customer"), it.get("project")]
         return html.escape(" · ".join(str(x) for x in bits if x))
@@ -222,7 +228,7 @@ class SchedulePage:
         data = vault.schedule(start=(today - timedelta(days=365)).isoformat(),
                               end=(today + timedelta(days=365)).isoformat(), include_done=True)
         seen, items = set(), []
-        for it in [*data.get("overdue", []), *data["items"]]:
+        for it in [*data.get("overdue", []), *data["items"], *data.get("undated", [])]:
             if it["path"] not in seen:
                 seen.add(it["path"])
                 items.append(it)
@@ -230,7 +236,8 @@ class SchedulePage:
         for it in items:
             if it["state"] == "done":
                 sp = _span(it)
-                if not sp or sp[1] < today - timedelta(days=7):
+                last = sp[1] if sp else _d(it.get("completed"))
+                if not last or last < today - timedelta(days=7):
                     continue
             lanes.setdefault(it["state"], []).append(it)
         out = []
@@ -383,11 +390,12 @@ class SchedulePage:
             title = f"{anchor.month}월 {anchor.day}일 ({WD[anchor.weekday()]})"
             prev, nxt = anchor - timedelta(days=1), anchor + timedelta(days=1)
         else:
-            title, prev, nxt = "업무 진행판", None, None
+            title, prev, nxt = "진행판", None, None
 
         late = vault.schedule(range="overdue")["items"]
-        open_n = len(vault.schedule(start=(today - timedelta(days=365)).isoformat(),
-                                    end=(today + timedelta(days=365)).isoformat())["items"])
+        around = vault.schedule(start=(today - timedelta(days=365)).isoformat(), end=(today + timedelta(days=365)).isoformat())
+        undated = around.get("undated", [])
+        open_n = len(around["items"]) + len(undated)
 
         seg = "".join(f'<a class="{"on" if k == view else ""}" href="/schedule?view={k}&amp;d={anchor}{fq}" '
                       f'data-key="Ctrl+Alt+{i}">{v}</a>' for i, (k, v) in enumerate(VIEWS.items(), 1))
@@ -403,7 +411,14 @@ class SchedulePage:
             f'{"\u2003" * x["depth"]}{html.escape(x["name"])}</option>' for x in aview.tree())
         copts = '<option value="">모든 고객사</option>' + "".join(
             f'<option{" selected" if c == cust else ""}>{html.escape(c)}</option>' for c in sorted(custs))
-        filt = (f'<form class="sfilter" method="get" action="/schedule"><input type="hidden" name="view" value="{view}">'
+        root = aview.root_of(area) if area else ""
+        rest = {k: v for k, v in fparams.items() if k != "area"}
+        who = "".join(
+            f'<a class="{"on" if root == a else ""}" href="/schedule?{html.escape(urlencode({"view": view, "d": anchor.isoformat(), **rest, **({"area": a} if a else {})}))}">'
+            f'{label}</a>' for a, label in (("", "전체"), (PERSONAL, "개인"), (WORK, "업무")))
+        who = (f'<div class="whobar"><div class="seg" role="group" aria-label="개인·업무">{who}</div>'
+               '<span class="key"><i class="k-work"></i>업무<i class="k-me"></i>개인</span></div>')
+        filt = (f'{who}<form class="sfilter" method="get" action="/schedule"><input type="hidden" name="view" value="{view}">'
                 f'<input type="hidden" name="d" value="{anchor}"><select name="area" aria-label="영역">{aopts}</select>'
                 + (f'<select name="cust" aria-label="고객사">{copts}</select>' if custs else "")
                 + f'<select name="cat" aria-label="구분">{opts}</select>'
@@ -420,9 +435,13 @@ class SchedulePage:
             rows = "".join(self._row(i, sid, back) for i in late[:20])
             lateblk = (f'<details class="lateblk"{" open" if view == "day" else ""}><summary>기한 지남 {len(late)}건</summary>'
                        f'<div class="inner">{rows}</div></details>')
+        if undated and view in ("week", "day"):  # 월간·칸반에서는 진행판에 함께 나온다
+            rows = "".join(self._row(i, sid, back) for i in undated[:50])
+            lateblk += (f'<details class="lateblk nodate"><summary>날짜 없는 할 일 {len(undated)}건</summary>'
+                        f'<div class="inner">{rows}</div></details>')
         if view == "month":
             body = (self._month(vault, anchor, today)
-                    + '<h2 class="sec board-h">업무 진행판</h2>' + self._board(vault, today, sid, back))
+                    + '<h2 class="sec board-h">진행판</h2>' + self._board(vault, today, sid, back))
         elif view == "week":
             body = self._week(vault, anchor, today, sid, back)
         elif view == "day":
@@ -547,7 +566,7 @@ class SchedulePage:
                 + title
                 + '<h3 class="sec">일정</h3>'
                 + row("시작", f'<input type="date" name="date_d" value="{sd}"><input type="time" name="date_t" value="{stt}">',
-                      "약속·작업일. 기한만 있는 할 일이면 비워 두세요.")
+                      "약속·작업일. 시작과 기한을 모두 비우면 날짜 없는 할 일이 돼요.")
                 + row("끝", f'<input type="date" name="end_d" value="{ed}">', "여러 날에 걸칠 때")
                 + row("기한", f'<input type="date" name="due_d" value="{dd}"><input type="time" name="due_t" value="{dt}">')
                 + row("내부 마감", f'<input type="date" name="internal_due" value="{idd}">', "내부 취합 마감")

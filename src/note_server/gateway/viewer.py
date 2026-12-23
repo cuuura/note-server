@@ -21,6 +21,7 @@ import re
 import threading
 import time
 from collections import deque
+from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,6 +57,7 @@ from ..core.schema import (
     SEALED_FOLDERS,
 )
 from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, Shares
+from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import _split
@@ -70,7 +72,7 @@ from .review import BRAND_ICON as ICON
 _WIKI = re.compile(r"(!?)\[\[([^\]|#\n]{1,300})(#[^\]|\n]{0,300})?(?:\|([^\]\n]{1,300}))?\]\]")
 FOLDERS = [
     (AREAS, "영역"), (NOTES, "노트"), (CONCEPTS, "개념"), (PROJECTS, "프로젝트"), (CUSTOMERS, "고객사"), (HUBS, "허브"),
-    (LOGS, "일지"), (SCHEDULE, "일정"), (INBOX, "수집함"), (META, "관리"),
+    (LOGS, "기록"), (SCHEDULE, "일정"), (INBOX, "수집함"), (META, "관리"),
 ]
 FOLDER_KO = dict(FOLDERS)
 STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집", "done": "정리됨",
@@ -79,7 +81,7 @@ STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내
 
 # 그래프 표시 항목: 키 → (그 폴더, 이름). 폴더가 없으면 노트 종류가 아닌 선·점 종류.
 GRAPH_FILTERS = {
-    "log": (LOGS, "일지"), "task": (SCHEDULE, "일정"), "inbox": (INBOX, "수집함"), "meta": (META, "관리 노트"),
+    "log": (LOGS, "기록"), "task": (SCHEDULE, "일정"), "inbox": (INBOX, "수집함"), "meta": (META, "관리 노트"),
     "source": ("", "출처(원본) 링크"), "missing": ("", "아직 없는 노트"), "orphan": ("", "연결 없는 노트"),
 }
 GRAPH_DEFAULT = frozenset({"log", "task", "missing", "orphan"})
@@ -92,6 +94,10 @@ KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 �
 # 노트 목록 '고객사·프로젝트로 묶기'에서 '지정 안 됨'에 넣을 종류. 허브·개념·사람·참고 자료·영역처럼
 # 고객사·프로젝트보다 위에 있어 소속될 필요가 없는 노트(일정 포함)는 빈 칸이어도 넣지 않는다(2026-12-21 사용자 요청).
 BELONGS = {"customer": {"project", "entity"}, "project": {"log", "meeting"}}
+# 노트 목록의 모드. 노트는 영역에 따라 개인·업무로 나뉘고, 영역이 없는 노트는 업무로 본다.
+MODES = {"personal": "개인", "work": "업무"}
+MODE_COOKIE = "note_mode"
+MORE_KIND = "그 밖"  # 다섯 종류에 들지 않는 노트(수집함·영역)
 # 그래프 점 색 묶음(CSS 클래스 g-<묶음>)
 FOLDER_GROUP = {AREAS: "hub", NOTES: "note", CONCEPTS: "note", PROJECTS: "project", CUSTOMERS: "customer", HUBS: "hub",
                 LOGS: "log", SCHEDULE: "task", INBOX: "inbox", META: "inbox"}
@@ -102,7 +108,9 @@ SHORTCUTS = [
     ("일정", "Alt", "S"), ("승인", "Alt", "R"), ("알림", "Alt", "A"), ("계정 메뉴(설정·점검·로그아웃)", "Alt", ","),
     ("일정: 월간·주간·일간·칸반", "Ctrl", "Alt", "1~4"), ("일정: 이전·다음", "Ctrl", "Alt", "← →"),
     ("일정: 오늘", "Ctrl", "Alt", "0"), ("일정 추가", "Alt", "T"),
-    ("노트 목록: 폴더·종류·고객사·프로젝트", "Ctrl", "Alt", "F·T·C·P"),
+    ("노트 목록: 개인·업무", "Alt", "1·2"),
+    ("업무 목록: 폴더·종류·고객사·프로젝트", "Ctrl", "Alt", "F·T·C·P"),
+    ("개인 목록: 날짜·종류·주제·사람", "Ctrl", "Alt", "D·T·S·U"),
     ("승인 화면: 의견 칸", "Alt", "C"), ("승인 화면: 의견 남기기", "Ctrl", "Enter"), ("승인 화면: 승인", "Ctrl", "Alt", "A"),
     ("노트 편집", "Ctrl", "E"), ("편집 화면: 저장", "Ctrl", "S"),
     ("새로 넣기 창: 넣기", "Ctrl", "Enter"), ("새로 넣기 창: 파일 넣기", "Ctrl", "Alt", "U"),
@@ -223,13 +231,17 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') document.querySelectorAll('details.umenu[open]').forEach(d => { d.open = false; });
 });
-// 왼쪽 목록의 묶는 기준(폴더·종류·고객사·프로젝트)을 기억한다
+// 왼쪽 목록의 묶는 기준을 모드(개인·업무)마다 기억한다. 휴대폰 첫 화면에서는 누른 기준의 목록만 펼치고, 다시 누르면 접는다.
 (function () {
   const rs = document.querySelectorAll('input.tvr');
   if (!rs.length) return;
-  let saved = null; try { saved = localStorage.getItem('tree-view'); } catch (e) {}
+  const tree = rs[0].closest('.tree'), key = tree.dataset.mode === 'personal' ? 'tree-view-personal' : 'tree-view';
+  let saved = null; try { saved = localStorage.getItem(key); } catch (e) {}
   if (saved) { const r = document.getElementById(saved); if (r) r.checked = true; }
-  rs.forEach(r => r.addEventListener('change', () => { try { localStorage.setItem('tree-view', r.id); } catch (e) {} }));
+  rs.forEach(r => r.addEventListener('change', () => {
+    tree.classList.add('open'); try { localStorage.setItem(key, r.id); } catch (e) {} }));
+  tree.querySelectorAll('.tswitch label').forEach(l => l.addEventListener('click', () => {
+    if (document.getElementById(l.htmlFor).checked) tree.classList.toggle('open'); }));
 })();
 // 고르기 칸(일정 편집의 프로젝트): 글자를 넣으면 목록을 거르고, 설정에 따라 고객사별로 묶어 보인다.
 // 데이터: <script type="application/json" id="..."> {items:[{t:제목, c:[고객사]}], group:true|false}
@@ -1084,6 +1096,11 @@ text-overflow:ellipsis;border-left:3px solid #6f8fb8;background:#e8eef7;color:#1
 .ev.late{border-color:#c2410c;background:#fde7e4;color:#8f1d12}
 @media (prefers-color-scheme:dark){.ev{background:#1f2b3a;color:#b9cde6}.ev.doing{background:#3a2f16;color:#f0cf8a}
 .ev.late{background:#3a1d19;color:#f4a596}}
+.ev.me.todo{border-color:#8a6fc0;background:#efe9f8;color:#46307a}.pill.me{background:#efe9f8;color:#46307a}
+@media (prefers-color-scheme:dark){.ev.me.todo,.pill.me{background:#2e2640;color:#d3c4f0}}
+.whobar{display:flex;gap:16px;align-items:center;margin:0 0 12px}.whobar .key{font-size:13px;color:var(--mut)}
+.key i{display:inline-block;width:10px;height:10px;border-radius:3px;margin:0 5px 0 0;background:#6f8fb8}.key i.k-me{background:#8a6fc0;margin-left:12px}
+.dot.me.todo{background:#8a6fc0}.lateblk.nodate{background:var(--card);border-color:var(--line)}.lateblk.nodate summary{color:var(--fg)}
 .more{font-size:12px;color:var(--mut);padding:0 6px}
 .dots{display:none}.dot{display:inline-block;width:6px;height:6px;border-radius:99px;background:#6f8fb8;margin:0 1px}
 .dot.doing{background:#d08a1c}.dot.hold{background:#9aa29e}.dot.done{background:#7fb89c}.dot.late{background:#c2410c}
@@ -1374,9 +1391,15 @@ kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-bottom-
 .tswitch{display:grid;grid-template-columns:repeat(4,1fr);background:var(--soft);border-radius:8px;padding:3px;margin:0 2px 12px;gap:2px}
 .tswitch label{text-align:center;font-size:12px;padding:5px 0;border-radius:6px;color:var(--mut);cursor:pointer}
 .tswitch label:hover{color:var(--fg)}
-.tp{display:none}#tv-f:checked~.tp-f,#tv-t:checked~.tp-t,#tv-c:checked~.tp-c,#tv-p:checked~.tp-p{display:block}
-#tv-f:checked~.tswitch label[for=tv-f],#tv-t:checked~.tswitch label[for=tv-t],#tv-c:checked~.tswitch label[for=tv-c],
-#tv-p:checked~.tswitch label[for=tv-p]{background:var(--card);color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.mode{display:grid;grid-template-columns:1fr 1fr;background:var(--soft);border-radius:10px;padding:3px;margin:0 2px 10px;gap:2px}
+.tree .mode a{display:block;margin:0;text-align:center;padding:7px 0;border-radius:8px;color:var(--mut);font-weight:500}
+.tree .mode a.on{background:var(--acc);color:var(--acc-fg);font-weight:600}
+.box{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:0 0 22px}
+.up{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:11px 16px;color:var(--fg);border-top:1px solid var(--line)}
+.up:first-child{border-top:0}.up:hover{background:var(--soft);text-decoration:none}.up time{color:var(--mut);font-size:13px}
+.moreline{display:flex;justify-content:space-between;align-items:center;min-height:48px;padding:0 16px;border:1px dashed var(--line);border-radius:12px;font-weight:500;margin-top:16px}
+.tp{display:none}#tv-f:checked~.tp-f,#tv-t:checked~.tp-t,#tv-c:checked~.tp-c,#tv-p:checked~.tp-p,#tv-d:checked~.tp-d,#tv-s:checked~.tp-s,#tv-u:checked~.tp-u{display:block}
+#tv-f:checked~.tswitch label[for=tv-f],#tv-t:checked~.tswitch label[for=tv-t],#tv-c:checked~.tswitch label[for=tv-c],#tv-p:checked~.tswitch label[for=tv-p],#tv-d:checked~.tswitch label[for=tv-d],#tv-s:checked~.tswitch label[for=tv-s],#tv-u:checked~.tswitch label[for=tv-u]{background:var(--card);color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
 .tvr:focus-visible~.tswitch{outline:2px solid var(--acc);outline-offset:2px}
 .tree details.rest>summary{color:var(--mut)}
 .mhead,.tabs,.msearch{display:none}
@@ -1390,6 +1413,11 @@ border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 .mhead .mt{flex:1;min-width:0}.mhead .mt small{display:block;font-size:12px;color:var(--mut);line-height:1.3}
 .mhead .mt b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4}
 .wrap{display:block;min-height:0;padding-bottom:76px}.tree{display:none}
+.tree.home{display:block;background:none;border:0;padding:16px 18px 0;overflow:visible}.tree.home+main{padding-top:12px}
+.tree.home .mode a{padding:9px 0}.tree.home .tswitch{margin-bottom:0}.tree.home .tswitch label{padding:8px 0;font-size:13px}
+.tree.home .note,.tree.home:not(.open) .tp{display:none!important}.tree.home .tp{padding-top:8px}.tree.home .tp a,.tree.home .tp summary{padding:9px 8px}
+.tree.home:not(.open) .tswitch label{background:none!important;color:var(--mut)!important;font-weight:400!important;box-shadow:none!important}
+.up{grid-template-columns:84px minmax(0,1fr) auto;padding:11px 12px}
 main{padding:20px 18px}.side{border-left:0;border-top:1px solid var(--line);padding:20px 18px}
 .side .gmini{display:none}h1.title{font-size:24px}
 .msearch{display:block;margin:0 0 12px}
@@ -1475,6 +1503,8 @@ padding:8px 12px 3px!important;position:sticky;top:-4px;background:var(--card)}.
 .atree .aed>summary::-webkit-details-marker{display:none}.atree .aed[open]{flex-basis:100%;min-width:0;max-width:100%}.atree .aed form{box-sizing:border-box;max-width:100%}.atree .aed select{max-width:100%;min-width:0}.atree .ar{min-width:0}.atree .aed[open]>summary{color:var(--acc)}
 .atree .aed form{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:6px}.atree .aed .row{margin:0 0 8px}
 .atree .aed input[name=to]{flex:1 1 200px;min-width:0}
+.atree .aed form+form{margin-top:8px}.atree .aed textarea,.atree .aed input[name=extras]{display:block;width:100%;box-sizing:border-box;margin:4px 0 8px;font:inherit;font-size:14px}
+.atree .aed textarea{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--card);color:var(--fg)}
 .aghost{position:fixed;z-index:99;pointer-events:none;background:var(--card);border:1px solid var(--acc);border-radius:8px;
 padding:4px 10px;font-weight:600;box-shadow:0 6px 20px #0003}body.adragging{user-select:none;cursor:grabbing}
 .atree .an.root>.ar{background:var(--soft)}
@@ -1500,7 +1530,8 @@ PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "
            "condition": "마감 조건", "done_check": "완료 확인 문구", "due_basis": "마감 근거", "estimated": "추정 기한",
            "number": "번호", "completed": "완료 시각", "remind": "알림",
            "created_by": "만든이", "updated_by": "고친이", "area": "영역", "parent": "상위 영역", "kind": "영역 종류",
-           "summary": "요약"}
+           "summary": "요약", "people": "함께한 사람", "extras": "덧붙이는 항목", "form": "틀", "applies_to": "적용 대상",
+           "period": "기간", "credentials": "접속 정보", "replaced_by": "대신 볼 노트"}
 # 일정 속성 값의 한국어 표시
 TASK_VALUE_KO = {
     "state": {"todo": "할 일", "doing": "진행 중", "done": "끝남", "hold": "보류"},
@@ -1597,15 +1628,15 @@ def _outline(rendered: str) -> tuple[str, list[tuple[int, str, str]]]:
     return _HEAD.sub(rep, rendered), toc
 
 
-def _status_ko(st: str | None, typ: str | None) -> str:
-    """상태 표시 글자. 일정은 승인 대상이 아니라서 '초안'이라고 하지 않는다(승인 대기로 오해한다)."""
-    if typ == "task" and st == "draft":
+def _status_ko(st: str | None, needs: bool) -> str:
+    """상태 표시 글자. 승인 대상이 아닌 노트(일정, 개인 메모·기록·대상)는 '초안'이라고 하지 않는다(승인 대기로 오해한다)."""
+    if st == "draft" and not needs:
         return ""
     return STATUS_KO.get(st or "", "")
 
 
-def _pill_status(st: str | None, typ: str | None) -> str:
-    label = _status_ko(st, typ)
+def _pill_status(st: str | None, needs: bool) -> str:
+    label = _status_ko(st, needs)
     return f'<span class="pill {html.escape(st or "")}">{label}</span>' if label else ""
 
 
@@ -1831,9 +1862,41 @@ class Viewer:
         kind.href = href  # type: ignore[attr-defined]
         return kind
 
-    def _tree(self, vault, current: str = "", folder: str = "") -> str:
-        """폴더 트리. 지금 보는 노트(또는 폴더)가 든 폴더만 펼친다."""
-        items = [it for it in vault.index.list() if not _tucked(it) or it["path"] == current]
+    @staticmethod
+    def _mode(request: Request) -> str:
+        """지금 모드(personal·work). 버튼을 누르면 주소의 mode로 오고, 그다음은 쿠키에 남은 값. 처음엔 업무."""
+        for m in (request.query_params.get("mode"), request.cookies.get(MODE_COOKIE)):
+            if m in MODES:
+                return m
+        return "work"
+
+    @staticmethod
+    def _mode_of(vault, path: str) -> str:
+        return "personal" if vault.areas().is_personal(path) else "work"
+
+    def _in_mode(self, vault, mode: str, rows: list[dict]) -> list[dict]:
+        return [r for r in rows if self._mode_of(vault, r["path"]) == mode]
+
+    def _tree(self, vault, mode: str, current: str = "", folder: str = "", home: bool = False) -> str:
+        """왼쪽 목록: 개인 | 업무 버튼, 묶는 기준 버튼, 그 기준으로 묶은 노트."""
+        if mode == "personal":
+            views = self._personal_groupings(vault, current)
+        else:
+            views = [("f", "폴더", self._folders(vault, current, folder)), *self._groupings(vault, current)]
+        switch = "".join(f'<a href="/notes?mode={k}" data-key="Alt+{i}"{" class=on aria-current=true" if k == mode else ""}>{v}</a>'
+                         for i, (k, v) in enumerate(MODES.items(), 1))
+        radios = "".join(f'<input type="radio" name="tv" id="tv-{k}" class="tvr"{" checked" if i == 0 else ""}>'
+                         for i, (k, _, _) in enumerate(views))
+        labels = "".join(f'<label for="tv-{k}" data-key="Ctrl+Alt+{k.upper()}">{lbl}</label>' for k, lbl, _ in views)
+        panels = "".join(f'<div class="tp tp-{k}">{inner}</div>' for k, _, inner in views)
+        return (f'<nav aria-label="노트 목록" class="tree{" home" if home else ""}" data-mode="{mode}">'
+                f'<div class="mode" role="group" aria-label="개인·업무">{switch}</div>{radios}'
+                f'<div class="tswitch" role="group" aria-label="묶는 기준">{labels}</div>{panels}'
+                '<p class="note">자물쇠 링크는 비밀 노트예요. 누르면 열리고, 기기에 사본은 남지 않아요.</p></nav>')
+
+    def _folders(self, vault, current: str, folder: str) -> str:
+        """폴더 트리(업무). 지금 보는 노트(또는 폴더)가 든 폴더만 펼친다."""
+        items = [it for it in self._in_mode(vault, "work", vault.index.list()) if not _tucked(it) or it["path"] == current]
         root: dict = {}
         for it in items:
             parts = it["path"].split("/")
@@ -1866,36 +1929,64 @@ class Viewer:
             body += render({name: node}, "", 0)
         if root.get(""):
             body += render({"": root[""]}, "", 0)
-        folders = body or "<p class=empty>노트가 없습니다.</p>"
-        views = [("f", "폴더", folders), *self._groupings(vault, current)]
-        radios = "".join(f'<input type="radio" name="tv" id="tv-{k}" class="tvr"{" checked" if k == "f" else ""}>'
-                         for k, _, _ in views)
-        labels = "".join(f'<label for="tv-{k}" data-key="Ctrl+Alt+{k.upper()}">{lbl}</label>' for k, lbl, _ in views)
-        panels = "".join(f'<div class="tp tp-{k}">{inner}</div>' for k, _, inner in views)
-        return (f'<nav aria-label="노트 목록" class="tree">{radios}<div class="tswitch" role="group" aria-label="묶는 기준">'
-                f'{labels}</div>{panels}'
-                '<p class="note">자물쇠 링크는 비밀 노트예요. 누르면 열리고, 기기에 사본은 남지 않아요.</p></nav>')
+        return body or "<p class=empty>노트가 없습니다.</p>"
+
+    @staticmethod
+    def _groups(vault, current: str, pairs: list[tuple[str, list[dict]]], rest: list[dict] = (), rest_label: str = "",
+                key=lambda x: x["title"], newest: bool = False) -> str:
+        """묶음 이름과 노트 목록 → 접었다 펴는 목록. 지금 보는 노트가 든 묶음만 펼친다."""
+        out = []
+        for label, items, cls in [*((la, it, "") for la, it in pairs), *([(rest_label, rest, ' class="rest"')] if rest else [])]:
+            links = "".join(
+                f'<a{" class=cur aria-current=page" if it["path"] == current else ""} href="{note_url(vault, it["path"])}">'
+                f'{html.escape(it["title"])}</a>' for it in sorted(items, key=key, reverse=newest))
+            is_open = any(i["path"] == current for i in items)
+            out.append(f'<details{cls}{" open" if is_open else ""}><summary><span>{html.escape(label)}</span>'
+                       f'<span class="n">{len(items)}</span></summary>{links}</details>')
+        return "".join(out) or '<p class="empty">아직 없어요.</p>'
+
+    def _personal_groupings(self, vault, current: str) -> list[tuple[str, str, str]]:
+        """개인 노트를 묶는 기준: 날짜(달), 종류(다섯 가지), 주제(묶음 노트나 영역), 사람."""
+        rows = [r for r in self._in_mode(vault, "personal", vault.index.link_rows()) if not _tucked(r) or r["path"] == current]
+        view = vault.areas()
+        months: dict[str, list[dict]] = {}
+        kinds: dict[str, list[dict]] = {}
+        topics: dict[str, list[dict]] = {}
+        people: dict[str, list[dict]] = {}
+        persons = {r["title"].lower(): r["title"] for r in rows if r["type"] == "person"}
+        no_topic: list[dict] = []
+        for r in rows:
+            kinds.setdefault(TYPE_KIND.get(r["type"] or "", MORE_KIND), []).append(r)
+            if r["type"] == "area":
+                continue  # 영역 노트는 분류 자체라 날짜·주제·사람으로 묶지 않는다
+            months.setdefault(r["date"][:7], []).append(r)
+            area = view.area_of(r["path"])
+            topic = [r["title"]] if r["type"] in ("group", "project") else r["project"]
+            if not topic and area and (n := view.node(area)) and n.parent:
+                topic = [area]
+            for t in dict.fromkeys(topic):
+                topics.setdefault(t, []).append(r)
+            if not topic:
+                no_topic.append(r)
+            who = [persons.get(p.lower(), p) for p in r["people"]] + [persons[x.lower()] for x in r["links"] if x.lower() in persons]
+            for p in dict.fromkeys(([r["title"]] if r["type"] == "person" else []) + who):
+                people.setdefault(p, []).append(r)
+
+        def month(k: str) -> str:
+            return f"{k[:4]}년 {int(k[5:7])}월" if re.fullmatch(r"\d{4}-\d{2}", k) else "날짜 없음"
+
+        def g(pairs, **kw):
+            return self._groups(vault, current, pairs, **kw)
+
+        return [("d", "날짜", g([(month(k), v) for k, v in sorted(months.items(), reverse=True)],
+                               key=lambda x: (x["date"], x["title"]), newest=True)),
+                ("t", "종류", g([(k, kinds[k]) for k in (*KINDS, MORE_KIND) if k in kinds])),
+                ("s", "주제", g(sorted(topics.items()), rest=no_topic, rest_label="주제 없음")),
+                ("u", "사람", g(sorted(people.items())))]
 
     def _groupings(self, vault, current: str) -> list[tuple[str, str, str]]:
-        """폴더 말고 다른 기준으로 묶은 목록: 종류(type), 고객사, 프로젝트."""
-        rows = [r for r in vault.index.link_rows() if not _tucked(r) or r["path"] == current]
-
-        def link(it: dict) -> str:
-            cur = ' class="cur" aria-current="page"' if it["path"] == current else ""
-            return f'<a{cur} href="{note_url(vault, it["path"])}">{html.escape(it["title"])}</a>'
-
-        def groups(pairs: list[tuple[str, list[dict]]], rest: list[dict], rest_label: str) -> str:
-            out = []
-            for label, items in pairs:
-                items = sorted(items, key=lambda x: x["title"])
-                is_open = any(i["path"] == current for i in items)
-                out.append(f'<details{" open" if is_open else ""}><summary><span>{html.escape(label)}</span>'
-                           f'<span class="n">{len(items)}</span></summary>{"".join(link(i) for i in items)}</details>')
-            if rest:
-                out.append(f'<details class="rest"{" open" if any(i["path"] == current for i in rest) else ""}>'
-                           f'<summary><span>{rest_label}</span><span class="n">{len(rest)}</span></summary>'
-                           + "".join(link(i) for i in sorted(rest, key=lambda x: x["title"])) + "</details>")
-            return "".join(out) or '<p class="empty">아직 없어요.</p>'
+        """업무 노트를 폴더 말고 다른 기준으로 묶은 목록: 종류(type), 고객사, 프로젝트."""
+        rows = [r for r in self._in_mode(vault, "work", vault.index.link_rows()) if not _tucked(r) or r["path"] == current]
 
         order = {k: i for i, k in enumerate(KIND_KO)}
         by_type: dict[str, list[dict]] = {}
@@ -1917,23 +2008,43 @@ class Viewer:
                     g.setdefault(t.lower(), []).append(r)
                     names.setdefault(t.lower(), t)
             pairs = [(names[k], v) for k, v in sorted(g.items(), key=lambda kv: kv[0])]
-            return groups(pairs, rest, "지정 안 됨")
+            return self._groups(vault, current, pairs, rest, "지정 안 됨")
 
-        return [("t", "종류", groups(types, [], "")), ("c", "고객사", by_link("customer", "customer")),
+        return [("t", "종류", self._groups(vault, current, types)), ("c", "고객사", by_link("customer", "customer")),
                 ("p", "프로젝트", by_link("project", "project"))]
 
-    @staticmethod
-    def _counts(vault) -> dict[str, int]:
-        """폴더별 노트 수. 정리된 수집함 노트는 세지 않는다."""
-        return {f: sum(1 for it in vault.index.list(folder=f) if not _tucked(it)) for f, _ in FOLDERS}
+    def _counts(self, vault) -> dict[str, int]:
+        """폴더별 업무 노트 수. 정리된 수집함 노트는 세지 않는다."""
+        out = dict.fromkeys(FOLDER_KO, 0)
+        for it in self._in_mode(vault, "work", vault.index.list()):
+            top = it["path"].split("/", 1)[0]
+            if top in out and not _tucked(it):
+                out[top] += 1
+        return out
+
+    def _kind_chips(self, vault, on: str = "") -> str:
+        """개인 노트의 종류별 건수 버튼."""
+        n: dict[str, int] = {}
+        for it in self._in_mode(vault, "personal", vault.index.list()):
+            if not _tucked(it):
+                k = TYPE_KIND.get(it["type"] or "", MORE_KIND)
+                n[k] = n.get(k, 0) + 1
+        return (f'<div class="chips"><a{"" if on else " class=on"} href="/notes?mode=personal">전체</a>' + "".join(
+            f'<a{" class=on" if k == on else ""} href="/notes/folder?k={quote(k)}">{k} {n[k]}</a>'
+            for k in KINDS if n.get(k)) + "</div>")
 
     def _card(self, d: dict, vault) -> str:
         kind = KIND_KO.get(d.get("type") or "", "")
         folder = FOLDER_KO.get(d["path"].split("/", 1)[0], "")
-        tiny = " · ".join(x for x in (f"#{d['number']}" if d.get("number") else "", kind or folder,
+        topic = ""
+        if self._mode_of(vault, d["path"]) == "personal":
+            k, view = TYPE_KIND.get(d.get("type") or "", ""), vault.areas()
+            kind = kind if kind in ("", k) or k == "할 일·일정" else f"{k} · {kind}" if k else kind
+            topic = view.path_of(view.area_of(d["path"])).partition("/")[2]
+        tiny = " · ".join(x for x in (f"#{d['number']}" if d.get("number") else "", kind or folder, topic,
                                       _day(d.get("updated") or "")) if x)
         return (f'<a class="card" href="{note_url(vault, d["path"])}"><div class="row">'
-                f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"), d.get("type"))}</div>'
+                f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"), vault.needs_approval(d["path"], d.get("type")))}</div>'
                 + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if _plain(d.get("summary") or "") else "")
                 + (f'<div class="tiny">{html.escape(tiny)}</div>' if tiny else "") + "</a>")
 
@@ -1966,7 +2077,7 @@ class Viewer:
 
     def _shell(self, request: Request, user, title: str, main: str, *, tab: str = "notes", left: str = "",
                right: str = "", mhead: str = "", status: int = 200, keep_copy: bool = True,
-               wrap: bool = True) -> HTMLResponse:
+               wrap: bool = True, mode: str = "") -> HTMLResponse:
         sid = request.cookies.get(COOKIE, "")
         vault = self.r.vault_for(user)
         try:
@@ -2019,7 +2130,11 @@ class Viewer:
         }
         if keep_copy and status == 200:
             headers["X-Note-Page"] = "1"  # 기기 사본으로 남겨도 되는 화면
-        return HTMLResponse(_stamp(page), status_code=status, headers=headers)
+        resp = HTMLResponse(_stamp(page), status_code=status, headers=headers)
+        if mode and request.cookies.get(MODE_COOKIE) != mode:
+            resp.set_cookie(MODE_COOKIE, mode, max_age=400 * 86400, path="/notes", httponly=True,
+                            secure=self.r.secure, samesite="lax")
+        return resp
 
     def _respond(self, title: str, body: str, user, request: Request, status: int = 200) -> Response:
         """간단한 안내 화면(오류·없는 노트)."""
@@ -2034,12 +2149,16 @@ class Viewer:
         vault = self.r.vault_for(user)
         vault.maybe_sync()
         q = request.query_params.get("q", "").strip()[:200]
-        total, found = vault.index.peek(q) if q else (0, [])
+        mode, view = self._mode(request), vault.areas()
+        # 지금 모드의 노트를 먼저, 다른 모드의 노트는 뒤에 그 이름을 붙여 보인다
+        total, found = vault.index.peek(q, last=lambda p: view.is_personal(p) != (mode == "personal")) if q else (0, [])
         items = []
         for h, line in found:
             kind = KIND_KO.get(h.type or "", "") or FOLDER_KO.get(h.path.split("/", 1)[0], "")
+            other = self._mode_of(vault, h.path)
+            other = "" if other == mode else MODES[other]
             items.append({"title": h.title, "url": note_url(vault, h.path), "line": _around(_plain(line) or _plain(h.summary), q),
-                          "kind": " · ".join(x for x in (f"#{h.number}" if h.number else "", kind) if x)})
+                          "kind": " · ".join(x for x in (f"#{h.number}" if h.number else "", kind, other) if x)})
         return JSONResponse({"total": total, "items": items}, headers=headers)
 
     # --- 목록 ---
@@ -2051,6 +2170,7 @@ class Viewer:
         vault.maybe_sync()
         q = request.query_params.get("q", "").strip()
         searching = bool(q) or request.query_params.get("s") == "1"
+        mode = self._mode(request)
         counts = self._counts(vault)
         chips = '<div class="chips"><a class="on" href="/notes">전체</a>' + "".join(
             f'<a href="/notes/folder?f={quote(f)}">{html.escape(label)} {counts[f]}</a>'
@@ -2059,7 +2179,15 @@ class Viewer:
                    f'<input type="search" name="q" value="{html.escape(q)}" placeholder="노트 검색" aria-label="노트 검색"'
                    f'{" autofocus" if searching and not q else ""}></form>')
         if q:
-            res = vault.search(q, limit=50)
+            personal = vault.areas().personal_paths()
+            work = {it["path"] for it in vault.index.list()} - personal
+            here, there = (personal, work) if mode == "personal" else (work, personal)
+            res = vault.search(q, limit=50, paths=here)
+            other = "work" if mode == "personal" else "personal"
+            n_other = vault.search(q, limit=51, paths=there)["count"]
+            more = (f'<a class="moreline" href="/notes?{html.escape(urlencode({"q": q, "mode": other}))}">'
+                    f'<span>{MODES[other]}에서 {"50건 이상" if n_other > 50 else f"{n_other}건"} 더 보기</span>'
+                    '<span aria-hidden="true">→</span></a>' if n_other else "")
             rows = "".join(self._card(d, vault) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
             secs = self._secret_search(user, q)
             sec_html = ""
@@ -2072,10 +2200,11 @@ class Viewer:
                                 + "".join(f'<div class="sm">{html.escape(h)}</div>' for h in r["hits"])
                                 + f'<div class="tiny">비밀 노트 · {r["kind"]}</div></a>'
                                 for r in secs) + '</section><h2 class="sub">노트</h2>')
-            main = (f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{res["count"] + len(secs)}건</small></h1>'
-                    f'{sec_html}{rows}</div>')
-            return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault))
-        recent = "".join(self._card(d, vault) for d in [d for d in vault.index.recent(60) if not _tucked(d)][:30]) or '<p class="empty">아직 노트가 없습니다.</p>'
+            main = (f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{MODES[mode]} {res["count"] + len(secs)}건</small></h1>'
+                    f'{sec_html}{rows}{more}</div>')
+            return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault, mode), mode=mode)
+        notes = [d for d in self._in_mode(vault, mode, vault.index.recent(5000)) if not _tucked(d)]
+        recent = "".join(self._card(d, vault) for d in notes[:30]) or '<p class="empty">아직 노트가 없습니다.</p>'
         drafts = vault.drafts()
         props = vault.pending_proposals()
         areq = vault.area_requests.pending()
@@ -2087,11 +2216,44 @@ class Viewer:
                   f'<a href="/review">승인하러 가기 →</a></div>' if waiting else "")
         stats = (f'<div class="stats"><div><b>{total}</b><span>전체 노트</span></div>'
                  f'<div><b>{counts.get(CUSTOMERS, 0)}</b><span>고객사</span></div>'
-                 f'<div><b>{counts.get(LOGS, 0)}</b><span>일지</span></div>'
+                 f'<div><b>{counts.get(LOGS, 0)}</b><span>기록</span></div>'
                  f'<div><b>{len(drafts) + len(props)}</b><span>승인 대기</span></div></div>')
+        if mode == "personal":
+            body = self._personal_home(vault, notes)
+            return self._shell(request, user, "노트", f'<div class="inner">{msearch}{banner}{body}</div>',
+                               tab="search" if searching else "notes", left=self._tree(vault, mode, home=not searching), mode=mode)
         lint = self._lint_line(vault)
         main = (f'<div class="inner">{msearch}{banner}{stats}{lint}{chips}<h2 class="sec">최근 노트</h2>{recent}</div>')
-        return self._shell(request, user, "노트", main, tab="search" if searching else "notes", left=self._tree(vault))
+        return self._shell(request, user, "노트", main, tab="search" if searching else "notes",
+                           left=self._tree(vault, mode, home=not searching), mode=mode)
+
+    def _personal_home(self, vault, notes: list[dict]) -> str:
+        """개인 첫 화면: 다가오는 일정, 종류 버튼, 최근 기록·메모·지식."""
+        e = html.escape
+        today = vault._now().date()
+        up = ""
+        if vault.areas().node(MODES["personal"]):
+            data = vault.schedule(start=today.isoformat(), end=(today + timedelta(days=30)).isoformat(), area=MODES["personal"])
+            rows = []
+            for it in data["items"][:5]:
+                w = str(it.get("date") or it.get("due") or "")
+                if it.get("date") and w[:10] < today.isoformat():
+                    w = str(it.get("due") or it.get("end") or "") or w
+                d, left = date.fromisoformat(w[:10]), (date.fromisoformat(w[:10]) - today).days
+                day = {0: "오늘", 1: "내일"}.get(left, f"{d.month}월 {d.day}일") if left >= 0 else "진행 중"
+                pill = f'<span class="pill">{e(it["category"])}</span>' if it.get("category") else ""
+                rows.append(f'<a class="up" href="{note_url(vault, it["path"])}"><time>{day}{" " + w[11:16] if len(w) > 10 else ""}</time>'
+                            f'<span>{e(it["title"])}</span>{pill}</a>')
+            if rows:
+                up = f'<h2 class="sec">다가오는 일정</h2><div class="box">{"".join(rows)}</div>'
+        out = [up, self._kind_chips(vault)]
+        for kind in ("기록", "메모", "지식"):
+            cards = "".join(self._card(d, vault) for d in [d for d in notes if TYPE_KIND.get(d["type"] or "") == kind][:8])
+            if cards:
+                out.append(f'<h2 class="sec">최근 {kind}</h2>{cards}')
+        if len(out) == 2:
+            out.append('<p class="empty">아직 개인 노트가 없어요. AI에게 "개인 메모로 남겨 줘"처럼 말하면 여기에 보여요.</p>')
+        return "".join(out)
 
     @staticmethod
     def _lint_line(vault) -> str:
@@ -2119,11 +2281,20 @@ class Viewer:
         if not user:
             return RedirectResponse("/notes", status_code=303)
         f = request.query_params.get("f", "")
+        kind = request.query_params.get("k", "")
+        if kind in KINDS:  # 개인 노트의 종류별 목록
+            vault = self.r.vault_for(user)
+            vault.maybe_sync()
+            items = [d for d in self._in_mode(vault, "personal", vault.index.recent(5000)) if TYPE_KIND.get(d["type"] or "") == kind]
+            rows = "".join(self._card(d, vault) for d in items[:500]) or '<p class="empty">노트가 없습니다.</p>'
+            main = (f'<div class="inner">{self._kind_chips(vault, kind)}<h1 class="title">{kind} '
+                    f'<small class="chip">{len(items)}건</small></h1>{rows}</div>')
+            return self._shell(request, user, kind, main, left=self._tree(vault, "personal"), mode="personal")
         if f not in FOLDER_KO:
             return RedirectResponse("/notes", status_code=303)
         vault = self.r.vault_for(user)
         vault.maybe_sync()
-        items = vault.index.recent(500, folder=f)
+        items = self._in_mode(vault, "work", vault.index.recent(500, folder=f))
         show_done = request.query_params.get("done") == "1"
         tucked = sum(1 for d in items if _tucked(d))
         if not show_done:
@@ -2140,7 +2311,7 @@ class Viewer:
                       f'<a href="/notes/folder?f={quote(f)}&amp;done=1">보기</a></p>')
         main = (f'<div class="inner">{chips}<h1 class="title">{html.escape(FOLDER_KO[f])} '
                 f'<small class="chip">{len(items)}건</small></h1>{toggle}{rows}</div>')
-        return self._shell(request, user, FOLDER_KO[f], main, left=self._tree(vault, folder=f))
+        return self._shell(request, user, FOLDER_KO[f], main, left=self._tree(vault, "work", folder=f), mode="work")
 
     async def open_title(self, request: Request) -> Response:
         user = self.r._user(request)
@@ -2210,6 +2381,8 @@ class Viewer:
                 v = AREA_VALUE_KO[k].get(v, v)
             if k == "number":
                 v = f"#{v}"
+            if k == "form":
+                v = FORM_LABELS.get(str(v), v)
             return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
 
         props = "".join(
@@ -2226,14 +2399,23 @@ class Viewer:
         crumb = [f'<a href="/notes/folder?f={quote(parts[0])}">{html.escape(FOLDER_KO.get(parts[0], parts[0]))}</a>'
                  if parts[0] in FOLDER_KO else html.escape(parts[0])]
         crumb += [html.escape(p) for p in parts[1:-1]]
+        mode, needs = self._mode_of(vault, path), vault.needs_approval(path, typ)
+        folder_label = " / ".join([FOLDER_KO.get(parts[0], parts[0]), *parts[1:-1]])
+        if mode == "personal":  # 폴더 대신 영역과 종류를 보인다
+            aview = vault.areas()
+            areas, k = aview.path_of(aview.area_of(path)).split("/"), TYPE_KIND.get(typ, "")
+            crumb = [f'<a href="/notes?mode=personal">{html.escape(areas[0])}</a>', *map(html.escape, areas[1:]),
+                     *([f'<a href="/notes/folder?k={quote(k)}">{k}</a>'] if k else [])]
+            folder_label = " / ".join([*areas, *([k] if k else [])])
         crumb_html = '<span aria-hidden="true">/</span>'.join(f"<span>{c}</span>" for c in crumb)
         when = _day(props_d.get("updated") or props_d.get("created") or "")
         nq = ref_q(vault, path)
-        review = (f'<a href="/review/note?{nq}">승인 화면에서 보기</a>' if status == "draft" else "")
+        review = (f'<a href="/review/note?{nq}">승인 화면에서 보기</a>' if status == "draft" and needs else "")
         if typ == "task":  # 일정은 승인 대상이 아니고 웹에서 바로 고친다
             review = (f'<a class="pri" href="/schedule/edit?{nq}">일정 편집</a>'
                       f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
-        meta = (_pill_status(status, typ) + (f'<span class="pill">{html.escape(KIND_KO.get(typ, typ))}</span>' if typ else "")
+        kind_name = label_of(typ, str(props_d.get("form") or "")) or KIND_KO.get(typ, typ)
+        meta = (_pill_status(status, needs) + (f'<span class="pill">{html.escape(kind_name)}</span>' if typ else "")
                 + (f"<span>{when} 수정</span>" if when else "") + review
                 + (f'<a class="gh edx" href="/notes/edit?{nq}" data-key="Ctrl+E">편집</a>'
                    if self._editable(path) else "")
@@ -2276,12 +2458,11 @@ class Viewer:
                  + f'<section><h3>이 노트를 가리키는 노트 {len(bl)}</h3>'
                  + (backlinks or '<p class="empty">아직 없어요.</p>') + "</section></aside>"
                  '<script src="/notes/viewer.js" defer></script>')
-        folder_label = " / ".join([FOLDER_KO.get(parts[0], parts[0]), *parts[1:-1]])
         mhead = (f'<header class="mhead"><a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>'
                  f'<div class="mt"><small>{html.escape(folder_label)}</small><b>{html.escape(data["title"])}</b></div>'
                  f'<a href="/notes/graph?{nq}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
-        return self._shell(request, user, data["title"], main, left=self._tree(vault, current=path), right=right,
-                           mhead=mhead)
+        return self._shell(request, user, data["title"], main, left=self._tree(vault, mode, current=path), right=right,
+                           mhead=mhead, mode=mode)
 
     def _who_html(self, who: str, cache: dict[str, str]) -> str:
         """이력의 '누가': 사람 계정이면 👤 화면 이름, 아니면 🤖 AI 앱 이름."""
@@ -2896,7 +3077,7 @@ class Viewer:
                    if user.reviewer else "") + '</div>'
                 + (f'<details class="props" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
                 + f'<article class="body">{rendered}</article></div>')
-        return self._shell(request, user, full.stem, main, left=self._tree(vault), keep_copy=False)
+        return self._shell(request, user, full.stem, main, left=self._tree(vault, self._mode(request)), keep_copy=False)
 
     # --- 연결 그래프 ---
     def _graph(self, vault) -> dict:
@@ -2916,7 +3097,7 @@ class Viewer:
             nodes[r["path"]] = {"id": r["path"], "t": r["title"], "k": "note",
                                 "f": FOLDER_GROUP.get(r["path"].split("/", 1)[0], "note"),
                                 "h": note_url(vault, r["path"]),
-                                "st": _status_ko(r["status"], r["type"]), "ty": KIND_KO.get(r["type"] or "", ""),
+                                "st": _status_ko(r["status"], vault.needs_approval(r["path"], r["type"])), "ty": KIND_KO.get(r["type"] or "", ""),
                                 "m": _plain(r["summary"] or "")[:120], "no": nums.get(r["path"]) or 0,
                                 "a": view.path_of(view.area_of(r["path"])),
                                 "al": " ".join(texts.get(r["path"], {}).get("aliases", ()))[:200]}
@@ -3255,7 +3436,7 @@ class Viewer:
         back = (f'<a href="{note_url(vault, path)}" aria-label="노트로 돌아가기">{I_BACK}</a>' if center
                 else f'<a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>')
         legend = "".join(f'<button type="button" data-cat="{k}" aria-pressed="true"><i class="{k}"></i>{v}</button>' for k, v in (
-            ("note", "노트·개념"), ("customer", "고객사"), ("project", "프로젝트"), ("hub", "허브"), ("log", "일지"),
+            ("note", "노트·개념"), ("customer", "고객사"), ("project", "프로젝트"), ("hub", "허브"), ("log", "기록"),
             ("task", "일정"), ("inbox", "수집함"), ("missing", "아직 없는 노트"), ("secret", "비밀 노트")))
         main = (f'<div class="gpage"><div class="gbar"><span class="dk">{back}</span><span class="ttl"><span class="dk">{html.escape(title)} </span>'
                 f'<span class="chip gcount">{len(data["nodes"])}개</span></span>{seg}{find}<span class="gbtns">{area}{sort}{filt}{chk}</span></div><div class="gmain">'
@@ -3393,7 +3574,7 @@ VIEWER_JS = r"""'use strict';
   }
   // 묶음 나누기. by: hub·customer·project(그 노트에 이어진 것 중 연결이 가장 적은 = 가장 구체적인 것),
   // folder(폴더 종류). 바로 이어진 게 없으면 이웃이 많이 속한 묶음을 따른다. 그래도 없으면 미분류('_').
-  const CAT_NAME = {note: '노트·개념', customer: '고객사', project: '프로젝트', hub: '허브', log: '일지', task: '일정',
+  const CAT_NAME = {note: '노트·개념', customer: '고객사', project: '프로젝트', hub: '허브', log: '기록', task: '일정',
     inbox: '수집함', missing: '아직 없는 노트', secret: '비밀 노트', _: '미분류'};
   const catOf = d => d.k === 'note' ? (d.f || 'note') : d.k;
   function groupNodes(by, nodes, edges) {

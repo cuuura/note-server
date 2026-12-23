@@ -1,0 +1,12 @@
+label: 할 일
+kind: 할 일·일정
+type: task
+modes: [업무, 개인]
+when: 내가 하거나 결과를 기다리는 일. 기한이 없어도 된다
+not_when: 경과를 계속 적어야 하면 issue(요청·장애)
+title: 대상 + 할 일
+title_example: B사 견적서 발송
+sections:
+  - {name: 내용, required: true, guide: 무엇이 되면 끝인지 한 문장, max: 1500}
+rules:
+  - create_task로 만들고 기한이 있으면 due를 넣는다. 기한을 모르면 비운다

@@ -1,0 +1,13 @@
+label: 개념
+kind: 지식
+type: term
+modes: [개인]
+when: 뜻을 다시 찾아볼 용어. 두 번째로 나왔거나 사용자가 부탁했을 때
+not_when: 처음 나온 개념은 그 기록 안에만 둔다. 업무 제품·도구는 concept(제품)
+title: 용어 그대로
+title_example: 고윳값
+sections:
+  - {name: 뜻, required: true, guide: 한 문장, max: 400}
+  - {name: 설명, guide: 뜻만으로 부족한 것, max: 3000}
+  - {name: 예, guide: 하나 이상}
+  - {name: 헷갈리는 점, guide: 비슷한 개념과 다른 점, max: 1000}

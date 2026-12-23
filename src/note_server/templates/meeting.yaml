@@ -1,0 +1,14 @@
+label: 회의
+kind: 기록
+type: meeting
+modes: [업무, 개인]
+when: 안건을 두고 여럿이 논의한 자리
+not_when: 둘이 한 짧은 통화는 talk(대화)
+title: 회의 이름. 날짜는 서버가 앞에 붙인다
+title_example: A사 주간 회의
+sections:
+  - {name: 참석자, required: true, guide: 이름과 소속}
+  - {name: 논의 요약, required: true, guide: 안건마다 1~3문장, max: 4000}
+  - {name: 결정 사항, required: true, guide: 한 줄에 결정 하나. 없으면 '없음'}
+  - {name: 할 일, required: true, guide: "'- [ ] 내용 (담당: 이름, 기한: YYYY-MM-DD)'. 없으면 '없음'"}
+split: 할 일 줄은 서버가 일정으로 만든다. create_task로 또 만들지 않는다.

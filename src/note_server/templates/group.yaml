@@ -1,0 +1,13 @@
+label: 묶음
+kind: 대상
+type: group
+modes: [개인]
+when: 과목, 여행, 모임처럼 여러 노트가 속하는 것
+not_when: 업무 사업은 project(프로젝트). 넓은 주제는 영역
+title: 이름 그대로
+title_example: 2026 겨울 부산 여행
+sections:
+  - {name: 무엇인지, required: true, guide: 1~2문장, max: 500}
+rules:
+  - 기간이 있으면 period, 상태는 state(active, done, hold)에 넣는다
+  - 이 묶음에 드는 노트는 project에 이 이름을 넣는다. 영역은 묶음에서 물려받는다

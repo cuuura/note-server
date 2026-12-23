@@ -1,0 +1,13 @@
+label: 서버·시스템
+kind: 대상
+type: entity
+modes: [업무]
+when: 서버 한 대나 시스템 하나의 지금 상태
+not_when: 작업 이력은 issue(요청·장애)
+title: 고객사 + 역할
+title_example: A사 운영 WAS 1
+sections:
+  - {name: 역할, required: true, guide: 한 문장, max: 500}
+  - {name: OS·버전, required: true, guide: 확인한 날짜와 함께}
+  - {name: 주요 서비스, required: true, guide: 한 줄에 하나}
+  - {name: 접속 정보 출처, required: true, guide: 받은 날짜·경로·부서. 값은 쓰지 않는다}

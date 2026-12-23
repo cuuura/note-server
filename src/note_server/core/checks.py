@@ -14,6 +14,7 @@ from .schema import (
     AREA_KINDS,
     AREA_STATES,
     DATE_PROPS,
+    DATED_RECORDS,
     DUE_BASES,
     MAX_TASK_LINKS,
     NO_LINK_PROPS,
@@ -23,6 +24,7 @@ from .schema import (
     TASK_STATES,
     TASK_TEXT_PROPS,
     TYPES,
+    WORK_ONLY_PROPS,
 )
 
 _DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}")
@@ -47,6 +49,7 @@ RULES: dict[str, tuple[str, str]] = {
     "missing_section": ("필수 섹션 없음", "종류마다 꼭 있어야 하는 '## 섹션'이 없거나 비어 있음"),
     "duplicate_section": ("섹션 이름 중복", "같은 이름의 '## 섹션'이 여럿"),
     "repeated_link": ("링크 중복", "속성에 넣은 링크를 본문에 다시 씀"),
+    "too_long": ("분량 초과", "AI가 새로 쓴 항목이 틀에 정한 글자 수를 넘음"),
     "too_large": ("너무 큰 노트", "본문이 20만 자를 넘거나 속성 값 하나가 3,000자를 넘음"),
     "sensitive_content": ("민감 정보", "IP·계정·비밀번호로 보이는 값이 있음"),
     "known_secret": ("비밀 노트 값", "비밀 노트에 등록된 값이 그대로 들어 있음"),
@@ -54,7 +57,7 @@ RULES: dict[str, tuple[str, str]] = {
 # 공간 설정에서 '무시하고 저장'으로 돌릴 수 있는 규칙. 나머지는 화면·일정이 깨지므로 늘 지킨다.
 IGNORABLE_RULES = (
     "unknown_property", "missing_property", "missing_section", "duplicate_section",
-    "repeated_link", "link_not_allowed", "missing_link_target", "bad_link",
+    "repeated_link", "link_not_allowed", "missing_link_target", "bad_link", "too_long",
 )
 
 
@@ -168,11 +171,6 @@ def _check_task(pr: dict) -> list[NoteError]:
                 "bad_date", f"'{k}' 값을 날짜로 읽을 수 없습니다.",
                 fix="YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM으로 쓰세요.", details={"property": k},
             ))
-    if pr.get("date") in (None, "") and pr.get("due") in (None, ""):
-        errs.append(NoteError(
-            "missing_property", "일정에는 date(시작) 또는 due(기한) 중 하나가 필요합니다.",
-            details={"property": "date"},
-        ))
     if pr.get("end") not in (None, ""):
         start, end = day_of(pr.get("date")), day_of(pr.get("end"))
         if not start:
@@ -221,7 +219,9 @@ def check_note(
     folder_titles: FolderTitles,
     mask_allow: frozenset[str] = frozenset(),
     sensitive_skip: frozenset[str] = frozenset(),
+    personal: bool = False,
 ) -> list[NoteError]:
+    """personal: 개인 영역의 노트. 기술 분야(허브)와 고객사를 요구하지 않는다."""
     errs: list[NoteError] = []
     pr = note.properties
     ntype = pr.get("type")
@@ -241,6 +241,8 @@ def check_note(
             fix="본문 섹션으로 옮기거나 빼세요.", details={"allowed": sorted(ALL_PROPS)},
         ))
     for p in spec.required_props:
+        if personal and p in WORK_ONLY_PROPS:
+            continue
         v = pr.get(p)
         if v in (None, "", []):
             errs.append(NoteError(
@@ -253,6 +255,17 @@ def check_note(
         errs.append(NoteError("bad_property", f"state는 {', '.join(PROJECT_STATES)} 중 하나입니다."))
     if ntype == "task":
         errs.extend(_check_task(pr))
+    if pr.get("form") not in (None, "") and (ntype != "task" or pr["form"] != "issue"):
+        errs.append(NoteError("bad_property", "form은 일정 노트의 issue(요청·장애)만 씁니다.", details={"property": "form"}))
+    if ntype in DATED_RECORDS and pr.get("date") not in (None, ""):
+        try:
+            parse_when(pr["date"])
+        except ValueError:
+            errs.append(NoteError("bad_date", "'date' 값을 날짜로 읽을 수 없습니다.",
+                                  fix="YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM으로 쓰세요.", details={"property": "date"}))
+    if ntype == "group" and pr.get("state") not in (None, "", *PROJECT_STATES):
+        errs.append(NoteError("bad_property", f"state는 {', '.join(PROJECT_STATES)} 중 하나입니다.",
+                              details={"property": "state"}))
     if ntype == "project" and pr.get("customer") in (None, "", []) and pr.get("area") in (None, "", []):
         errs.append(NoteError(
             "missing_property", "project 노트에는 customer(고객사 일) 또는 area(자사·개인 일) 중 하나가 필요합니다.",

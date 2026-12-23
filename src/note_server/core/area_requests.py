@@ -29,7 +29,8 @@ MAX_NOTES = 300
 
 # 변경 종류 → (필요한 값, 설명). MCP 도구 설명과 오류 안내에 쓴다.
 OPS: dict[str, tuple[tuple[str, ...], str]] = {
-    "create": (("name", "parent"), "영역 만들기: name, parent, kind(org|topic), summary, aliases"),
+    "create": (("name", "parent"), "영역 만들기: name, parent, kind(org|topic), summary, aliases, extras"),
+    "describe": (("area",), "설명 고치기: area, summary(들어가는 것과 들어가지 않는 것), extras(함께 정리할 항목). 준 것만 바뀜"),
     "rename": (("area", "to"), "이름 바꾸기: area, to (예전 이름은 별칭으로 남음)"),
     "move": (("area", "parent"), "다른 상위 영역 아래로 옮기기: area, parent"),
     "merge": (("area", "into"), "합치기: area의 노트·하위 영역을 into로 옮기고 area는 휴지통으로"),
@@ -149,11 +150,19 @@ class _Sim:
             out = {"op": kind, "name": name, "parent": parent, "kind": k}
             if str(op.get("summary") or "").strip():
                 out["summary"] = str(op["summary"]).strip()[:200]
+            if str(op.get("extras") or "").strip():
+                out["extras"] = str(op["extras"]).strip()[:200]
             al = [str(x).strip() for x in (op.get("aliases") or []) if str(x).strip()] if isinstance(
                 op.get("aliases"), list) else []
             if al:
                 out["aliases"] = al[:10]
             return out
+        if kind == "describe":
+            n = self.get(op["area"])
+            vals = {k: str(op[k] or "").strip()[:300] for k in ("summary", "extras") if k in op}
+            if not vals:
+                raise NoteError("bad_request", "describe에는 summary나 extras가 필요합니다.", fix=OPS["describe"][1])
+            return {"op": kind, "area": n["name"], **vals}
         if kind == "rename":
             n = self.not_root(op["area"], "이름을 바꿀")
             to = op["to"]
@@ -274,8 +283,11 @@ def apply_op(vault: Vault, who: str, op: dict[str, Any]) -> str:
     k = op["op"]
     if k == "create":
         r = vault.create_area_as(who, op["name"], op["parent"], op.get("kind", "topic"), op.get("summary", ""),
-                                 op.get("aliases"))
+                                 op.get("aliases"), op.get("extras", ""))
         return f"만듦: {r['area']}"
+    if k == "describe":
+        r = vault.describe_area(who, op["area"], op.get("summary"), op.get("extras"))
+        return f"설명 고침: {r['area']}"
     if k == "rename":
         r = vault.rename_area(who, op["area"], op["to"])
         return f"이름 바꿈: {r['area']} (노트 {r['notes_updated']}개 갱신)"
@@ -378,8 +390,11 @@ def describe(vault: Vault, op: dict[str, Any]) -> tuple[str, str]:
         return f"직접 든 노트 {direct}개" + (f", 하위 영역 {kids}개" if kids else "")
 
     if k == "create":
-        extra = " · ".join(x for x in (op.get("summary", ""), "별칭 " + ", ".join(op["aliases"]) if op.get("aliases") else "") if x)
+        extra = " · ".join(x for x in (op.get("summary", ""), "함께 정리: " + op["extras"] if op.get("extras") else "", "별칭 " + ", ".join(op["aliases"]) if op.get("aliases") else "") if x)
         return f"영역 만들기: {p(op['parent'])}/{op['name']} ({KIND_KO.get(op.get('kind', 'topic'), '')})", extra
+    if k == "describe":
+        return f"설명 고치기: {p(op['area'])}", " · ".join(
+            x for x in (op.get("summary", ""), "함께 정리: " + op["extras"] if op.get("extras") else "") if x)
     if k == "rename":
         return f"이름 바꾸기: {p(op['area'])} → {op['to']}", ". ".join(x for x in (cnt(op["area"]), "예전 이름은 별칭으로 남아요") if x)
     if k == "move":

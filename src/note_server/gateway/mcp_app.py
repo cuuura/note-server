@@ -22,9 +22,9 @@ from ..core.vault import Agent, Vault
 from .auth import JwtVerifier, StaticTokenVerifier, current_identity
 
 INSTRUCTIONS = """\
-이 서버는 업무 지식 볼트의 유일한 창구입니다.
+이 서버는 개인·업무 노트 볼트의 유일한 창구입니다.
 - 노트를 쓰기 전에 반드시 get_guidelines()를 type 없이 한 번 읽으세요. 무엇을 남길지, 어느 노트를 갱신할지,
-  쓸 수 있는 허브·고객사·프로젝트 이름이 거기에 있습니다.
+  쓸 수 있는 틀·영역·허브·고객사·프로젝트 이름이 거기에 있습니다. 틀을 고르면 get_guidelines(type=틀 이름)으로 항목과 본보기를 읽으세요.
 - 먼저 search로 기존 노트를 찾으세요. 있으면 새로 만들지 말고 갱신합니다.
 - 저장이 거부되면 problems의 fix대로 고쳐 다시 보내세요.
 - 저장 결과에 link_hints가 있으면 관련 노트·제품·사람 링크가 빠졌다는 뜻입니다. 후보를 확인해 맞는 것만 이으세요.
@@ -153,17 +153,19 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
 
     @tool
     def get_guidelines(type: str | None = None) -> dict:
-        """볼트 작성 규정과 노트 종류별 필수 속성·섹션. 쓰기 전에 한 번 읽는다. type을 주면 그 종류만."""
+        """볼트 작성 규정과 노트 틀 목록. 쓰기 전에 type 없이 한 번 읽고, 틀을 고른 뒤 type(틀 이름, 예: talk·issue·howto)을
+        주어 그 틀의 항목·분량·본보기를 읽는다."""
         a, vault, space = ctx("read")
         if type is not None:
-            return guidelines(type)
+            return guidelines(type, templates=vault.templates.all())
         read_rules.add((space, a.name))
         vault.maybe_sync()
         vault.ensure_areas()
         names: dict[str, Any] = {
             "hubs": [r["title"] for r in vault.index.list(folder=HUBS)],
             "customers": [r["title"] for r in vault.index.list(folder=CUSTOMERS)],
-            "projects": [r["title"] for r in vault.index.list(folder=PROJECTS)],
+            "projects": [r["title"] for r in vault.index.list(folder=PROJECTS) if r["type"] != "group"],
+            "groups": [r["title"] for r in vault.index.list(type="group")],
         }
         names = {k: sorted(v)[:200] for k, v in names.items()}
         names["hub_about"] = {r.title: r.summary for r in vault.index.note_rows() if r.folder == HUBS and r.summary}
@@ -171,12 +173,13 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         by_area: dict[str, list[str]] = {}
         for r in vault.index.list(folder=CUSTOMERS):
             by_area.setdefault(view.path_of(view.area_of(r["path"])) or "(영역 없음)", []).append(r["title"])
-        names["areas"] = [{k: x[k] for k in ("path", "kind", "state", "aliases", "summary") if x.get(k) not in (None, "", [])}
+        names["areas"] = [{k: x[k] for k in ("path", "kind", "state", "aliases", "summary", "extras") if x.get(k) not in (None, "", [])}
                           for x in view.tree()]
         names["default_area"] = view.path_of(view.default_org())
         names["customers_by_area"] = {k: sorted(v)[:200] for k, v in sorted(by_area.items())}
         g = vault.profile.load().guide
-        return guidelines(None, names, g.preset, g.extra, vault.profile.contact_allowed())
+        return guidelines(None, names, g.preset, g.extra, vault.profile.contact_allowed(),
+                          templates=vault.templates.all())
 
     @tool
     def search(
@@ -222,13 +225,18 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         lead: str = "",
     ) -> dict:
         """새 노트를 draft로 만든다. 폴더·날짜·작성자·상태는 서버가 정한다.
-        sections는 {섹션 이름: 내용}, properties의 링크는 "[[노트 이름]]" 형식.
-        필수 항목은 get_guidelines(type)으로 확인한다. 같은 이름이 있으면 거부되니 기존 노트를 갱신한다."""
+        type은 get_guidelines의 templates에 있는 틀 이름(예: memo·talk·lesson·howto). 일정·할 일·요청·장애는 create_task로.
+        sections는 {섹션 이름: 내용}, properties의 링크는 "[[노트 이름]]" 형식. properties.summary(한 줄 요약)는 꼭 넣는다.
+        항목과 분량은 get_guidelines(type)으로 확인한다. 틀에 어긋나면 고칠 곳과 틀 정의를 돌려준다. 같은 이름이 있으면 거부되니 기존 노트를 갱신한다."""
         a, vault, space = ctx("draft")
         try:
-            r = vault.create(a, type=type, title=title, properties=properties, sections=sections, lead=lead)
+            r = vault.create(a, type=type, title=title, properties=properties, sections=sections, lead=lead,
+                             strict=True)
         except Problems as p:
             r = p.to_dict()
+            t = vault.templates.find(type)
+            if t is not None:  # 틀을 읽지 않고 썼을 수 있으니 고칠 때 볼 정의를 함께 준다
+                r["template"] = t.full()
         except NoteError as e:
             r = e.to_dict()
         return nudge(a, space, r)
@@ -322,9 +330,12 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         due_basis: str | None = None,
         estimated: bool | None = None,
         area: str | None = None,
+        form: str | None = None,
+        sections: dict[str, str] | None = None,
     ) -> dict:
         """일정·할 일을 만든다(50-schedule). 약속·작업일은 date(시작, 여러 날이면 end까지), 기한이 있는 할 일은 due.
-        둘 중 하나는 꼭 준다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM.
+        기한을 모르는 할 일은 둘 다 비운다. form="issue"면 요청·장애: sections에 '지금 상황'과 '요청 내용'(필수), '원인'·'다음 할 일'·
+        '경과'·'완료 조건'을 넣는다(get_guidelines("issue")). 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM.
         state는 todo·doing·done·hold. project·customer는 노트 이름(링크 괄호 없이 써도 된다).
         만들기 전에 list_schedule(query=...)로 같은 일정이 있는지 본다.
         remind는 알림(휴대폰 웹앱·브라우저 푸시) 시점: 비우면 기본(시각 있는 일정은 30분 전, 기한은 전날 저녁),
@@ -350,10 +361,15 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         for k, v in (("project", project), ("customer", customer), ("source", source), ("area", area)):
             if v:
                 props[k] = v if v.startswith("[[") else f"[[{v}]]"
+        if form not in (None, "", "issue"):
+            raise NoteError("bad_property", "form은 issue(요청·장애)만 있습니다.", fix="보통 일정·할 일은 form을 비우세요.")
         a, vault, _ = ctx("draft")
+        secs = {k: v for k, v in (sections or {}).items() if str(v).strip()}
+        if details.strip() and "내용" not in secs:
+            secs["요청 내용" if form and "요청 내용" not in secs else "내용"] = details.strip()
         return vault.create(
-            a, type="task", title=title, properties=props,
-            sections={"내용": details.strip() or title},
+            a, type=form or "task", title=title, properties=props,
+            sections=secs or ({} if form else {"내용": title}), strict=True,
         )
 
     @tool
@@ -379,12 +395,16 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         project: str | None = None,
         customer: str | None = None,
         area: str | None = None,
+        form: str | None = None,
+        sections: dict[str, str | None] | None = None,
     ) -> dict:
         """일정의 상태·날짜·담당을 바꾼다. "A사 점검 끝났어"면 list_schedule이나 search(type="task")로 찾아
         state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
         remind는 알림 시점(create_task 설명과 같음). 바뀐 내용은 일정 노트의 '진행 기록'에 남는다.
         priority·category·related·links·internal_due·condition·done_check·due_basis·estimated·project·customer는
         create_task 설명과 같다(area는 영역 이름). ""(목록은 [])를 주면 지운다. related·links는 목록 전체를 새 값으로 바꾼다.
+        sections는 고쳐 쓸 본문 항목 {이름: 고친 뒤 내용 전체}(null이면 지움). 요청·장애는 바뀔 때마다 '지금 상황'을 여기로 고치고,
+        memo에 한 일을 1~2문장으로 준다(서버가 날짜를 붙여 '경과' 맨 위에 넣는다). form="issue"면 보통 일정을 요청·장애로 바꾼다.
         snooze는 "1시간 뒤에 다시 알려줘" 같은 한 번짜리 다시 알림: '30m'·'2h'·'1d' 또는 'tomorrow'(내일 아침 9시).
         일정 날짜는 바꾸지 않는다(날짜를 미루려면 date·due). snooze만 줘도 된다.
         후보가 여럿이면 사용자에게 묻는다."""
@@ -394,12 +414,12 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         extra = {k: v for k, v in (("priority", priority), ("category", category), ("related", related),
                                    ("links", links), ("internal_due", internal_due), ("condition", condition),
                                    ("done_check", done_check), ("due_basis", due_basis), ("estimated", estimated),
-                                   ("project", project), ("customer", customer), ("area", area)) if v is not None}
+                                   ("project", project), ("customer", customer), ("area", area), ("form", form)) if v is not None}
         out: dict[str, Any] = {}
-        if any(v is not None for v in (state, date, end, due, owner, remind)) or extra or memo.strip():
+        if any(v is not None for v in (state, date, end, due, owner, remind)) or extra or memo.strip() or sections:
             out = vault.update_task(
                 a, task=task, state=state, date=date, end=end, due=due, owner=owner, remind=remind,
-                memo=memo, extra=extra,
+                memo=memo, extra=extra, sections=sections,
             )
         if snooze:
             try:
@@ -432,6 +452,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         (주는 월요일 시작), 아니면 start·end(YYYY-MM-DD)를 준다. 둘 다 없으면 이번 주.
         끝난(done) 일정은 include_done이나 state="done"일 때만 나온다. 결과의 today로 오늘 날짜를 안다.
         기간 안에 기한이 지난 일이 있으면 overdue로 따로 준다. category(일의 구분)·priority·customer로 거를 수 있고,
+        날짜를 정하지 않은 할 일은 undated로 따로 준다. form이 issue면 요청·장애다.
         area(영역 이름: 개인, 업무, 회사 이름 등)를 주면 그 영역과 하위 영역의 일정만 준다. 결과마다 area(영역 경로)가 있다.
         holidays는 그 기간의 공휴일(사용자 거주 국가 기준)이다. 날짜를 정할 때 공휴일을 피한다."""
         _, vault, _ = ctx("read")
@@ -451,15 +472,16 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         view = vault.areas()
         return {"ok": True, "default_area": view.path_of(view.default_org()),
                 "areas": [{k: x[k] for k in ("name", "path", "kind", "state", "notes", "notes_with_children", "number",
-                                             "summary", "aliases")} for x in view.tree()]}
+                                             "summary", "extras", "aliases")} for x in view.tree()]}
 
     @tool
     def request_area_changes(changes: list[dict[str, Any]], reason: str) -> dict:
         """영역 나무를 바꾸자고 요청한다. 바로 바뀌지 않고, 사용자가 승인 화면에서 묶음으로 보고 전부 또는 골라서 반영한다.
         여러 변경을 한 요청에 담고(순서대로 반영, 앞에서 만든 영역을 뒤에서 써도 됨), reason에 왜 바꾸는지 적는다.
         changes의 한 줄은 {"op": 종류, ...}:
-        - {"op":"create","name":"회사","parent":"업무","kind":"org","summary":"한 줄 설명","aliases":["영문명"]}
+        - {"op":"create","name":"회사","parent":"업무","kind":"org","summary":"한 줄 설명","aliases":["영문명"],"extras":"함께 정리할 항목"}
           kind는 org(회사·단체 같은 소속) 또는 topic(주제, 기본). 개인 주제는 parent '개인' 아래.
+        - {"op":"describe","area":"영역","summary":"들어가는 것. 들어가지 않는 것","extras":"함께 정리할 항목"}  준 것만 바뀐다
         - {"op":"rename","area":"옛 이름","to":"새 이름"}  예전 이름은 별칭으로 남는다
         - {"op":"move","area":"영역","parent":"새 상위 영역"}
         - {"op":"merge","area":"없앨 영역","into":"합칠 영역"}  노트·하위 영역은 into로, 영역 노트는 휴지통

@@ -1,0 +1,11 @@
+label: 제품
+kind: 대상
+type: concept
+modes: [업무]
+when: 두 개 이상의 노트에 나온 제품·도구
+not_when: 한 번 나온 제품은 글자로만 둔다. 공부하는 용어는 term(개념)
+title: 제품 이름
+title_example: Oracle
+sections:
+  - {name: 정의, required: true, guide: 한 문장, max: 500}
+  - {name: 버전별 주의점, required: true, guide: 버전을 앞에 쓴다. 없으면 '없음'}

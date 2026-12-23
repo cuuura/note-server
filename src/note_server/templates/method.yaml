@@ -1,0 +1,12 @@
+label: 방법
+kind: 지식
+type: method
+modes: [개인]
+when: 따라 할 생활 속 순서(레시피, 집·기기 다루는 법)
+not_when: 되돌리기까지 필요한 업무 작업은 howto(절차)
+title: 대상 + 하는 일
+title_example: 보일러 압력 채우기
+sections:
+  - {name: 준비물, guide: 양은 숫자로}
+  - {name: 순서, required: true, guide: 번호 목록. 한 단계에 한 동작. 양과 시간은 숫자로}
+  - {name: 주의점, guide: 위험하거나 자주 틀리는 것, max: 1000}

@@ -1,0 +1,12 @@
+label: 물건
+kind: 대상
+type: thing
+modes: [개인]
+when: 악기, 가전, 자동차, 집처럼 두고두고 볼 물건
+not_when: 업무 서버는 entity(서버·시스템)
+title: 부르는 이름
+title_example: 거실 에어컨
+sections:
+  - {name: 무엇인지, required: true, guide: 모델과 구입일, max: 800}
+  - {name: 구입·수리 이력, guide: 날짜와 함께 한 줄씩}
+  - {name: 주의점, guide: 다룰 때 조심할 것, max: 1000}

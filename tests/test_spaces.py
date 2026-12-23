@@ -78,7 +78,8 @@ def test_mcp_tools_see_only_own_space(vault_dir, tmp_path, monkeypatch):
         g = _payload(await c.call_tool("get_guidelines", {}))
         assert g["vault"]["hubs"] == []  # 새 공간에는 기본 공간의 허브가 보이지 않는다
         r = _payload(await c.call_tool("create_note", {
-            "type": "concept", "title": "가족 여행 준비", "sections": {"정의": "여권 확인", "버전별 주의점": "확인 필요"},
+            "type": "concept", "title": "가족 여행 준비", "properties": {"summary": "여행 준비물"},
+            "sections": {"정의": "여권 확인", "버전별 주의점": "확인 필요"},
         }))
         assert r.get("ok"), r
         found = _payload(await c.call_tool("search", {"query": "여행"}))
@@ -437,7 +438,7 @@ def test_web_tree_groupings(vault_dir, tmp_path):
     main.index.sync()
     me = _login(build(s, spaces=sp).streamable_http_app(), "me")
     t = me.get("/notes").text
-    tree = t.split('class="tree"', 1)[1].split("</nav>", 1)[0]
+    tree = t.split('class="tree', 1)[1].split("</nav>", 1)[0]
     for k in ("tv-f", "tv-t", "tv-c", "tv-p"):
         assert f'id="{k}"' in tree
     cust = tree.split('class="tp tp-c"', 1)[1].split('class="tp tp-p"', 1)[0]
@@ -445,7 +446,7 @@ def test_web_tree_groupings(vault_dir, tmp_path):
     # 허브·참고 자료처럼 고객사에 소속될 필요가 없는 노트는 '지정 안 됨'에 넣지 않는다
     assert "지정 안 됨" not in cust and "일반 메모" not in cust
     kinds = tree.split('class="tp tp-t"', 1)[1].split('class="tp tp-c"', 1)[0]
-    assert "<span>장애</span>" in kinds and "<span>참고</span>" in kinds
+    assert "<span>문제 해결</span>" in kinds and "<span>참고</span>" in kinds
     proj = tree.split('class="tp tp-p"', 1)[1]
     assert "<span>A사 차세대</span>" in proj
 

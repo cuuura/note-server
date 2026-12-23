@@ -1,0 +1,16 @@
+label: 인터뷰
+kind: 기록
+type: interview
+modes: [개인, 업무]
+when: 한쪽이 묻고 한쪽이 답한 자리(사용자 조사, 취재, 면담)
+not_when: 서로 이야기를 나눴으면 talk(대화)
+title: 상대 + 인터뷰 주제
+title_example: 도서관 사서 인터뷰, 예약 절차
+sections:
+  - {name: 질문과 답, required: true, guide: 질문마다 답을 1~3문장으로 요약한다, max: 6000}
+  - {name: 인용할 말, guide: 그대로 쓸 말만 원문으로}
+  - {name: 알게 된 점, guide: 여러 답을 묶어 알게 된 것, max: 1500}
+  - {name: 더 물을 것, guide: 답을 듣지 못한 것}
+rules:
+  - people에 답한 사람을 넣는다
+  - 인용할 말은 다듬지 않는다

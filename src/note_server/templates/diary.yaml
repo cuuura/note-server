@@ -1,0 +1,15 @@
+label: 일지
+kind: 기록
+type: diary
+modes: [개인, 업무]
+when: 그날 내가 한 활동(연습, 운동, 여행, 혼자 한 공부)
+not_when: 업무 요청이나 장애를 처리한 경과는 issue(요청·장애)
+title: 활동 + 한 것
+title_example: 기타 연습, 코드 전환
+sections:
+  - {name: 한 일, required: true, guide: 시간 순서로 적는다, max: 2500}
+  - {name: 느낀 점, guide: 사용자가 말한 것만, max: 1000}
+  - {name: 다음에 할 것, guide: 날짜가 있으면 할 일도 만든다, max: 800}
+split: 다음에 할 것 중 날짜가 있는 것만 create_task로 만든다.
+rules:
+  - 말하지 않은 느낌을 지어내지 않는다

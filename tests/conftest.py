@@ -85,4 +85,4 @@ HOWTO_SECTIONS = {
     "되돌리기": "백업에서 복원",
 }
 
-HOWTO_PROPS = {"hubs": ["[[데이터베이스]]"], "applies_to": ["[[Oracle 19c]]"]}
+HOWTO_PROPS = {"summary": "DB를 옮기는 순서", "hubs": ["[[데이터베이스]]"], "applies_to": ["[[Oracle 19c]]"]}

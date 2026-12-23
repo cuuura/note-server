@@ -1,0 +1,97 @@
+"""노트 화면의 개인·업무 모드와 일정 필터."""
+
+import re
+from urllib.parse import quote
+
+import pytest
+
+from note_server.core.spaces import Spaces
+from note_server.core.vault import Agent
+from note_server.gateway.accounts import Accounts
+from note_server.gateway.mcp_app import build
+
+from .test_spaces import PW, _login, _settings
+
+AI = Agent("claude", "draft")
+
+
+@pytest.fixture
+def web(vault_dir, tmp_path):
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    sp = Spaces(s)
+    Accounts(s.auth_db).add_user("me", PW, "full", reviewer=True)
+    v = sp.vault(None)
+    v.ensure_areas()
+    v.create(AI, type="person", title="지민", properties={"area": "개인", "summary": "친구"}, sections={"관계": "친구"}, strict=True)
+    v.create(AI, type="talk", title="지민과 통화", sections={"나눈 이야기": "보일러 이야기를 했다."}, strict=True,
+             properties={"area": "개인", "summary": "책을 받기로 했다", "people": ["[[지민]]"], "date": "2026-11-02"})
+    v.create(AI, type="memo", title="읽을 책", properties={"area": "개인", "summary": "소설 두 권"}, sections={"내용": "소설"}, strict=True)
+    v.create(AI, type="term", title="고윳값", properties={"area": "개인", "summary": "배수"}, sections={"뜻": "배수"}, strict=True)
+    v.create(AI, type="talk", title="A사 통화", properties={"area": "업무", "summary": "보일러 견적"},
+             sections={"나눈 이야기": "보일러 견적을 물었다."}, strict=True)
+    today = v._now().date().isoformat()
+    v.create(AI, type="task", title="집들이", properties={"area": "개인", "due": today}, sections={"내용": "집들이"})
+    v.create(AI, type="task", title="월말 정산", properties={"area": "업무", "due": today}, sections={"내용": "정산"})
+    v.create(AI, type="task", title="언젠가 정리", properties={"area": "개인"}, sections={"내용": "정리"})
+    return _login(build(s, spaces=sp).streamable_http_app(), "me"), v
+
+
+def _tree(page: str) -> str:
+    return page.split('class="tree', 1)[1].split("</nav>", 1)[0]
+
+
+def test_notes_are_split_by_mode(web):
+    c, _ = web
+    work = c.get("/notes").text  # 처음엔 업무
+    assert 'data-mode="work"' in work and "A사 통화" in _tree(work) and "지민과 통화" not in work
+    mine = c.get("/notes?mode=personal").text
+    tree = _tree(mine)
+    assert [t for t in re.findall(r'<label for="tv-\w"[^>]*>([^<]+)', tree)] == ["날짜", "종류", "주제", "사람"]
+    assert "2026년 11월" in tree and "A사 통화" not in mine
+    people = tree.split('class="tp tp-u"', 1)[1]
+    assert "<span>지민</span>" in people and "지민과 통화" in people
+    assert "다가오는 일정" in mine and "집들이" in mine and "최근 메모" in mine
+    # 고른 모드는 다음에 열 때도 그대로다
+    assert 'data-mode="personal"' in c.get("/notes").text
+    kinds = c.get("/notes/folder?k=" + quote("기록")).text
+    assert "지민과 통화" in kinds and "A사 통화" not in kinds
+
+
+def test_opening_a_note_follows_its_mode(web):
+    c, v = web
+    def url(title):
+        return f"/notes/open?title={quote(title)}"
+    page = c.get(url("지민과 통화")).text
+    assert 'data-mode="personal"' in page and "함께한 사람" in page
+    # 바로 저장되는 개인 기록은 초안 표시도 승인 안내도 없다. 지식은 있다
+    assert "승인 화면에서 보기" not in page and ">초안</span>" not in page
+    assert "승인 화면에서 보기" in c.get(url("고윳값")).text
+    assert "승인 화면에서 보기" in c.get(url("A사 통화")).text
+    assert 'data-mode="work"' in c.get("/notes").text
+
+
+def test_search_shows_mode_first_and_links_to_other(web):
+    c, _ = web
+    r = c.get("/notes?mode=personal&q=" + quote("보일러")).text
+    main = r.split("<main>", 1)[1]
+    assert "지민과 통화" in main and "A사 통화" not in main and "업무에서 1건 더 보기" in main
+    items = c.get("/notes/find?q=" + quote("통화")).json()["items"]
+    assert items[0]["title"] == "지민과 통화" and items[-1]["kind"].endswith("업무")
+
+
+def test_schedule_filter_and_undated(web):
+    c, _ = web
+    both = c.get("/schedule?view=day").text
+    assert "집들이" in both and "월말 정산" in both and "날짜 없는 할 일 1건" in both
+    mine = c.get("/schedule?view=day&area=" + quote("개인")).text
+    assert "집들이" in mine and "월말 정산" not in mine
+    board = c.get("/schedule?view=board").text
+    assert "언젠가 정리" in board and "날짜 없음" in board
+
+
+def test_describe_area_from_settings(web):
+    c, v = web
+    csrf = re.search(r'name="csrf" value="([^"]+)"', c.get("/notes/settings").text)[1]
+    c.post("/notes/areas", data={"csrf": csrf, "action": "describe", "area": "개인", "summary": "내 생활", "extras": "장소"})
+    n = v.areas().node("개인")
+    assert (n.summary, n.extras) == ("내 생활", "장소")

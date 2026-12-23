@@ -16,7 +16,7 @@ from .schema import CONCEPTS, LOGS, NOTES
 MAX_RELATED = 3
 # 다른 내용 노트와 이어 볼 종류
 LINKED_TYPES = {"howto", "troubleshooting", "decision", "reference", "meeting", "log"}
-PEOPLE_TYPES = LINKED_TYPES | {"task", "project"}
+PEOPLE_TYPES = LINKED_TYPES | {"task", "project", "talk", "interview", "diary", "lesson"}
 # 여기로 가는 링크만 '관련 노트'로 친다(허브·고객사·프로젝트 같은 소속, 제품, 사람은 아니다)
 CANDIDATE_FOLDERS = {NOTES, LOGS}
 _WIKI = re.compile(r"\[\[[^\]]*\]\]")

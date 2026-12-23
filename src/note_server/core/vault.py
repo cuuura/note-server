@@ -30,10 +30,11 @@ from .numbers import is_key, number_ref, numbered, read_number, title_key, with_
 from .risky import risky_commands
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .area_requests import RequestStore
-from .areas import AreaSettings, AreaView
+from .areas import PERSONAL, AreaSettings, AreaView
 from .areas import build as build_areas
 from .schedule_settings import ScheduleSettings, holidays_between
 from .space_profile import SpaceProfile
+from .templates import TYPE_KIND, Template, TemplateSet, check_new
 from .schedule import (
     DONE_MARK,
     RANGES,
@@ -48,9 +49,11 @@ from .schema import (
     AGENT_PROPS,
     AREAS,
     DATE_PROPS,
+    DATED_RECORDS,
     EMBEDS,
     INBOX,
     READ_ONLY_FOLDERS,
+    RETIRED,
     SEALED_FOLDERS,
     SERVER_PROPS,
     TASK_STATES,
@@ -100,7 +103,7 @@ def _parse(data: bytes, rel: str) -> Note:
 
 
 TASK_EXTRA = ("area", "priority", "category", "related", "links", "internal_due", "condition", "done_check", "due_basis",
-              "estimated", "project", "customer")
+              "estimated", "project", "customer", "form")
 
 
 def _same(old: Any, new: Any) -> bool:
@@ -162,6 +165,7 @@ class Vault:
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
         self.profile = SpaceProfile(self.root)  # 공간 설정: 필터 정책·작성 요령
+        self.templates = TemplateSet(self.root)  # 노트 틀: 기본 틀 + 이 볼트에서 고친 틀
         self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 노트 번호
         self.area_settings = AreaSettings(self.root)  # 영역 설정: 기본 소속
         self.area_requests = RequestStore(self.root)  # AI의 영역 변경 요청(사람이 승인)
@@ -194,6 +198,31 @@ class Vault:
                                 "새 영역은 request_area_changes로 만들자고 요청합니다(사용자가 승인).")
         return node.name
 
+    def _inherited_area(self, view, props: dict[str, Any]) -> tuple[str | None, str]:
+        """프로젝트·고객사에서 물려받는 영역과 어디서 왔는지."""
+        for key in ("project", "customer"):
+            for t in link_targets(props.get(key)):
+                p = self.index.path_of(t)
+                a = view.area_of(p) if p else None
+                if a:
+                    return a, key
+        return None, ""
+
+    def is_personal(self, props: dict[str, Any]) -> bool:
+        """이 속성의 노트가 '개인' 영역(하위 포함)에 드는가."""
+        view = self.areas()
+        name = (link_targets(props.get("area")) or [None])[0] or self._inherited_area(view, props)[0]
+        return bool(name) and view.root_of(name) == PERSONAL
+
+    def needs_approval(self, path: str, ntype: str | None) -> bool:
+        """사람이 승인해야 하는 노트인가. 일정은 진행 상황이라 아니고, 개인 영역은 지식만 승인한다
+        (2026-12-23 사용자 결정). 업무는 모두 승인한다."""
+        if ntype == "task":
+            return False
+        if not self.areas().is_personal(path):
+            return True
+        return TYPE_KIND.get(ntype or "") not in ("메모", "기록", "대상")
+
     def _area_for_new(self, type: str, props: dict[str, Any], agent: Agent, filled: dict[str, Any]) -> None:
         """새 노트의 영역을 정한다. 직접 준 값 > 프로젝트·고객사(물려받음, 파일에 안 씀) > 기본값(파일에 씀).
         AI(full 아닌 등급)는 지난(past) 영역에 새로 쓸 수 없다."""
@@ -207,16 +236,7 @@ class Vault:
             props["area"] = f"[[{name}]]"
             how = "area"
         else:
-            name, how = None, ""
-            for key in ("project", "customer"):
-                for t in link_targets(props.get(key)):
-                    p = self.index.path_of(t)
-                    a = view.area_of(p) if p else None
-                    if a:
-                        name, how = a, key
-                        break
-                if name:
-                    break
+            name, how = self._inherited_area(view, props)
             if not name:
                 work = view.node("업무")
                 if type == "hub" and work is not None:
@@ -488,7 +508,7 @@ class Vault:
         return n
 
     def create_area_as(self, who: str, name: str, parent: str, kind: str = "topic", summary: str = "",
-                       aliases: list[str] | None = None) -> dict[str, Any]:
+                       aliases: list[str] | None = None, extras: str = "") -> dict[str, Any]:
         """영역을 만든다(사람이 만들거나 AI 요청을 승인했을 때)."""
         from .schema import AREA_KINDS
 
@@ -497,6 +517,8 @@ class Vault:
         props: dict[str, Any] = {"parent": f"[[{self._resolve_area(parent)}]]", "kind": kind, "state": "active"}
         if summary.strip():
             props["summary"] = summary.strip()
+        if extras.strip():
+            props["extras"] = extras.strip()
         al = [str(x).strip() for x in (aliases or []) if str(x).strip()]
         if al:
             props["aliases"] = al
@@ -505,6 +527,16 @@ class Vault:
         except Problems as p:
             raise NoteError("bad_request", " / ".join(e.message for e in p.items)) from None
         return {"ok": True, "path": r.get("path"), "area": self.areas().path_of(name.strip())}
+
+    def describe_area(self, who: str, name: str, summary: str | None = None, extras: str | None = None) -> dict[str, Any]:
+        """영역 설명(들어가는 것·들어가지 않는 것)과 덧붙이는 항목을 고친다. None이면 그대로, 빈 값이면 지운다."""
+        n = self._resolve_area(name)
+        view = self.areas()
+        vals = {k: " ".join(v.split())[:300] for k, v in (("summary", summary), ("extras", extras)) if v is not None}
+        with self._write_lock():
+            changed = self._system_props_as(view.node(n).path, {k: v for k, v in vals.items() if v},
+                                            tuple(k for k, v in vals.items() if not v), who, f"영역 설명: {n}")
+        return {"ok": True, "area": view.path_of(n), "changed": changed}
 
     def rename_area(self, who: str, name: str, to: str) -> dict[str, Any]:
         """영역 이름을 바꾼다. 영역 노트 파일 이름·이 영역을 가리키는 area·parent 값·기본 소속을 함께 바꾸고,
@@ -804,7 +836,7 @@ class Vault:
         known = self._known_hashes()
         # 입력 처리기가 비밀이 아니라고 뺀 값(제외 목록)은 형식 검사에서도 통과시킨다
         errs = check_note(note, folder_titles=self._folder_titles, mask_allow=self._check_allow(),
-                          sensitive_skip=self._sensitive_skip())
+                          sensitive_skip=self._sensitive_skip(), personal=self.is_personal(note.properties))
         ignored = self.profile.ignored_rules()
         if ignored:
             errs = [e for e in errs if e.code not in ignored]
@@ -1210,11 +1242,24 @@ class Vault:
         properties: dict[str, Any] | None = None,
         sections: dict[str, str] | None = None,
         lead: str = "",
+        strict: bool = False,
     ) -> dict[str, Any]:
+        """type은 틀 이름(예: talk, issue)이나 화면 이름(예: 대화). strict면 틀의 요약·항목·분량까지 검사한다(AI가 쓸 때)."""
         agent.require("draft")
+        tpl = self.templates.find(type)
+        if tpl is not None:
+            type = tpl.type
+            if tpl.form:
+                properties = {**(properties or {}), "form": tpl.form}
+            elif type == "task" and (properties or {}).get("form"):
+                tpl = self.templates.find(str(properties["form"])) or tpl
+        if strict and type in RETIRED:
+            raise NoteError("retired_type", f"'{type}' 노트는 더 만들지 않습니다.",
+                            fix=f"작업 경과는 {RETIRED[type]}(요청·장애)의 '경과'에 적으세요. create_task(form=\"issue\")나 update_task를 쓰세요.")
         with self._write_lock():
             self.index.sync()
-            out = self._create_locked(agent, type, title, properties, sections, lead)
+            out = self._create_locked(agent, type, title, properties, sections, lead,
+                                      template=tpl if strict else None)
             if type == "meeting":
                 rel = out["path"]
                 _, full = self._resolve(rel)
@@ -1241,6 +1286,7 @@ class Vault:
         lead: str,
         *,
         message: str = "create_note",
+        template: Template | None = None,
     ) -> dict[str, Any]:
         """잠금 안에서 부른다."""
         spec = TYPES.get(type)
@@ -1272,13 +1318,19 @@ class Vault:
                 props["state"] = "todo"
                 filled["state"] = "todo"
 
+        if type in DATED_RECORDS and props.get("date") in (None, ""):
+            props["date"] = filled["date"] = now.date().isoformat()
+
         errs = check_title(title, dated=spec.dated_name)
+        if template is not None:
+            ignored = self.profile.ignored_rules()
+            errs.extend(e for e in check_new(template, props, sections or {}) if e.code not in ignored)
         if type == "task":
             errs.extend(self._check_category(props.get("category")))
         existing = self.index.titles()
         clash = existing.get(title.lower())
-        if clash and type == "task":
-            # 같은 이름의 일정이 또 있을 수 있다 (정기 점검 등): 날짜를 붙여 구분한다
+        if clash and (type == "task" or type in DATED_RECORDS):
+            # 같은 이름의 일정·기록이 또 있을 수 있다 (정기 점검, 같은 사람과의 통화 등): 날짜를 붙여 구분한다
             day = day_of(props.get("date")) or day_of(props.get("due"))
             if day:
                 title = f"{title} ({day.isoformat()})"
@@ -1298,7 +1350,7 @@ class Vault:
                 ))
         # 프로젝트에 딸린 기록은 고객사를 프로젝트에서 복사한다
         proj = link_targets(props.get("project"))
-        if proj and "customer" not in props and type in ("log", "meeting", "decision", "troubleshooting", "task"):
+        if proj and "customer" not in props and type in ("log", "meeting", "talk", "interview", "decision", "troubleshooting", "task"):
             ppath = self.index.path_of(proj[0])
             if ppath:
                 pnote = Note.parse((self.root / ppath).read_text(encoding="utf-8"))
@@ -1326,7 +1378,8 @@ class Vault:
             "created": now.date().isoformat(), "updated": now.isoformat(timespec="seconds"),
         })
         secs = dict(sections or {})
-        sec_list = [Section(n, secs.pop(n)) for n in spec.required_sections if n in secs]
+        order = [x.name for x in template.sections] if template else spec.required_sections
+        sec_list = [Section(n, secs.pop(n)) for n in order if n in secs]
         sec_list += [Section(n, c) for n, c in secs.items()]
         lead = lead.strip()
         embed = EMBEDS.get(type)
@@ -1629,11 +1682,14 @@ class Vault:
         memo: str = "",
         extra: dict[str, Any] | None = None,
         base_hash: str | None = None,
+        sections: dict[str, str | None] | None = None,
     ) -> dict[str, Any]:
         """일정의 상태·날짜·담당·알림을 바꾼다. 일정은 진행 상황이라 작성자·검증 여부와 상관없이
         draft 등급이면 바꿀 수 있다. 값을 ""로 주면 지운다(end, due, owner, date).
         extra: 그 밖의 일정 값(priority, category, related, links, internal_due, condition, done_check,
         due_basis, estimated, project, customer). project·customer·related는 링크 괄호 없이 줘도 된다.
+        sections: 고쳐 쓸 본문 항목 {이름: 고친 뒤 내용 전체}(null이면 지움). '진행 기록'은 서버가 쓴다.
+        요청·장애(form=issue)의 memo는 '경과' 맨 위에 날짜와 함께 들어간다.
         base_hash를 주면 그사이 다른 곳에서 바뀌었을 때 거부한다(웹 편집 화면)."""
         agent.require("draft")
         changes = {k: v for k, v in (("state", state), ("date", date), ("end", end), ("due", due), ("owner", owner),
@@ -1656,8 +1712,10 @@ class Vault:
             if v == []:
                 v = ""
             changes[k] = v
-        if not changes and not memo.strip():
+        if not changes and not memo.strip() and not sections:
             raise NoteError("bad_request", "바꿀 값이 없습니다.")
+        if "진행 기록" in (sections or {}):
+            raise NoteError("bad_request", "'진행 기록'은 서버가 씁니다.", fix="남길 말은 memo로 주세요.")
         if state is not None and state not in TASK_STATES:
             raise NoteError("bad_property", f"state는 {', '.join(TASK_STATES)} 중 하나입니다.")
         with self._write_lock():
@@ -1677,7 +1735,7 @@ class Vault:
                     raise Problems(cat_errs)
             # 실제로 바뀌는 값만 남긴다(편집 화면은 모든 칸을 보낸다)
             changes = {k: v for k, v in changes.items() if _same(note.properties.get(k), v) is False}
-            if not changes and not memo.strip():
+            if not changes and not memo.strip() and not sections:
                 return {"ok": True, "path": rel, "version": version_hash(full.read_bytes()), "unchanged": True,
                         "properties": {k: _fmt(note.properties.get(k)) for k in ("state", "date", "end", "due")}}
             before = {k: note.properties.get(k) for k in changes}
@@ -1694,12 +1752,33 @@ class Vault:
                 else:
                     note.properties.pop("completed", None)  # 완료 취소: 이전 완료는 진행 기록에 남는다
             desc = ", ".join(f"{k}: {_plain(before[k])} → {_plain(note.properties.get(k))}" for k in changes)
-            line = f"- {now.strftime('%Y-%m-%d %H:%M')} {agent.name}: " + "; ".join(x for x in (desc, memo.strip()) if x)
-            sec = note.section("진행 기록")
-            if sec:
-                sec.content = (sec.content.rstrip() + "\n" + line).strip()
-            else:
-                note.sections.append(Section("진행 기록", line))
+            for name, text in (sections or {}).items():
+                old = note.section(name)
+                if text is None or not str(text).strip():
+                    note.sections = [x for x in note.sections if x.name != name]
+                elif old:
+                    old.content = str(text).strip()
+                else:
+                    note.sections.append(Section(name, str(text).strip()))
+            note_ = memo.strip()
+            if note_ and note.properties.get("form") == "issue":
+                # 요청·장애의 경과는 최근 것이 위로 온다
+                entry = f"- {now.month}월 {now.day}일: {note_}"
+                sec = note.section("경과")
+                if sec:
+                    sec.content = (entry + "\n" + sec.content.strip()).strip()
+                else:
+                    log = next((i for i, x in enumerate(note.sections) if x.name in ("완료 조건", "진행 기록")), len(note.sections))
+                    note.sections.insert(log, Section("경과", entry))
+                note_ = ""
+            what = "; ".join(x for x in (desc, "고쳐 씀: " + ", ".join(sections) if sections else "", note_) if x)
+            if what:
+                line = f"- {now.strftime('%Y-%m-%d %H:%M')} {agent.name}: {what}"
+                sec = note.section("진행 기록")
+                if sec:
+                    sec.content = (sec.content.rstrip() + "\n" + line).strip()
+                else:
+                    note.sections.append(Section("진행 기록", line))
             note.properties["updated"] = now.isoformat(timespec="seconds")
             self._validate(note)
             version = self._write(rel, full, note.render(), agent, f"update_task: {rel}")
@@ -1840,7 +1919,7 @@ class Vault:
             lo, hi = resolve_range(name, today)
         if hi < lo:
             raise NoteError("bad_date", "끝이 시작보다 앞섭니다.")
-        items, overdue = [], []
+        items, overdue, undated = [], [], []
         view = self.areas()
         in_area = view.paths_in(self._resolve_area(area)) if area else None
         for m in self.index.list(type="task"):
@@ -1867,8 +1946,6 @@ class Vault:
             if priority and str(pr.get("priority") or "normal") != priority:
                 continue
             span = task_span(pr)
-            if not span:
-                continue
             row = {
                 "title": m["title"], "path": m["path"], "state": st,
                 **{k: _fmt(pr.get(k)) for k in ("date", "end", "due", "owner", "number", "priority", "category",
@@ -1877,8 +1954,14 @@ class Vault:
                 **{k: link_targets(pr.get(k))[0] for k in ("customer", "project") if link_targets(pr.get(k))},
                 "status": pr.get("status"),
             }
+            if pr.get("form"):
+                row["form"] = str(pr["form"])
             if view.area_of(m["path"]):
                 row["area"] = view.path_of(view.area_of(m["path"]))
+            if not span:  # 날짜를 정하지 않은 할 일
+                if not overdue_only and (st != "done" or include_done or state == "done"):
+                    undated.append(row)
+                continue
             due = day_of(pr.get("due"))
             late = st != "done" and due is not None and due < today
             if late:
@@ -1902,6 +1985,8 @@ class Vault:
         }
         if not overdue_only and overdue:
             out["overdue"] = overdue
+        if undated:
+            out["undated"] = sorted(undated, key=lambda r: r["title"])
         if not overdue_only and (hi - lo).days <= 400:
             country = self.sched.country
             out["country"] = country
@@ -1914,7 +1999,7 @@ class Vault:
         self.maybe_sync()
         out = []
         for m in self.index.list():
-            if m["status"] != "draft" or m["type"] == "task":  # 일정은 진행 상황이라 승인 대상이 아니다
+            if m["status"] != "draft" or not self.needs_approval(m["path"], m["type"]):
                 continue
             meta = self.index.get_meta(m["path"]) or {}
             try:  # 일괄 승인 때 목록을 본 뒤 바뀐 노트는 건너뛰도록 버전을 함께 준다

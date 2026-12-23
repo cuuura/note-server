@@ -1,0 +1,14 @@
+label: 결정
+kind: 지식
+type: decision
+modes: [업무, 개인]
+when: 여러 방법 가운데 이유를 두고 고른 것
+not_when: 회의에서 정한 단순한 일정은 meeting(회의)
+title: 대상 + 결정
+title_example: 개발 서버 접근 포트 제한
+sections:
+  - {name: 배경, required: true, guide: 왜 정해야 했는지, max: 2000}
+  - {name: 검토한 선택지, required: true, guide: 선택지마다 장단점 한 줄}
+  - {name: 결정, required: true, guide: 한 문장, max: 800}
+  - {name: 이유, required: true, guide: 고른 까닭, max: 2000}
+  - {name: 영향 범위, required: true, guide: 무엇이 바뀌는지, max: 2000}

@@ -21,6 +21,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from ..core.errors import NoteError
 from ..core.risky import risky_commands
 from ..core.spaces import Spaces
+from ..core.templates import TYPE_LABELS
 from ..core.vault import Vault
 from .accounts import DEVICE_COOKIE, Accounts, User, client_ip, set_device_cookie
 from .links import note_url, ref_q, target
@@ -28,11 +29,7 @@ from .obsidian_md import render as md_render
 
 COOKIE = "note_review"
 NEXT_PAGES = ("/review", "/schedule", "/notes", "/alerts", "/admin", "/notes/settings", "/collect")  # 로그인 뒤 돌아갈 수 있는 곳
-TYPE_KO = {
-    "howto": "절차", "troubleshooting": "장애", "decision": "결정", "reference": "참고", "project": "프로젝트",
-    "log": "일지", "meeting": "회의", "entity": "서버·시스템", "customer": "고객사", "concept": "개념",
-    "hub": "허브", "person": "사람", "area": "영역",
-}
+TYPE_KO = {k: v for k, v in TYPE_LABELS.items() if k != "task"}
 
 
 APP_HEAD = ('<link rel="manifest" href="/notes/manifest.webmanifest"><meta name="theme-color" content="#2f5d50">'

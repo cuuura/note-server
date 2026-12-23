@@ -83,7 +83,7 @@ TYPES: dict[str, TypeSpec] = {
         SCHEDULE, ("state",), (),
         description=(
             "일정·할 일. 약속처럼 때가 정해진 일정은 date(시작)와 end(끝), 기한이 있는 할 일은 due. "
-            "둘 중 하나는 꼭 있어야 한다. 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM. "
+            "둘 다 모르면 비운다(할 일 목록에 '날짜 없음'으로 보인다). 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM. "
             "state는 todo·doing·done·hold. 담당은 owner(본인은 \"나\"). 이름: 고객사 + 대상 + 할 일 명사형 (예: A사 정기 점검). "
             "선택 값: priority(low·normal·high·urgent), category(일의 구분: 회의·작업 등, list_categories의 이름), "
             "area(영역: 개인/업무·소속. project·customer가 있으면 물려받으니 비운다), "
@@ -122,12 +122,31 @@ TYPES: dict[str, TypeSpec] = {
         ),
         link_props={"parent": AREAS},
     ),
+    # --- 개인·범용 틀 (정의는 templates/*.yaml) ---
+    "memo": TypeSpec(NOTES, ("summary",), ("내용",), description="형식이 없는 메모."),
+    "lesson": TypeSpec(LOGS, ("summary", "date"), ("핵심 내용",), description="수업·강의 기록.", link_props={"project": PROJECTS}),
+    "talk": TypeSpec(LOGS, ("summary", "date"), ("나눈 이야기",), description="통화나 만나서 나눈 대화 기록.",
+                     link_props={"project": PROJECTS, "customer": CUSTOMERS}),
+    "interview": TypeSpec(LOGS, ("summary", "date"), ("질문과 답",), description="묻고 답한 기록.",
+                          link_props={"project": PROJECTS, "customer": CUSTOMERS}),
+    "diary": TypeSpec(LOGS, ("summary", "date"), ("한 일",), description="그날 한 활동 기록.", link_props={"project": PROJECTS}),
+    "term": TypeSpec(CONCEPTS, ("summary",), ("뜻",), description="다시 찾아볼 용어의 뜻."),
+    "method": TypeSpec(NOTES, ("summary",), ("순서",), description="따라 할 생활 속 순서."),
+    "group": TypeSpec(PROJECTS, ("summary",), ("무엇인지",), description="과목·여행처럼 여러 노트가 속하는 묶음."),
+    "thing": TypeSpec(CONCEPTS, ("summary",), ("무엇인지",), description="두고두고 볼 물건."),
     "person": TypeSpec(
         CONCEPTS, (), (),
         description="업무 관계자. 이름은 실명. 업무 연락처(전화번호·이메일)를 적을지는 규정의 '민감 정보' 항목을 따른다. 회의록 참석자와 요청자는 이 노트로 잇는다.",
         link_props={"customer": CUSTOMERS},
     ),
 }
+
+# 더는 새로 만들지 않는 종류 → 대신 쓸 틀. 이미 있는 노트는 그대로 읽고 고친다.
+RETIRED = {"log": "issue"}
+# 업무 노트에서만 요구하는 속성. 개인 영역의 노트에는 없어도 된다.
+WORK_ONLY_PROPS = {"hubs", "customer"}
+# 날짜가 있어야 하는 기록. 비우면 서버가 오늘로 채운다.
+DATED_RECORDS = {"lesson", "talk", "interview", "diary"}
 
 # 모든 노트는 영역(area)을 가리킬 수 있다(영역 노트 자신은 parent).
 for _n, _s in list(TYPES.items()):
@@ -156,12 +175,15 @@ SERVER_PROPS = {"type", "status", "created", "updated", "author", "completed", "
 AGENT_PROPS = {
     "summary", "aliases", "tags", "hubs", "applies_to", "related", "source",
     "project", "customer", "area", "parent", "kind", "state", "period", "date", "end", "due", "owner", "remind", "credentials", "replaced_by",
+    "people",  # 함께한 사람(이름이나 사람 노트 링크)
+    "extras",  # 영역 노트: 그 영역의 노트에 함께 정리할 항목
+    "form",  # 종류 위에 얹는 틀(요청·장애)
     # 일정(task)
     "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated",
 }
 ALL_PROPS = SERVER_PROPS | AGENT_PROPS
 # 날짜·작성자·상태는 링크로 만들지 않는다
-NO_LINK_PROPS = {"kind", "summary", "date", "end", "due", "remind", "period", "state", "credentials", "tags", "aliases",
+NO_LINK_PROPS = {"kind", "form", "extras", "summary", "date", "end", "due", "remind", "period", "state", "credentials", "tags", "aliases",
                  "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated",
                  "completed", "number", "created_by", "updated_by"}
 

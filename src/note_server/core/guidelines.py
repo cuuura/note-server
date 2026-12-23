@@ -2,14 +2,41 @@
 
 from __future__ import annotations
 
-from .schema import TYPES
+from .schema import RETIRED, TYPES
+from .templates import Template, builtin
 
 GENERAL = """\
 # 볼트 작성 규정
 
 ## 무엇을 남기는가
-- 남긴다: 두 번 이상 쓸 절차, 원인이 뻔하지 않았던 장애와 해결, 이유가 있는 결정, 특정 고객사·서버 환경의 특이점.
-- 남기지 않는다: 한 번 묻고 끝난 질문, 공식 문서에 그대로 있는 내용(링크만), 운영 DB의 데이터 행, 개인정보.
+- 개인(area가 '개인' 아래): 사용자가 정리하거나 보관해 달라고 한 것은 모두 남긴다. 수업, 대화, 일지, 메모도 된다.
+- 업무 지식: 두 번 이상 쓸 절차, 원인과 해결을 확인한 문제, 이유가 있는 결정, 특정 고객사·서버 환경의 특이점.
+- 남기지 않는다: 한 번 묻고 끝난 질문, 공식 문서에 그대로 있는 내용(링크만), 운영 DB의 데이터 행,
+  업무 자료에 든 개인정보(명단·주민번호·계좌).
+
+## 틀 고르기
+- 노트는 다섯 종류(메모·기록·할 일·일정·지식·대상)이고, 그 아래 틀이 있다. 틀만 고르면 종류는 서버가 정한다.
+  틀 목록은 이 결과의 templates에 있다(type은 틀 이름, when은 쓸 때, not_when은 쓰지 않을 때).
+- 위에서부터 보고 처음 맞는 것으로 정한다.
+  1. 듣거나 나눈 내용, 그날 한 일 → 기록(lesson·talk·meeting·interview·diary)
+  2. 때나 끝이 있는 일 → 할 일·일정(event·todo·issue)
+  3. 사람·물건·과목·프로젝트가 무엇인지 설명 → 대상
+  4. 확인된 내용이고 다른 때에 또 쓴다 → 지식
+  5. 어디에도 맞지 않거나 확실하지 않다 → memo
+- 고른 뒤 get_guidelines(type=틀 이름)으로 그 틀의 항목·분량·본보기를 읽고 쓴다. 다른 틀은 읽지 않아도 된다.
+- 요청과 장애의 경과는 issue 한 곳에만 적는다. 원인과 해결을 확인하기 전에는 troubleshooting을 만들지 않는다.
+
+## 한 원본을 나누는 기준
+- 할 일·일정: 날짜가 있거나 사용자가 해야 한다고 분명히 말한 것만 따로 만들고 related나 source로 원래 기록과 잇는다.
+- 지식: 이미 있는 지식 노트를 보탤 내용이거나 다른 기록에서도 나온 내용만. 처음 나온 개념은 기록 안에 둔다.
+- 대상(사람·물건·제품): 두 개 이상의 노트에 나올 때만 만든다.
+
+## 글 쓰는 법
+- 확인한 사실만 단정하고, 나머지는 '추정'이라고 적는다. 원본에 없는 내용은 지어내지 않는다.
+  필수 항목인데 내용이 없으면 '확인 안 됨'으로 적는다. 필수가 아닌 항목은 내용이 있을 때만 쓴다.
+- 틀린 내용은 정정을 덧붙이지 않고 그 자리를 고친다. 고치기 전 내용은 수정 이력에 남는다.
+- 문장은 '~다'로 끝낸다. 한 문장에 한 가지만 쓰고, 같은 내용을 두 항목에 되풀이하지 않는다.
+- 틀에 정한 분량을 넘기면 서버가 거부한다. 원문을 옮기지 말고 줄여 쓴다.
 
 ## 순서
 1. 먼저 search로 찾는다. 기존 노트가 있으면 새로 만들지 말고 갱신한다.
@@ -25,10 +52,13 @@ GENERAL = """\
   영역을 물려준다 (3) 수집함 노트에 영역이 있으면 그것 (4) 내용·고객사·회사 서명·사내 용어를 영역 이름·aliases·summary와 견줘 고른다
   (5) 그래도 모르면 area를 비운다. 서버가 업무 노트는 기본 소속(vault.default_area)에 넣고 결과에 area_guessed를 준다.
   개인 내용이 분명하면 area='개인'으로 준다. 어느 경우든 묻지 말고 저장한 뒤, 보고에 '영역 추정: 업무/회사'처럼 알린다.
+- 개인 노트는 '개인' 아래 주제 중 하나를 고른다. 둘에 걸치면 나중에 찾을 때 먼저 떠올릴 쪽으로 정한다.
+  영역의 summary(들어가는 것·들어가지 않는 것)를 따르고, 맞는 주제가 없으면 '개인'에 둔다.
+- 영역에 extras(함께 정리할 항목)가 있으면, 어느 틀을 쓰든 원본에 그 내용이 있을 때 함께 적는다.
 - 회사와 상관없이 어디서든 쓸 기술 지식(제품 사용법, OS·DB 일반 지식)은 area='업무'(업무 공통)에 둔다.
   특정 회사·고객사에만 해당하면 그 소속이다.
 - 지난 소속(state=past) 영역에는 새로 쓰지 않는다(서버가 거부한다). 읽기·찾기는 된다.
-- 영역 나무(만들기·이름 바꾸기·옮기기·합치기·지우기·고객사→소속·기본 소속·닫기)는 request_area_changes로 요청한다.
+- 영역 나무(만들기·설명 고치기·이름 바꾸기·옮기기·합치기·지우기·고객사→소속·기본 소속·닫기)는 request_area_changes로 요청한다.
   바로 바뀌지 않고 사용자가 승인 화면에서 묶음으로 반영한다. 여러 변경은 한 요청에 모은다.
   사용자가 시키지 않았는데 새 영역이 필요해 보이면, 우선 가까운 상위 영역에 넣고 보고에 '하위 영역 제안: 개인 > 취미 > 악기'로 남긴다.
 - 검증된 노트의 영역은 request_area_changes의 set_area로 묶어 요청한다(사람이 승인). 초안은 set_properties(area=...)로 바로,
@@ -36,6 +66,9 @@ GENERAL = """\
 - 찾기·일정 조회는 area로 좁힐 수 있다(search(area=...), list_schedule(area=...)). 하위 영역까지 함께 나온다.
 
 ## 분류
+- hubs와 customer는 업무 노트에만 쓴다. 개인 노트는 비운다.
+- 과목·여행 같은 묶음(group)에 드는 노트는 project에 그 묶음 이름을 넣는다. 묶음 이름은 vault.groups에 있다.
+- people에는 대화·인터뷰를 함께한 사람을 넣는다(사람 노트가 있으면 "[[이름]]", 없으면 이름만).
 - 기술 영역은 hubs(30-hubs의 허브, 최대 2개), 작업의 소속은 customer → project, 기록의 종류는 type.
 - 쓸 수 있는 허브·고객사·프로젝트 이름은 이 결과의 vault 항목에 있다. 목록에 없는 것은 만들지 말고 사용자에게 묻는다.
 - 허브가 애매하면 "다음에 어떤 작업을 하다가 이 노트를 찾을까"로 고른다.
@@ -49,26 +82,26 @@ GENERAL = """\
 
 ## 작업별로 남는 노트
 - 같은 종류의 작업은 절차 노트(howto) 하나를 계속 다듬는다. 작업 건마다 절차 노트를 새로 만들지 않는다.
-- 작업 건 자체는 그 프로젝트의 일지(log)로, 도중에 생긴 문제는 장애 노트(troubleshooting)로 남긴다.
-- 예: DB 이관 → 이관 절차 howto 1개 갱신 + 프로젝트 일지 + 도중 문제는 troubleshooting.
-- 예: 초기 설치 → 설치 체크리스트 howto + 프로젝트 일지. 개발서버 구축 → 구축 절차 howto + 서버 노트(entity).
+- 작업 건 자체와 그 경과는 요청·장애(issue)에 적는다. 작업 일지(log)는 더 만들지 않는다.
+- 예: DB 이관 → 이관 절차 howto 1개 갱신 + 작업 건 issue. 도중 문제는 해결을 확인한 뒤 troubleshooting.
+- 예: 초기 설치 → 설치 체크리스트 howto. 개발서버 구축 → 구축 절차 howto + 서버 노트(entity).
 - 예: 방화벽 작업 → 무엇을 왜 열었는지는 decision, 장비 조작법은 howto.
-- 예: 프레임워크 오류 수정 → 오류마다 troubleshooting, 반영은 그날 일지에.
-- 프로젝트에서 얻은 일반 지식은 절차 노트에 반영하고, 프로젝트 노트나 일지가 그 절차를 링크한다.
+- 예: 프레임워크 오류 신고 → issue 하나로 받아 경과를 적고, 원인과 해결을 확인하면 troubleshooting.
+- 프로젝트에서 얻은 일반 지식은 절차 노트에 반영하고, 프로젝트 노트가 그 절차를 링크한다.
 
 ## 작업 흐름
-- "OO 작업 시작"이면: 그 프로젝트의 최근 일지, 대상 서버 노트, 관련 절차, 그 고객사의 과거 장애를 찾아 요약한다.
+- "OO 작업 시작"이면: 그 프로젝트의 진행 중인 요청·장애, 대상 서버 노트, 관련 절차, 그 고객사의 과거 장애를 찾아 요약한다.
   노트는 만들지 않는다.
-- "작업 끝" 또는 작업 기록을 받으면: 일지 초안을 만들고, 고칠 절차 노트와 새 장애 노트 후보를 함께 제안한다.
-- 일지에 어떤 절차대로 해서 성공했다고 적히면, 그 절차 노트가 draft일 때 사용자에게 승인을 제안한다.
+- "작업 끝" 또는 작업 기록을 받으면: 그 요청·장애의 지금 상황과 경과를 고치고, 고칠 절차 노트와 새 문제 해결 노트 후보를 함께 제안한다.
+- 경과에 어떤 절차대로 해서 성공했다고 적히면, 그 절차 노트가 draft일 때 사용자에게 승인을 제안한다.
   승인은 사람이 승인 화면에서 한다.
-- "프로젝트 끝"이면(요청했을 때만): 일지 전체에서 다른 곳에도 쓸 지식을 뽑아 절차 노트에 반영하고,
+- "프로젝트 끝"이면(요청했을 때만): 요청·장애 전체에서 다른 곳에도 쓸 지식을 뽑아 절차 노트에 반영하고,
   그 프로젝트로 받은 접속 정보 목록을 정리해 반납·삭제할지 사용자에게 묻는다. 확인 뒤 state를 done으로 바꾼다.
 
 ## 이름
-- 파일명은 사람이 읽는 짧은 제목. 날짜·ID 접두어를 붙이지 않는다(일지·회의록은 서버가 붙인다).
-- 장애 노트 제목은 원인이 아니라 증상으로 쓴다. 찾을 때 기억나는 것은 증상이다.
-- summary에는 한 줄 요약을 쓴다. 장애 노트는 증상의 말로 쓴다. 검색 결과와 승인 화면에 보인다.
+- 파일명은 사람이 읽는 짧은 제목. 날짜·ID 접두어를 붙이지 않는다(회의록은 서버가 붙인다).
+- 요청·장애와 문제 해결 노트의 제목은 원인이나 조치가 아니라 증상으로 쓴다. 찾을 때 기억나는 것은 증상이다.
+- summary에는 한 줄 요약을 쓴다. 문제 해결 노트는 증상의 말로 쓴다. 검색 결과와 승인 화면에 보인다.
 
 ## 링크
 - 링크는 뜻이 있을 때만. 속성에 넣은 링크는 본문에 다시 쓰지 않는다(related는 본문에 써도 된다).
@@ -109,11 +142,12 @@ GENERAL = """\
   바로잡고, '스크립트와 녹음이 다르게 적힌 곳'에 있는 이름·숫자·날짜는 확실하지 않으면 두 표현을 함께 적고 보고에서 묻는다.
   status가 waiting인 수집함 노트는 아직 받아쓰는 중이니 정리하지 않는다.
 - [[비밀 노트|<ACCOUNT-1>]], <IP-1> 같은 가린 값은 링크째 그대로 옮겨 쓴다. 원래 값을 추측하거나 되살리지 않는다.
+- 개인 영역의 메모·기록·대상은 승인 없이 바로 쓰인다. 지식과 업무 노트는 사람이 승인한다.
 - 새 노트는 draft로 저장된다. verified 확정은 사람이 승인 화면에서 한다.
 - 검증된(verified) 노트는 직접 고칠 수 없다. 고칠 내용이 생기면 propose_edit로 수정 제안을 남긴다.
   사람이 승인 화면에서 바뀐 부분을 보고 반영하거나 반려한다. 제안은 고칠 섹션의 고친 뒤 내용 전체로 보내고,
   reason에 무엇을 왜 고치는지(예: "12/16 작업에서 3단계 순서가 바뀐 것을 확인")를 쓴다.
-  작업 기록에서 검증된 절차와 다른 점이 나오면 일지는 그대로 만들고, 절차 노트는 수정 제안으로 고친다.
+  작업 기록에서 검증된 절차와 다른 점이 나오면 요청·장애의 경과에는 그대로 적고, 절차 노트는 수정 제안으로 고친다.
 - read_note 결과에 proposals가 있으면 확인한다: pending은 검토 대기(같은 내용을 또 제안하지 않는다),
   rejected는 comment(반려 이유)를 읽고 필요하면 고쳐 다시 제안, stale은 노트가 바뀌었으니 다시 읽고 제안한다.
 - 사람이 남긴 '검토 의견' 섹션이 있는 초안은 의견대로 고친다. 섹션을 통째로 다시 쓸 때는 edit_draft를 쓴다.
@@ -126,6 +160,8 @@ GENERAL = """\
   자기가 만든 검증 전 노트뿐이다. 검증된 노트·남이 만든 노트·영역 노트는 웹 화면에서 사람이 지운다.
 
 ## 일정
+- 요청·장애는 create_task(form="issue", sections={...})로 만들고, 바뀔 때마다 update_task의 sections로 '지금 상황'을 고치고
+  memo로 경과를 더한다(서버가 날짜를 붙여 맨 위에 넣는다).
 - 일정·할 일은 task 노트(50-schedule) 하나로 다룬다. 만들기는 create_task, 상태·날짜 변경은 update_task,
   "오늘/이번 주 일정"은 list_schedule. 오늘 날짜는 list_schedule 결과의 today를 믿는다.
 - 사용자의 기기는 받아 오기만 하므로 기기에서 체크하거나 달력에서 옮긴 것은 서버에 반영되지 않는다.
@@ -141,10 +177,11 @@ GENERAL = """\
 - 뽑는다: 날짜·시점이 정해진 약속(회의, 방문, 점검, 작업, 배포, 교육, 마감), "~까지" 해야 하는 일,
   사용자가 하기로 했거나 사용자에게 요청된 일, 상대(고객사·동료)가 하기로 해서 사용자가 결과를 기다리는 일.
 - 뽑지 않는다: 이미 끝난 지난 일, 사용자와 상관없는 남의 일, 제안·가정 수준("~하면 좋겠다", "검토해 볼까"),
-  인사말·서명·광고 문구의 날짜, 날짜도 기한도 없고 추정할 근거도 없는 일(보고의 '건너뜀'에 적는다).
+  인사말·서명·광고 문구의 날짜, 사용자가 할 일인지 분명하지 않은 일(보고의 '건너뜀'에 적는다).
 - 한 자료에 일정이 여럿이면 하나씩 따로 만든다. 한 일의 준비·본작업처럼 쪼개진 단계는 날짜가 다를 때만 나눈다.
 
 ### 날짜 정하기
+- 사용자가 해야 할 일인데 기한을 추정할 근거도 없으면 date와 due를 비우고 만든다. 목록에 '날짜 없음'으로 보인다.
 - 정해진 날에 하는 일은 date(시작, 여러 날이면 end까지), "~까지" 하는 일은 due, 시작일과 마감이 둘 다 있으면 둘 다.
 - 상대 날짜의 기준일은 자료의 날짜(메일 보낸 날, 회의일, 문서 작성일)이고, 없으면 오늘. 주는 월요일 시작.
 - 연도가 없는 날짜가 기준일보다 한 달 넘게 앞이면 다음 해로 본다.
@@ -206,7 +243,7 @@ GENERAL = """\
 PERSONAL = """\
 # 이 공간은 개인·일상용 볼트입니다
 
-아래 업무용 규정 가운데 이 절과 부딪히는 부분은 이 절을 따릅니다. 형식(종류별 필수 속성·섹션)은 그대로 서버가 검사합니다.
+아래 규정 가운데 이 절과 부딪히는 부분은 이 절을 따릅니다. 형식(틀마다 필요한 항목)은 그대로 서버가 검사합니다.
 
 ## 무엇을 남기는가
 - 남긴다: 다시 찾아볼 생활 정보(가전·차량·집 관리, 수리 기록), 레시피, 여행·행사 기록, 배운 것, 취미 활동,
@@ -216,10 +253,10 @@ PERSONAL = """\
 ## 분류
 - hubs는 기술 영역이 아니라 생활 주제(예: 요리, 집, 여행, 취미)다. 쓸 수 있는 이름은 vault 항목에 있는 것만이고,
   없으면 만들지 말고 사용자에게 묻는다.
-- customer·project는 보통 비운다. 모임·동호회 활동처럼 묶음이 필요할 때만 project를 쓴다.
-- 종류는 이렇게 고른다: 레시피·하는 방법 → howto(applies_to에는 대상, 예: 우리 집 보일러),
-  고장·문제 해결 → troubleshooting, 구매·선택 이유 → decision, 자료·링크·메모 → reference(source에 출처나 "직접 입력").
-- 업무용 '작업별로 남는 노트'와 '작업 흐름'(일지·고객사 절차·접속 정보 반납)은 쓰지 않는다.
+- customer는 비운다. project에는 묶음(group: 과목·여행·모임) 이름을 넣는다.
+- 틀은 이렇게 고른다: 레시피·하는 방법 → method, 고장·문제 해결 → troubleshooting(applies_to에는 대상, 예: 우리 집 보일러),
+  구매·선택 이유 → decision, 출처가 있는 자료 → reference, 형식 없는 글 → memo, 대화 → talk, 수업 → lesson, 그날 한 일 → diary.
+- 영역이 '개인' 아래인지 확인한다. 새 노트의 area는 '개인'이나 그 아래 주제로 준다.
 
 ## 일정
 - 일정 규칙은 그대로 쓰되, 제목은 고객사 없이 '대상 + 할 일'로 쓴다(예: 자동차 정기 점검, 아이 학원 상담).
@@ -245,25 +282,36 @@ def rules_for(preset: str = "work", extra: str = "", contact: bool = True) -> st
     return out
 
 
+def _full(t: Template) -> dict:
+    """틀 하나의 정의와 그 종류가 요구하는 속성."""
+    spec = TYPES[t.type]
+    return {**t.full(), "folder": spec.folder, "required_properties": list(spec.required_props),
+            "required_sections": list(dict.fromkeys((*spec.required_sections, *t.required))), "about": spec.description}
+
+
 def guidelines(note_type: str | None = None, vault_names: dict[str, list[str]] | None = None,
-               preset: str = "work", extra: str = "", contact: bool = True) -> dict:
-    """vault_names: 지금 볼트에 있는 허브·고객사·프로젝트 이름. 속성 링크는 이 안에서만 고른다.
+               preset: str = "work", extra: str = "", contact: bool = True,
+               templates: dict[str, Template] | None = None) -> dict:
+    """note_type이 없으면 규정과 틀 목록(이름·쓸 때·쓰지 않을 때), 있으면 그 틀 하나의 정의와 본보기.
+    vault_names: 지금 볼트에 있는 허브·고객사·프로젝트 이름. 속성 링크는 이 안에서만 고른다.
     preset·extra: 공간(회원)별 작성 요령, contact: 연락처를 적어도 되는 공간인지(core.space_profile)."""
-    types = {
-        name: {
-            "folder": spec.folder,
-            "required_properties": list(spec.required_props),
-            "required_sections": list(spec.required_sections),
-            "about": spec.description,
-        }
-        for name, spec in TYPES.items()
-        if note_type in (None, name)
-    }
-    out: dict = {"ok": True, "types": types}
+    ts = builtin() if templates is None else templates
     if note_type is None:
-        out["rules"] = rules_for(preset, extra, contact)
+        out: dict = {"ok": True, "templates": [t.brief() for t in ts.values()],
+                     "next": "틀을 고른 뒤 get_guidelines(type=틀 이름)으로 항목·분량·본보기를 읽고 쓰세요.",
+                     "rules": rules_for(preset, extra, contact)}
         if vault_names is not None:
             out["vault"] = vault_names
-    elif not types:
-        out = {"ok": False, "error": "unknown_type", "message": f"알 수 없는 종류: {note_type}", "types": sorted(TYPES)}
-    return out
+        return out
+    if note_type == "task":  # 일정·할 일·요청·장애가 모두 task다
+        return {"ok": True, "templates": {k: _full(t) for k, t in ts.items() if t.type == "task"}}
+    t = ts.get(note_type) or next((x for x in ts.values() if x.label == note_type), None)
+    if t is not None:
+        return {"ok": True, "templates": {t.key: _full(t)}}
+    if note_type in ("hub", "area"):
+        spec = TYPES[note_type]
+        return {"ok": True, "templates": {note_type: {"type": note_type, "folder": spec.folder, "about": spec.description}}}
+    if note_type in RETIRED:
+        return {"ok": False, "error": "retired_type", "message": f"'{note_type}' 노트는 더 만들지 않습니다.",
+                "fix": f"작업 경과는 {RETIRED[note_type]}(요청·장애)에 적으세요."}
+    return {"ok": False, "error": "unknown_type", "message": f"알 수 없는 틀: {note_type}", "types": sorted(ts)}

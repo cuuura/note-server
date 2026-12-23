@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,11 @@ def _as_list(v: Any) -> list[str]:
     if isinstance(v, list):
         return [str(x) for x in v]
     return [str(v)]
+
+
+def _names(v: Any) -> list[str]:
+    """사람 이름 목록. 링크든 그냥 이름이든 이름만."""
+    return [n for x in _as_list(v) for n in (link_targets(x) or [x.strip()]) if n]
 
 
 @dataclass
@@ -235,12 +241,12 @@ class Index:
     def link_rows(self) -> list[dict]:
         """비밀 노트를 뺀 모든 노트와 그 노트가 가리키는 링크 대상(본문·속성). 연결 그래프용.
         source 속성(출처·원본) 링크는 src로 따로 준다."""
-        q = ("SELECT m.path, m.title, m.type, m.status, m.summary, f.body, f.props "
+        q = ("SELECT m.path, m.title, m.type, m.status, m.summary, f.body, f.props, m.created "
              "FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed = 0")
         with self._lock:
             rows = self._db.execute(q).fetchall()
         out = []
-        for path, title, ty, st, sm, body, props in rows:
+        for path, title, ty, st, sm, body, props, created in rows:
             links = body_links(body or "")
             try:
                 pr = json.loads(props or "{}")
@@ -253,7 +259,8 @@ class Index:
                 (src if k == "source" else links).extend(link_targets(v))  # 출처(원본)는 따로
             out.append({"path": path, "title": title, "type": ty, "status": st, "summary": sm or "", "links": links,
                         "src": src, "customer": link_targets(pr.get("customer")),
-                        "project": link_targets(pr.get("project"))})
+                        "project": link_targets(pr.get("project")), "people": _names(pr.get("people")),
+                        "date": str(pr.get("date") or pr.get("due") or created or "")[:10]})
         return out
 
     def texts(self) -> dict[str, dict]:
@@ -339,9 +346,12 @@ class Index:
                            updated_after=updated_after, paths=paths)
         return [h for h, _ in found[: max(1, min(limit, 50))]]
 
-    def peek(self, query: str, limit: int = 5) -> tuple[int, list[tuple[Hit, str]]]:
-        """검색창 미리보기: (전체 건수, 앞쪽 몇 건과 본문에서 검색어가 처음 나온 줄). 차례는 search와 같다."""
+    def peek(self, query: str, limit: int = 5, last: Callable[[str], bool] | None = None) -> tuple[int, list[tuple[Hit, str]]]:
+        """검색창 미리보기: (전체 건수, 앞쪽 몇 건과 본문에서 검색어가 처음 나온 줄). 차례는 search와 같고,
+        last(경로)가 참인 노트는 뒤로 보낸다."""
         found = self._find(query)
+        if last:
+            found.sort(key=lambda x: last(x[0].path))
         words = [w.lower() for w in query.split()]
         return len(found), [
             (h, next((ln.strip() for ln in body.splitlines() if any(w in ln.lower() for w in words)), ""))

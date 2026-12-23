@@ -1,0 +1,12 @@
+label: 일정
+kind: 할 일·일정
+type: task
+modes: [업무, 개인]
+when: 시작하는 날이나 시각이 정해진 일
+not_when: "'언제까지'만 있으면 todo(할 일)"
+title: 고객사나 상대 + 하는 일
+title_example: A사 정기 점검
+sections:
+  - {name: 내용, required: true, guide: 1~2문장. 추정한 날짜는 근거를 적는다, max: 1500}
+rules:
+  - create_task로 만들고 date(시작)를 넣는다. 장소와 함께할 사람이 있으면 내용에 적는다

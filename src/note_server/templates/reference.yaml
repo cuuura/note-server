@@ -1,0 +1,12 @@
+label: 참고
+kind: 지식
+type: reference
+modes: [업무, 개인]
+when: 출처가 있는 자료에서 필요한 부분을 남길 때
+not_when: 공식 문서에 그대로 있으면 링크만. 출처가 없으면 memo(메모)
+title: 자료의 주제
+title_example: 연말 배포 제한 기간
+sections:
+  - {name: 내용, required: true, guide: 필요한 부분만 요약하고 확인한 날짜를 적는다}
+rules:
+  - source에 출처(웹 주소, 문서 이름, 수집함 노트)를 넣는다

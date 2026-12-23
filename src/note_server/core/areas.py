@@ -37,6 +37,7 @@ class AreaNode:
     number: int | None = None
     summary: str = ""
     aliases: list[str] = field(default_factory=list)
+    extras: str = ""  # 이 영역의 노트에 함께 정리할 항목(예: 병원, 처방, 다음 예약)
 
 
 class AreaSettings:
@@ -86,6 +87,7 @@ class AreaView:
         by_title = {r[1].lower(): r for r in rows}
         self._eff: dict[str, str | None] = {}
         self._why: dict[str, str] = {}
+        self._personal: dict[str | None, bool] = {}
 
         def norm(name: str | None) -> str | None:
             if not name:
@@ -168,6 +170,16 @@ class AreaView:
     def area_of(self, path: str) -> str | None:
         return self._eff.get(path)
 
+    def is_personal(self, path: str) -> bool:
+        """'개인' 영역(하위 포함)에 드는 노트인가. 영역이 없는 노트는 업무로 본다."""
+        a = self._eff.get(path)
+        if a not in self._personal:
+            self._personal[a] = self.root_of(a) == PERSONAL
+        return self._personal[a]
+
+    def personal_paths(self) -> set[str]:
+        return {p for p in self._eff if self.is_personal(p)}
+
     def source_of(self, path: str) -> str:
         """영역을 어디서 얻었나: area(직접)·project·customer·self(영역 노트) 또는 ''(없음)."""
         return self._why.get(path, "")
@@ -220,7 +232,7 @@ class AreaView:
             total = sum(counts.get(k, 0) for k in self.descendants(n.name))
             out.append({
                 "name": n.name, "path": self.path_of(n.name), "parent": self.node(n.parent).name if self.node(n.parent) else None,
-                "kind": n.kind, "state": n.state, "depth": depth, "number": n.number, "summary": n.summary,
+                "kind": n.kind, "state": n.state, "depth": depth, "number": n.number, "summary": n.summary, "extras": n.extras,
                 "aliases": n.aliases, "notes": counts.get(n.name.lower(), 0), "notes_with_children": total,
                 "note_path": n.path, "default": n.name.lower() == (self.default_name or "").lower(),
             })
@@ -248,6 +260,7 @@ def build(index: Index, vault_root: Path, default: str = "") -> AreaView:
         nodes[title.lower()] = AreaNode(
             title, path, parent, kind, state, num if isinstance(num, int) else None,
             str(pr.get("summary") or ""), [str(a) for a in (pr.get("aliases") or []) if a],
+            str(pr.get("extras") or ""),
         )
     return AreaView(nodes, rows, default)
 

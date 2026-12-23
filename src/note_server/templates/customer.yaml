@@ -1,0 +1,11 @@
+label: 고객사
+kind: 대상
+type: customer
+modes: [업무]
+when: 고객사 전반에 통하는 사실
+not_when: 특정 서버의 사실은 entity(서버·시스템)
+title: 고객사 이름
+title_example: A사
+sections:
+  - {name: 개요, required: true, guide: 1~2문장, max: 800}
+  - {name: 요청·접근 절차, required: true, guide: 순서대로}

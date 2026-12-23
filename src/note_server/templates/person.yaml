@@ -1,0 +1,11 @@
+label: 사람
+kind: 대상
+type: person
+modes: [업무, 개인]
+when: 두 개 이상의 노트에 나온 사람
+not_when: 누구인지 모르면(성이나 직함뿐이면) 만들지 않는다
+title: 이름만
+title_example: 홍길동
+sections:
+  - {name: 관계, required: true, guide: 나와 어떤 사이인지 한 줄. 업무면 소속과 맡은 일, max: 400}
+  - {name: 기억할 것, guide: 다시 볼 사실만, max: 1500}
