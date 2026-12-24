@@ -13,7 +13,7 @@
 | `read_note` | read | 경로·제목·별칭으로 읽기, 버전 해시와 백링크 |
 | `create_note` | draft | 새 노트를 draft로 생성. 폴더·날짜·작성자는 서버가 정함 |
 | `append_section` | draft | 섹션 끝에 덧붙이기 |
-| `edit_draft` | draft | 검증 전 노트의 섹션을 통째로 다시 쓰기(검토 의견 반영). 초안 등급은 자기가 만든 초안만 |
+| `edit_draft` | draft | 검증 전 노트의 섹션을 통째로 다시 쓰기. 검토 의견을 반영했으면 `review_note`에 한 줄. 초안 등급은 자기가 만든 초안만 |
 | `set_properties` | draft | 속성 변경, outdated 표시 |
 | `propose_edit` | draft | 검증된(verified) 노트 수정 제안. 노트는 그대로 두고, 사람이 `/review`에서 바뀐 부분을 보고 반영·반려한다. 제안은 볼트의 `.note-server/proposals/`(git·WebDAV 밖) |
 | `delete_note` | draft | 노트·일정을 휴지통으로 옮김(30일 보관). 일정과 검증 전 노트만, 검증된 노트는 웹에서 사람이 지운다 |
@@ -147,7 +147,7 @@ Remotely Save: 서버 주소 `https://<도메인>/dav`, 아이디·WebDAV 비밀
 
 ## 승인 화면과 수집 페이지 (2단계)
 
-- `/review`: 초안 승인. 검토자 계정만 들어간다 (`note-server user add <아이디> full --reviewer --space <공간>` 또는 `note-server user reviewer <아이디> on`). 승인하면 verified, 의견을 남기면 노트의 '검토 의견' 섹션에 쌓이고 에이전트가 읽고 고친다.
+- `/review`: 초안 승인. 검토자 계정만 들어간다 (`note-server user add <아이디> full --reviewer --space <공간>` 또는 `note-server user reviewer <아이디> on`). 승인하면 verified, 의견은 본문이 아니라 검토 기록(볼트의 `.note-server/reviews/`, git·WebDAV 밖)에 남고 노트 화면 '작성·수정 이력'의 비고에 보인다. 에이전트는 `read_note`의 `review_comments`로 읽고 고친 뒤 `edit_draft`의 `review_note`로 무엇을 고쳤는지 적는다. 예전 노트의 '검토 의견' 섹션은 서버가 처음 뜰 때 한 번 이 기록으로 옮긴다.
 - `/collect`: 수집 페이지(`note-intake` 컨테이너, `note-server intake`). 메모·로그·설정 파일·사진을 넣으면
   - 원본은 `NOTE_RAW_DIR`에만 남는다.
   - 파일은 한 번에 10개, 각 5MB(녹음 파일은 100MB, 합계 200MB). 글 파일은 UTF-8·CP949·UTF-16을 읽는다.
@@ -161,7 +161,7 @@ Remotely Save: 서버 주소 `https://<도메인>/dav`, 아이디·WebDAV 비밀
   - AI가 없거나 응답하지 않으면 새 값은 '미분류'에 적는다. PC가 켜지면 재검사가 맞는 노트로 옮긴다.
   - 가린 사본이 `00-inbox`에 생긴다. 에이전트가 노트를 만들며 source에 수집함 노트를 링크하면 처리됨(done)이 된다.
   - 수집함 노트의 'AI 재검토'(`/collect/recheck`): 서버에 남은 원본을 로컬 AI로 처음부터 다시 검사한다(종류 판단·핵심 로직 떼기·규칙이 놓친 값 찾기·비밀 노트 분류). 같은 경로·번호로 다시 쓰고 처리 상태·만든 노트는 둔다. 통째로 핵심 로직이면 비밀 노트로 옮기고 수집함 노트는 휴지통으로. PC가 꺼져 있으면 아무것도 바꾸지 않는다. AI가 응답하지 않아 `ai_check: failed`로 들어간 정리 전 수집물은 재검사 주기마다 PC가 켜져 있으면 자동으로 다시 검사한다.
-  - '다시 정리 요청'(`/notes/again`): 의견을 '검토 의견' 섹션에 붙이고 status를 new로 돌려 에이전트가 다시 정리하게 한다. 수집함 노트는 웹에서만 지울 수 있다(에이전트는 불가).
+  - '다시 정리 요청'(`/notes/again`): 의견을 검토 기록에 적고 status를 new로 돌려 에이전트가 다시 정리하게 한다. 수집함 노트는 웹에서만 지울 수 있다(에이전트는 불가).
   - 자리표시자와 원래 값의 대응은 원본 폴더에만 남는다(`.mask.json`). 비밀 노트가 바뀌면 이것으로 볼트의 링크를 다시 맞춘다.
   - 비밀 값의 해시(핵심 로직은 줄 해시)가 공유 볼륨(`secret-hashes.txt`)으로 나가고, 창구는 저장 때 이 값이 섞였는지 다시 검사한다.
   - 종류를 '핵심 로직'으로 고르면 볼트에 넣지 않고 80-private에 핵심 로직 노트(`type: logic`)로 둔다. 이후 수집물에 그 로직 줄이 3줄 이상 이어서 나오면 그 부분이 `[[A사 로그인 로직|<LOGIC-1>]]`로 바뀐다.

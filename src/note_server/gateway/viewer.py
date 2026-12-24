@@ -962,6 +962,12 @@ details.hist table{width:100%;border-collapse:collapse;font-size:13px;margin:0 0
 details.hist th,details.hist td{text-align:left;padding:6px 16px;border-top:1px solid var(--line);vertical-align:top}
 details.hist th{color:var(--mut);font-weight:500}details.hist td.hw{white-space:nowrap;color:var(--mut)}
 details.hist .who{white-space:nowrap}
+details.hist td.hwhat{white-space:nowrap}details.hist td.hmemo{width:55%;overflow-wrap:anywhere}
+details.hist td.hmemo p,.rvlog li p{margin:0 0 4px}details.hist td.hmemo ul,details.hist td.hmemo ol{margin:0;padding-left:18px}
+.rvlog>ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px;font-size:14px;overflow-wrap:anywhere}
+@media(max-width:760px){details.hist table.noted thead{display:none}details.hist table.noted tr{display:block;padding:8px 16px;border-top:1px solid var(--line)}
+details.hist table.noted td{display:inline-block;padding:0 8px 0 0;border:0}details.hist table.noted td.hmemo{display:block;width:auto;padding:4px 0 0}
+details.hist table.noted td.hmemo:empty{display:none}}
 .body{font-size:16px;line-height:1.8;overflow-wrap:anywhere}.body h1,.body h2{font-size:22px;margin:28px 0 8px}
 .body h3{font-size:18px;margin:22px 0 6px}.body p{margin:0 0 14px}
 .body pre{background:var(--code-bg);color:var(--code-fg);padding:14px 16px;border-radius:8px;overflow-x:auto;font-size:13px}
@@ -2446,7 +2452,7 @@ class Viewer:
                 f'<h1 class="title">{no_html}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{sens}'
                 + (f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
                    if props else "")
-                + f'<article class="body">{rendered}</article>{self._history_html(vault, path)}</div>')
+                + f'<article class="body">{rendered}</article>{self._history_html(vault, path, kind)}</div>')
         bl = data.get("backlinks") or []
         metas = {p: (vault.index.get_meta(p) or {}) for p in bl[:50]}
         cards = [(note_url(vault, p), p.rsplit("/", 1)[-1].removesuffix(".md"),
@@ -2494,7 +2500,7 @@ class Viewer:
                 cache[who] = f'<span class="who ai" title="AI">🤖 {html.escape(who)}</span>'
         return cache[who]
 
-    def _history_html(self, vault, path: str) -> str:
+    def _history_html(self, vault, path: str, kind) -> str:
         """노트 아래 '작성·수정 이력' 표. 서버가 git 기록에서 만든다(노트 본문에는 넣지 않는다)."""
         if path.startswith(PRIVATE + "/"):
             return ""
@@ -2503,6 +2509,7 @@ class Viewer:
             return ""
         cache: dict[str, str] = {}
         trs = []
+        noted = any(r["note"] for r in rows)  # 비고(검토 의견·반영 내용)가 있을 때만 칸을 둔다
         for r in rows:
             who = r["who"]
             if " 제안 → " in who and who.endswith(" 승인"):
@@ -2512,10 +2519,17 @@ class Viewer:
                 who_html = self._who_html(who, cache)
             w = r["when"]
             when = f"{w[:10].replace('-', '.')} {w[11:16]}" if len(w) >= 16 else html.escape(w)
-            trs.append(f'<tr><td class="hw">{when}</td><td>{who_html}</td><td>{html.escape(r["what"])}</td></tr>')
+            trs.append(f'<tr><td class="hw">{when}</td><td>{who_html}</td><td class="hwhat">{html.escape(r["what"])}</td>'
+                       + (f'<td class="hmemo">{self._history_note(r, kind)}</td>' if noted else "") + "</tr>")
         return (f'<details class="props hist"><summary>작성·수정 이력 {len(rows)}</summary>'
-                '<table><thead><tr><th>언제</th><th>누가</th><th>무엇</th></tr></thead><tbody>'
+                f'<table{" class=noted" if noted else ""}><thead><tr><th>언제</th><th>누가</th><th>무엇</th>'
+                + ("<th>비고</th>" if noted else "") + "</tr></thead><tbody>"
                 + "".join(trs) + "</tbody></table></details>")
+
+    @staticmethod
+    def _history_note(r: dict, kind) -> str:
+        out = _mark_links(md_render(r["note"]), kind) if r["note"] else ""
+        return ('<span class="pill draft">반영 전</span>' if r["open"] else "") + out
 
     # --- 내보내기(MD 파일·복사)와 공개 링크 ---
     def _shares(self, vault) -> Shares:

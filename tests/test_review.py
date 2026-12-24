@@ -45,8 +45,11 @@ def test_review_flow(vault, full, vault_dir, tmp_path):
     c.post("/review/note", data={"csrf": token, "path": r["path"], "version": version,
                                  "action": "comment", "comment": "되돌리기 절차 보강"})
     text = (vault_dir / r["path"]).read_text(encoding="utf-8")
-    assert "## 검토 의견" in text and "me: 되돌리기 절차 보강" in text and "status: draft" in text
+    assert "되돌리기 절차 보강" not in text and "status: draft" in text  # 의견은 본문에 안 들어간다
     note = c.get("/review/note", params={"path": r["path"]}).text
+    assert "지난 의견" in note and "되돌리기 절차 보강" in note and "반영 전" in note
+    page = c.get("/notes/view", params={"path": r["path"]}).text
+    assert "<th>비고</th>" in page and "되돌리기 절차 보강" in page
     version = re.search(r'name="version" value="([^"]+)"', note).group(1)
     assert note.index('value="comment"') < note.index('value="approve"')  # 두 버튼은 따로 떨어진 상자
     assert note.count('<form method="post" action="/review/note"') >= 2
@@ -79,7 +82,7 @@ def test_bulk_approve(vault, full, vault_dir, tmp_path):
     assert "status: verified" in (vault_dir / a["path"]).read_text(encoding="utf-8")
     assert "status: draft" in (vault_dir / b["path"]).read_text(encoding="utf-8")
     # 전체 승인: 목록을 본 뒤 d가 바뀌면 d는 건너뛴다 (a는 이미 승인돼 건너뜀)
-    vault.review("me", path=d["path"], base_hash=sel[d["path"]], action="comment", comment="보강")
+    vault.append_section(full, path=d["path"], base_hash=sel[d["path"]], section="절차", content="4. 확인")
     all_items = re.findall(r'name="all" value="([^"]+)"', page)
     r = c.post("/review/bulk", data={"csrf": token, "action": "all", "all": all_items})
     assert "1건 승인했습니다" in r.text and "2건은" in r.text
