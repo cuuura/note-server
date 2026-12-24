@@ -5,6 +5,7 @@
   비밀번호를 비우면 서버가 만들어 한 번만 보여 준다. WebDAV 비밀번호도 같이 만들 수 있다.
 - 회원 한 명: 등급·에이전트 이름·검토자·관리자, 공간 옮기기, 비밀번호 재설정, WebDAV 발급·끄기,
   연결 끊기(발급한 토큰 모두), 끄기·켜기, 삭제.
+- 사용량: 공간(회원 노트 폴더)마다 노트·첨부·비밀 노트·수집 원본·변경 이력·휴지통 크기.
 - 공간 만들기. 공간 지우기는 노트가 사라지므로 화면에 두지 않는다.
 
 관리자는 note-server user admin 아이디 on 으로 정한다. 처음 버전을 올리면 기본 공간의 검토자가 관리자가 된다.
@@ -15,15 +16,18 @@ from __future__ import annotations
 
 import html
 import secrets
+import shutil
 from datetime import datetime
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from ..core.space_profile import KIND_KO, OPTIONAL_KINDS, PRESETS, parse_allow
 from ..core.spaces import check_name
+from ..core.usage import human, measure
 from ..core.vault import GRADES
 from .accounts import User
 from .review import COOKIE, ReviewApp, _csrf
@@ -50,6 +54,13 @@ user-select:all;word-break:break-all;margin:6px 0 12px}
 .adm dl.kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:12px 0 16px;font-size:14px}.adm dl.kv dt{color:var(--mut)}
 .adm dl.kv dd{margin:0}.adm .danger{border-color:#e9b4ad}.adm .danger .gh{color:#9f1f13}
 .adm .spaces{display:flex;gap:8px;flex-wrap:wrap}.adm .form .go{width:auto;padding:10px 20px}
+.adm .use .urow b{flex:1}.adm .use .sum{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
+.adm .use .bar{height:8px;border-radius:4px;background:var(--soft);margin:10px 0 0;overflow:hidden}
+.adm .use .bar i{display:block;height:100%;border-radius:4px;background:var(--acc)}
+.adm .use table{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0 0}
+.adm .use td{padding:5px 0;border-top:1px solid var(--line)}.adm .use td+td{text-align:right;font-variant-numeric:tabular-nums}
+.adm .use td:nth-child(2){color:var(--mut)}.adm .use td:last-child{width:96px}
+.adm .use summary{cursor:pointer;font-size:14px;color:var(--mut);margin-top:12px}
 @media (max-width:640px){.adm .grid2{grid-template-columns:1fr}}
 @media (prefers-color-scheme:dark){.adm .pill.off{background:#3a1d19;color:#f4a596}.adm .danger{border-color:#6b2d25}}
 </style>"""
@@ -180,7 +191,8 @@ class AdminPage:
                       f'pattern="[a-z0-9][a-z0-9_\\-]{{0,31}}" autocapitalize="off" style="max-width:240px">'
                       f'<button class="gh">공간 만들기</button></form>') if can_space else (
             '<p class="tiny">서버에 NOTE_SPACES_DIR이 없어 새 공간을 만들 수 없어요.</p>')
-        body = (f'<div class="phead"><h1 class="title">회원 관리</h1><span class="cnt">{len(users)}명</span></div>'
+        body = (f'<div class="phead"><h1 class="title">회원 관리</h1><span class="cnt">{len(users)}명</span>'
+                f'<a class="gh" style="margin-left:auto" href="/admin/usage">사용량</a></div>'
                 f'{self._flash(request.query_params)}'
                 f'<h2 class="sub">사람 {len(people)}</h2><div class="ulist">{"".join(map(row, people)) or "<p class=none>없어요</p>"}</div>'
                 f'<h2 class="sub">에이전트 계정 {len(agents)}</h2><div class="ulist">{"".join(map(row, agents)) or "<p class=none>없어요</p>"}</div>'
@@ -367,6 +379,53 @@ class AdminPage:
                 f'{self._flash(request.query_params)}{info}{perms}{space}{pw}{mfa}{mcp}{dav}{conn}{danger}')
         return self._page(request, me, u.username, body)
 
+    # --- 사용량 ---
+    async def usage(self, request: Request) -> Response:
+        me, deny = self._admin(request)
+        if deny:
+            return deny
+        from .viewer import FOLDER_KO
+
+        st = self.spaces.settings
+        members: dict[str, list[str]] = {}
+        for u in self.acc.list_users():
+            members.setdefault(self._space(u), []).append(u.username)
+
+        def scan():
+            got = [(n, measure(self.spaces.paths(n), st.auth_db.parent)) for n in self.spaces.names()]
+            return sorted(got, key=lambda x: -x[1].total), shutil.disk_usage(st.vault).free
+
+        rows, free = await run_in_threadpool(scan)
+        top = max((u.total for _, u in rows), default=0) or 1
+
+        def line(label: str, s) -> str:
+            size = f"<td>{s.files:,}개</td><td>{human(s.bytes)}</td>" if s else "<td></td><td>확인 전</td>"
+            return f"<tr><td>{html.escape(label)}</td>{size}</tr>"
+
+        cards = []
+        for name, u in rows:
+            kinds = [("노트", u.notes), ("첨부 파일", u.attach), ("비밀 노트", u.secret), ("수집 원본", u.raw),
+                     ("변경 이력", u.history), ("휴지통", u.trash)]
+            if u.system.files:
+                kinds.append(("기타", u.system))
+            folders = "".join(line(FOLDER_KO.get(f, f) or "폴더 밖", s)
+                              for f, s in sorted(u.folders.items(), key=lambda x: -x[1].bytes))
+            cards.append(
+                f'<div class="box use" style="padding-top:16px"><div class="urow"><b>{html.escape(name)}</b>'
+                f'<span class="sum">{human(u.total)}</span></div>'
+                f'<div class="cnt">회원 {html.escape(", ".join(members.get(name, [])) or "없음")}</div>'
+                f'<div class="bar"><i style="width:{u.total / top * 100:.1f}%"></i></div>'
+                f'<table>{"".join(line(k, s) for k, s in kinds)}</table>'
+                + (f"<details><summary>노트 폴더별</summary><table>{folders}</table></details>" if folders else "")
+                + "</div>")
+        raw_at = min((u.raw_at for _, u in rows if u.raw), default=0)
+        at = datetime.fromtimestamp(raw_at, ZoneInfo(st.tz)).strftime("%m-%d %H:%M") if raw_at else ""
+        body = ('<a class="crumb" href="/admin">← 회원 관리</a>'
+                '<div class="phead"><h1 class="title">사용량</h1>'
+                f'<span class="cnt">전체 {human(sum(u.total for _, u in rows))} · 남은 공간 {human(free)}</span></div>'
+                + (f'<p class="cnt">수집 원본은 {at} 기준</p>' if at else "") + "".join(cards))
+        return self._page(request, me, "사용량", body)
+
     # --- 공간 설정: 민감정보 필터·작성 요령 ---
     def _space_back(self, name: str, err: str = "", ok: str = "") -> RedirectResponse:
         q = {k: v for k, v in (("s", name), ("err", err), ("ok", ok)) if v}
@@ -516,6 +575,7 @@ class AdminPage:
         server.custom_route("/admin", methods=["GET"], include_in_schema=False)(self.index)
         server.custom_route("/admin/user", methods=["GET", "POST"], include_in_schema=False)(self.user)
         server.custom_route("/admin/user/add", methods=["POST"], include_in_schema=False)(self.add_user)
+        server.custom_route("/admin/usage", methods=["GET"], include_in_schema=False)(self.usage)
         server.custom_route("/admin/space", methods=["GET", "POST"], include_in_schema=False)(self.space)
         server.custom_route("/admin/space/add", methods=["POST"], include_in_schema=False)(self.add_space)
 

@@ -166,3 +166,53 @@ def test_first_visitor_becomes_admin(vault, tmp_path):
     assert r.status_code == 303 and r.headers["location"] == "/notes" and acc.get_user("evil") is None
     assert "로그인" in c2.get("/notes").text
     assert acc.create_first_admin("evil2", PW) is False
+
+
+def test_admin_usage(vault, tmp_path):
+    from note_server.core.spaces import SpacePaths
+    from note_server.core.usage import human, measure, save_raw
+
+    c, acc, s = _setup(vault, tmp_path)
+    _login(c, "me")
+    assert c.get("/admin/usage").status_code == 403
+    _login(c, "boss")
+    d = s.spaces_dir / "mom"
+    for rel, n in {"10-notes/a.md": 100, "10-notes/그림.png": 2048, "40-logs/b.md": 50, ".git/x": 30,
+                   ".note-server/trash/t/n.md": 20, ".obsidian/app.json": 5, "80-private/s.md": 7}.items():
+        (d / rel).parent.mkdir(parents=True, exist_ok=True)
+        (d / rel).write_bytes(b"x" * n)
+    (d / "10-notes" / "밖.md").symlink_to(tmp_path / "none")
+    private, raw = tmp_path / "priv", tmp_path / "raw"
+    private.mkdir(), raw.mkdir()
+    (private / "p.md").write_bytes(b"x" * 3)
+    (raw / "r.txt").write_bytes(b"x" * 3 * 1024 * 1024)
+    page = c.get("/admin/usage").text
+    assert "확인 전" in page  # 수집 컨테이너가 아직 재지 않음
+    save_raw(tmp_path, "mom", raw)
+    u = measure(SpacePaths("mom", d, tmp_path / "i", private), tmp_path)
+    assert (u.attach.bytes, u.secret.bytes, u.history.bytes, u.trash.bytes, u.system.bytes) == (2048, 10, 30, 20, 5)
+    assert u.raw.bytes == 3 * 1024 * 1024 and u.raw.files == 1
+    assert u.notes.files == 3 and u.folders["40-logs"].bytes == 50
+    page = c.get("/admin/usage").text
+    assert "3.0MB" in page and "2.0KB" in page and "mom" in page and "그림" not in page
+    assert 'href="/admin/usage"' in c.get("/admin").text
+    assert [human(n) for n in (0, 1023, 1024, 1024**2 - 1, 1024**3)] == ["0B", "1023B", "1.0KB", "1.0MB", "1.0GB"]
+
+
+def test_intake_records_raw_usage(vault, tmp_path):
+    import time
+
+    from note_server.core.usage import load_raw
+    from note_server.intake.app import IntakeApp
+
+    s = Settings(vault=vault.root, index_path=tmp_path / "idx.db", auth_db=tmp_path / "auth.sqlite3",
+                 private_dir=tmp_path / "priv", raw_dir=tmp_path / "raw")
+    app = IntakeApp(s, vault)
+    (app.raw / "a.txt").write_bytes(b"x" * 500)
+    app.start_queue()
+    for _ in range(100):
+        got, at = load_raw(tmp_path, s.default_space)
+        if got:
+            break
+        time.sleep(0.05)
+    assert got and got.bytes >= 500 and at > 0

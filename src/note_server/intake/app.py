@@ -46,6 +46,7 @@ from ..core.pages import back_to_page
 from ..core.note import close_fences, link_targets, version_hash
 from ..core.schema import INBOX
 from ..core.spaces import SpacePaths, Spaces
+from ..core.usage import save_raw
 from ..core.vault import Vault
 from ..gateway.accounts import Accounts
 from ..gateway.review import login_page
@@ -70,6 +71,7 @@ MAX_FILE = 5 * 1024 * 1024
 MAX_AUDIO = 100 * 1024 * 1024  # 녹음 파일(통화·회의)은 길어서 따로 둔다
 MAX_FILES = 10
 QUEUE_TRIES = 3
+RAW_USAGE_EVERY = 600  # 관리 화면 사용량에 쓸 원본 폴더 크기를 다시 재는 간격(초)
 STT_NOTE = {"waiting": "PC에서 받아쓰는 중. 끝나면 이 노트에 채워짐", "later": "PC가 켜지면 받아써서 이 노트에 채움",
             "failed": "녹음을 받아쓰지 못함", "canceled": "녹음 받아쓰기를 취소함"}
 MAX_TOTAL = 200 * 1024 * 1024
@@ -661,12 +663,19 @@ class IntakeApp(SecretWorkshop):
         self._queue_on = True
 
         def loop():
+            measured = None
             while True:
                 try:
                     self._held_purge()
                     self.queue_run()
                 except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
                     print(f"수집 대기열 오류: {type(e).__name__}: {e}", flush=True)
+                if measured is None or time.monotonic() - measured >= RAW_USAGE_EVERY:
+                    measured = time.monotonic()
+                    try:
+                        save_raw(self.settings.auth_db.parent, self.space, self.raw)
+                    except OSError as e:
+                        print(f"수집 원본 사용량 오류: {type(e).__name__}: {e}", flush=True)
                 self._queue_kick.wait(every)
                 self._queue_kick.clear()
 
