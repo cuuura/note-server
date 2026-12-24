@@ -126,6 +126,108 @@ def test_new_rename_relinks_vault_and_merge_delete(vault, vault_dir, tmp_path):
     assert r.status_code == 303 and not (tmp_path / "private" / "빈 노트.md").exists()
 
 
+def test_rename_sent_twice_opens_renamed_note(vault, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    _, ver, csrf = _edit(c)
+    act = lambda **d: c.post("/collect/secret/action", data={"csrf": csrf, "t": NOTE, "version": ver, **d},  # noqa: E731
+                             follow_redirects=False)
+    first = act(op="rename", new="A사 운영 WAS")
+    again = act(op="rename", new="A사 운영 WAS")
+    assert first.status_code == again.status_code == 303
+    assert first.headers["location"] == again.headers["location"]
+    assert "이름을 바꿨어요" in c.get(again.headers["location"]).text
+    # 옛 화면에서 다른 작업을 누르면 하지 않고 지금 노트로 보낸다
+    r = act(op="rename", new="다른 이름")
+    assert r.headers["location"].endswith("ok=stale") and app.private.exists("A사 운영 WAS")
+    # 옛 주소는 여러 번 바뀐 뒤에도 지금 노트를 연다
+    _, v2, _ = _edit(c, "A사 운영 WAS")
+    c.post("/collect/secret/action", data={"csrf": csrf, "op": "rename", "t": "A사 운영 WAS", "version": v2,
+                                           "new": "A사 새 WAS"}, follow_redirects=False)
+    page = c.get("/collect/secret/edit", params={"t": NOTE})
+    assert page.status_code == 200 and 'data-title="A사 새 WAS"' in page.text
+    # 이름을 처음으로 되돌려도 돈다
+    _, v3, _ = _edit(c, "A사 새 WAS")
+    c.post("/collect/secret/action", data={"csrf": csrf, "op": "rename", "t": "A사 새 WAS", "version": v3,
+                                           "new": NOTE}, follow_redirects=False)
+    assert app.private.moved_to("A사 운영 WAS") == NOTE and _edit(c)[0].status_code == 200
+    # 처음부터 없던 이름은 목록으로 가는 링크만
+    assert c.get("/collect/secret/edit", params={"t": "없는 노트"}).status_code == 404
+    r = c.post("/collect/secret/action", data={"csrf": csrf, "op": "rename", "t": "없는 노트", "version": "x", "new": "새것"})
+    assert r.status_code == 400 and 'href="/collect/secret">← 비밀 작업실' in r.text
+
+
+def test_merge_and_rename_fix_every_link_form(vault, full, vault_dir, tmp_path):
+    from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
+
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    app.private.create("me", "A사 새 접속")
+    forms = [f"[[{NOTE}|🔒IP]]", f"[[{NOTE}\\|🔒IP]]", f"[[80-private/{NOTE}|x]]", f"[[{NOTE.lower()}]]", f"[[{NOTE}.md]]"]
+    secs = {**HOWTO_SECTIONS, "절차": "| 대상 | IP |\n| --- | --- |\n| WAS | " + forms[1] + " |\n\n" + "\n".join(forms)}
+    path = vault.create(full, type="howto", title="접속 절차", properties=HOWTO_PROPS, sections=secs)["path"]
+    note = vault_dir / path
+    bare = vault_dir / "10-notes" / "서버.md"
+    bare.write_text(f"---\ntype: entity\ncredentials: {NOTE}\n---\n\n본문\n", encoding="utf-8")
+    _, ver, csrf = _edit(c)
+    r = c.post("/collect/secret/action", data={"csrf": csrf, "op": "merge", "t": NOTE, "version": ver,
+                                               "into": "A사 새 접속"}, follow_redirects=False)
+    assert r.status_code == 303 and "ok=merged" in r.headers["location"]
+    t = note.read_text(encoding="utf-8")
+    assert NOTE.lower() not in t.lower() and t.count("[[A사 새 접속") == 6 and "[[A사 새 접속\\|🔒IP]]" in t
+    assert "credentials: 'A사 새 접속'" in bare.read_text(encoding="utf-8")
+    # 이미 끊어진 링크: 합친 뒤에 옛 이름으로 저장된 글도 정기 정리가 되살린다
+    note.write_text(t.replace("[[A사 새 접속|x]]", f"[[{NOTE}|x]]") + "\n덧붙임\n", encoding="utf-8")
+    assert app.flow.relink_moved() == 1 and NOTE not in note.read_text(encoding="utf-8")
+    assert app.flow.relink_moved() == 0
+
+
+def test_relink_continues_after_one_note_fails(vault, vault_dir, tmp_path, monkeypatch):
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    (vault_dir / "10-notes").mkdir(exist_ok=True)
+    for n in ("가", "나"):
+        (vault_dir / "10-notes" / f"{n}.md").write_text(f"[[{NOTE}|🔒IP]]\n", encoding="utf-8")
+    real, failed = vault.system_write, []
+
+    def flaky(rel, *a, **k):
+        if not failed and rel.startswith("10-notes/"):
+            failed.append(rel)
+            raise OSError("git 잠금")
+        return real(rel, *a, **k)
+
+    monkeypatch.setattr(vault, "system_write", flaky)
+    _, ver, csrf = _edit(c)
+    r = c.post("/collect/secret/action", data={"csrf": csrf, "op": "rename", "t": NOTE, "version": ver,
+                                               "new": "A사 운영 WAS"}, follow_redirects=False)
+    assert r.status_code == 303 and failed
+    assert sorted("[[A사 운영 WAS|" in (vault_dir / "10-notes" / f"{n}.md").read_text(encoding="utf-8")
+                  for n in ("가", "나")) == [False, True]
+    assert app.flow.relink_moved() == 1  # 실패한 노트는 다음 정리 때
+
+
+def test_rename_keeps_pending_proposal_applicable(vault, full, vault_dir, tmp_path):
+    from note_server.core.vault import Agent
+
+    from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
+
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    secs = {**HOWTO_SECTIONS, "절차": f"[[{NOTE}|🔒IP]]로 접속"}
+    path = vault.create(full, type="howto", title="접속 절차", properties=HOWTO_PROPS, sections=secs)["path"]
+    vault.review("me", path=path, base_hash=vault.read(path)["version"], action="approve")
+    vault.propose_edit(Agent("ai", "draft"), note=path, base_hash=vault.read(path)["version"], reason="추가",
+                       sections={"참고": f"[[{NOTE}|🔒계정]]"})
+    _, ver, csrf = _edit(c)
+    c.post("/collect/secret/action", data={"csrf": csrf, "op": "rename", "t": NOTE, "version": ver,
+                                           "new": "A사 운영 WAS"}, follow_redirects=False)
+    p = vault.pending_proposals()[0]
+    assert NOTE not in p.text and vault.proposal_target(p)[1] is not None
+    vault.decide_proposal("me", pid=p.id, action="apply")
+    t = (vault_dir / path).read_text(encoding="utf-8")
+    assert NOTE not in t and "[[A사 운영 WAS|🔒계정]]" in t
+
+
 def test_logic_old_body_still_masked(vault, vault_dir, tmp_path):
     app, _ = _app(vault, tmp_path)
     c = _client(app)
@@ -354,3 +456,18 @@ def test_ask_without_local_ai(vault, tmp_path):
     assert "로컬 AI에게 묻기" not in page
     _, _, csrf = _edit(c)
     assert _ask(c, csrf, "계정?").status_code == 503
+
+
+def test_links_follow_values_moved_before_empty_note_is_deleted(vault, vault_dir, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    (vault_dir / "10-notes").mkdir(exist_ok=True)
+    note = vault_dir / "10-notes" / "가.md"
+    note.write_text(f"[[{NOTE}|🔒IP]]\n", encoding="utf-8")
+    act = lambda **d: c.post("/collect/secret/action", data={"t": NOTE, **d}, follow_redirects=False)  # noqa: E731
+    for v in ("10.20.3.15", "appadmin"):
+        _, ver, csrf = _edit(c)
+        assert act(csrf=csrf, version=ver, op="move", value=v, into="A사 새 접속").status_code == 303
+    _, ver, csrf = _edit(c)
+    assert act(csrf=csrf, version=ver, op="delete").status_code == 303
+    assert "[[A사 새 접속|🔒IP]]" in note.read_text(encoding="utf-8")

@@ -426,6 +426,38 @@ class PrivateStore:
                 out.append(rec)
         return out[-limit:][::-1]
 
+    def moved(self) -> dict[str, str]:
+        """없어진 비밀 노트 이름 -> 지금 이름. 이름 바꾸기·합치기 기록을 따라간다.
+        값을 모두 한 노트로 옮긴 뒤 지운 빈 노트도 그 노트로 본다. 지금 있는 이름은 넣지 않는다."""
+        hops: list[tuple[str, str]] = []
+        sent: dict[str, set[str]] = {}
+        for r in reversed(self.changes(limit=10**9)):  # 오래된 것부터
+            note, act, detail = str(r.get("note")), r.get("action"), str(r.get("detail") or "").removeprefix("→ ")
+            if act == "이름 바꿈":
+                hops.append((note, detail))
+            elif act == "합침":
+                hops.append((note, re.sub(r", 값 \d+개 옮김$", "", detail)))
+            elif act == "값 옮김":
+                sent.setdefault(note, set()).add(detail.rsplit(", ", 1)[0])
+            elif act == "지움" and len(to := sent.pop(note, set())) == 1:
+                hops.append((note, to.pop()))
+        have = {p.stem for p in self._files()}
+        low = {t.lower() for t in have}
+        out = {}
+        for i, (old, _) in enumerate(hops):  # 같은 이름을 여러 번 썼으면 마지막에 없어진 때가 남는다
+            cur = old
+            for a, b in hops[i:]:
+                if a == cur:
+                    cur = b
+            out.pop(old, None)
+            # 대소문자만 다른 노트가 따로 있으면 링크가 그 노트를 열므로 옮겨진 것으로 보지 않는다
+            if old not in have and cur in have and (cur.lower() == old.lower() or old.lower() not in low):
+                out[old] = cur
+        return out
+
+    def moved_to(self, title: str) -> str | None:
+        return self.moved().get(title)
+
     def versions(self, title: str) -> list[str]:
         d = self.root / VERSIONS / title
         return sorted((p.stem for p in d.glob("*.md")), reverse=True) if d.is_dir() else []

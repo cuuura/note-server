@@ -53,6 +53,31 @@ def _split(text: str) -> tuple[str, dict, str]:
     return "", {}, text
 
 
+_LINK_NAME = re.compile(r"\[\[([^\[\]|#^\n\\]+)(?=[\]|#^\\])")
+_CREDENTIALS = re.compile(r"^(credentials:[ \t]*)(['\"]?)([^'\"\[\]\n]+?)\2[ \t]*$", re.MULTILINE)
+
+
+def relink_names(text: str, moved: dict[str, str]) -> str:
+    """[[옛 이름]] 링크의 이름만 바꾼다(moved: 소문자 옛 이름 -> 새 이름).
+    화면이 여는 꼴은 모두 본다: 별칭·제목 붙은 링크, 표 안의 `\\|`, 80-private/ 경로, .md, 대소문자 차이.
+    credentials 속성은 대괄호 없이 이름만 적혀 있기도 하다."""
+    def key(name: str) -> str:
+        return name.strip().rsplit("/", 1)[-1].removesuffix(".md").strip().lower()
+
+    def link(m: re.Match) -> str:
+        new = moved.get(key(m.group(1)))
+        return f"[[{new}" if new else m.group(0)
+
+    def cred(m: re.Match) -> str:
+        new = moved.get(key(m.group(3)))
+        return m.group(1) + "'" + new.replace("'", "''") + "'" if new else m.group(0)
+
+    text = _LINK_NAME.sub(link, text)
+    if text.startswith("---\n") and (end := text.find("\n---", 4)) > 0:
+        text = _CREDENTIALS.sub(cred, text[:end]) + text[end:]
+    return text
+
+
 def _dump(props: dict) -> str:
     return yaml.safe_dump(props, allow_unicode=True, sort_keys=False, width=1000).strip()
 
@@ -340,6 +365,59 @@ class SecretFlow:
         return n
 
     # --- 볼트 전체 ---
+    def relink_moved(self) -> int:
+        """이름이 바뀌거나 합쳐져 없어진 비밀 노트를 가리키는 링크를 지금 노트로 고친다. 고친 노트 수.
+
+        변경 기록 전체를 보므로 예전에 못 고치고 끊어진 링크와, 그 뒤에 옛 이름으로 저장된 글도 되살린다.
+        승인 대기 중인 수정 제안과 원본 대응표의 핵심 로직 이름도 고친다. 한 노트에서 실패해도 나머지는 이어 간다."""
+        titles = self.vault.index.titles()
+        moved = {old.lower(): new for old, new in self.store.moved().items()
+                 if titles.get(old.lower(), PRIVATE).split("/", 1)[0] in (PRIVATE, META)}  # 같은 이름의 일반 노트가 있으면 그 노트 링크다
+        if not moved:
+            return 0
+        changed = 0
+        root = self.vault.root
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            top = Path(dirpath).relative_to(root).parts
+            if top and top[0] in (PRIVATE, META):
+                dirs[:] = []
+                continue
+            for f in files:
+                if f.endswith(".md") and not f.startswith("."):
+                    p = Path(dirpath) / f
+                    try:
+                        changed += self._relink_file(p, moved)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"비밀 노트 링크 고치기 실패: {p.relative_to(root)}: {type(e).__name__}: {e}", flush=True)
+        self.vault.rewrite_proposals(lambda t: relink_names(t, moved))
+        # 핵심 로직은 대응표에 노트 이름이 값으로 들어 있다
+        for mp in [*self.raw.rglob(".mask.json"), *self.raw.glob("import/*/mask/**/*.json")]:
+            try:
+                data = json.loads(mp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            hit = False
+            for ph, kv in data.items():
+                if isinstance(kv, list) and len(kv) == 2 and kv[0] == "logic" and str(kv[1]).lower() in moved:
+                    data[ph] = ["logic", moved[str(kv[1]).lower()]]
+                    hit = True
+            if hit:
+                _atomic_json(mp, data)
+        return changed
+
+    def _relink_file(self, p: Path, moved: dict[str, str]) -> bool:
+        rel = p.relative_to(self.vault.root).as_posix()
+        for _ in range(3):  # 읽고 쓰는 사이 다른 저장이 끼면 다시 읽는다
+            text = p.read_text(encoding="utf-8")
+            new = relink_names(text, moved)
+            if new == text:
+                return False
+            if self.vault.system_write(rel, new, "secret-workshop", f"비밀 노트 이름 변경 반영: {rel}",
+                                       expect=version_hash(text.encode("utf-8"))):
+                return True
+        raise RuntimeError("다른 저장과 계속 겹침")
+
     def reconcile(self) -> int:
         """비밀 노트가 바뀐 뒤 볼트의 자리표시자를 다시 맞춘다. 고친 노트 수."""
         inbox_maps: dict[str, Mapping] = {}

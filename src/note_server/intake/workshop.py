@@ -303,6 +303,9 @@ class SecretWorkshop:
         try:
             props, body, ver = self.private.load(title)
         except NoteError as e:
+            now = self.private.moved_to(title)
+            if now:  # 이름이 바뀌었거나 합쳐진 노트의 옛 주소
+                return RedirectResponse(_q(now), status_code=303)
             return self._ws_page(f'<p class="flash err">{_esc(e.message)}</p><a href="/collect/secret">← 비밀 작업실</a>',
                                  sid, 404)
         if title == EXCLUDE:
@@ -314,6 +317,7 @@ class SecretWorkshop:
                "merged": "합쳤어요. 볼트의 링크도 이 노트로 고쳤어요.",
                "restored": "그 버전으로 되돌렸어요. 그사이 생긴 값은 옛 값으로 남아 계속 가려져요.",
                "saved": "저장했어요.",
+               "stale": "그사이 이름이 바뀐 노트예요. 방금 누른 작업은 하지 않았어요.",
                "moved": "값을 이 노트로 옮겼어요.",
                "ai": "로컬 AI 제안을 반영했어요. 잘못됐으면 아래 '이전 버전'에서 되돌릴 수 있어요.",
                "declassified": "비밀에서 뺐어요. 제외 목록에 이유와 함께 남았어요."}.get(request.query_params.get("ok", ""), "")
@@ -638,17 +642,14 @@ class SecretWorkshop:
             return self._ws_page(f'<p class="flash err">잘못된 요청이에요.</p>{back}', sid, 400)
         try:
             if op == "rename":
-                new = await run_in_threadpool(self.private.rename, user.username, title, str(form.get("new", "")), ver)
-                if new != title:
-                    await run_in_threadpool(self._ws_relink, title, new)
+                new = await run_in_threadpool(self._ws_rename, user.username, title, str(form.get("new", "")), ver)
                 return RedirectResponse(_q(new) + "&ok=renamed", status_code=303)
             if op == "merge":
                 into = str(form.get("into", ""))
-                r = await run_in_threadpool(self.private.merge, user.username, title, into, ver)
-                await run_in_threadpool(self._ws_relink, title, r["title"])
-                return RedirectResponse(_q(r["title"]) + "&ok=merged", status_code=303)
+                into = await run_in_threadpool(self._ws_merge, user.username, title, into, ver)
+                return RedirectResponse(_q(into) + "&ok=merged", status_code=303)
             if op == "delete":
-                await run_in_threadpool(self.private.delete_empty, user.username, title, ver)
+                await run_in_threadpool(self._ws_delete, user.username, title, ver)
                 return RedirectResponse("/collect/secret?deleted=1", status_code=303)
             if op == "move":
                 into = await run_in_threadpool(self.private.relocate, user.username, title, str(form.get("value", "")),
@@ -668,49 +669,36 @@ class SecretWorkshop:
             await run_in_threadpool(self.private.restore_version, user.username, title, str(form.get("stamp", "")), ver)
             return RedirectResponse(_q(title) + "&ok=restored", status_code=303)
         except NoteError as e:
+            if e.code == "not_found" and not self.private.exists(title):
+                # 링크를 고치는 동안 버튼을 또 누르면 옛 이름으로 다시 온다. 지금 노트로 보낸다
+                now = self.private.moved_to(title)
+                if now:
+                    done = (op == "rename" and str(form.get("new", "")).strip() == now and "renamed"
+                            or op == "merge" and str(form.get("into", "")) == now and "merged" or "stale")
+                    return RedirectResponse(_q(now) + "&ok=" + done, status_code=303)
+                back = '<a href="/collect/secret">← 비밀 작업실</a>'
             return self._ws_page(f'<p class="flash err">{_esc(e.message)}</p>{back}', sid,
                                  409 if e.code == "conflict" else 400)
 
-    def _ws_relink(self, old: str, new: str) -> int:
-        """볼트 노트의 [[old]]·[[old|…]]·[[old#…]] 링크를 new로, 원본 대응표의 핵심 로직 이름도 new로 고친다."""
-        rx = re.compile(r"\[\[" + re.escape(old) + r"(?=[\]|#^])")
-        changed = 0
-        root = self.vault.root
-        for dirpath, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            top = Path(dirpath).relative_to(root).parts
-            if top and top[0] in (PRIVATE, META):
-                dirs[:] = []
-                continue
-            for f in files:
-                if not f.endswith(".md") or f.startswith("."):
-                    continue
-                p = Path(dirpath) / f
-                text = p.read_text(encoding="utf-8")
-                if f"[[{old}" not in text:
-                    continue
-                new_text = rx.sub("[[" + new.replace("\\", "\\\\"), text)
-                if new_text != text:
-                    rel = p.relative_to(root).as_posix()
-                    if self.vault.system_write(rel, new_text, "secret-workshop", f"비밀 노트 이름 변경 반영: {rel}",
-                                               expect=version_hash(text.encode("utf-8"))):
-                        changed += 1
-        # 핵심 로직은 대응표에 노트 이름이 값으로 들어 있다
-        for mp in [*self.raw.rglob(".mask.json"), *self.raw.glob("import/*/mask/**/*.json")]:
-            try:
-                data = json.loads(mp.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            hit = False
-            for ph, kv in data.items():
-                if isinstance(kv, list) and len(kv) == 2 and kv[0] == "logic" and kv[1] == old:
-                    data[ph] = ["logic", new]
-                    hit = True
-            if hit:
-                tmp = mp.with_suffix(".tmp")
-                tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                os.replace(tmp, mp)
-        return changed + self._ws_reconcile()
+    # 노트를 바꾸는 일과 링크 고치기를 한 번에 한다. 화면을 떠나 요청이 끊겨도 링크까지 고친다
+    def _ws_rename(self, user: str, title: str, new: str, expect: str) -> str:
+        t = self.private.rename(user, title, new, expect)
+        if t != title:
+            self._ws_relink()
+        return t
+
+    def _ws_merge(self, user: str, title: str, into: str, expect: str) -> str:
+        t = self.private.merge(user, title, into, expect)["title"]
+        self._ws_relink()
+        return t
+
+    def _ws_delete(self, user: str, title: str, expect: str) -> None:
+        self.private.delete_empty(user, title, expect)
+        self._ws_relink()
+
+    def _ws_relink(self) -> int:
+        """없어진 비밀 노트를 가리키는 링크를 지금 노트로 고치고, 가린 자리도 다시 맞춘다."""
+        return self.flow.relink_moved() + self._ws_reconcile()
 
     def _ws_reconcile(self) -> int:
         """볼트의 가린 자리를 지금 비밀 노트에 다시 맞춘다. 실패해도 비밀 노트 변경은 끝난 일이라 화면은 이어 간다."""
@@ -866,6 +854,18 @@ WORKSHOP_JS = r"""'use strict';
     src.hidden = false; src.rows = 14; src.style.width = '100%'; src.addEventListener('input', mark);
   }
   window.addEventListener('beforeunload', e => { if (dirty && !busy) { e.preventDefault(); e.returnValue = ''; } });
+  // 이름 바꾸기·합치기 등은 링크를 고치느라 몇 초 걸릴 수 있다. 그동안 또 눌러 두 번 보내지 않게 한다
+  const acts = [...document.querySelectorAll('form[action="/collect/secret/action"]')];
+  let sent = null;
+  acts.forEach(f => f.addEventListener('submit', e => {
+    if (sent) { e.preventDefault(); return; }
+    if (dirty) return;  // 떠나기 확인에서 취소할 수 있으므로 잠그지 않는다
+    const b = e.submitter; sent = {b, text: b ? b.textContent : ''};
+    if (b) { b.textContent = '처리 중…'; b.style.opacity = '.6'; }
+  }));
+  window.addEventListener('pageshow', () => {  // 뒤로 가기로 돌아오면 다시 누를 수 있게
+    if (sent && sent.b) { sent.b.textContent = sent.text; sent.b.style.opacity = ''; }
+    sent = null; });
   async function save() {
     if (busy) return;
     const body = getBody();
