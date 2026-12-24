@@ -1,6 +1,6 @@
 """설정 › 로그인 보안: TOTP(인증 앱)와 패스키 관리.
 
-바꾸는 일(TOTP 켜기·끄기, 복구 코드 새로 받기, 패스키 추가·지우기)은 지금 비밀번호를 한 번 더 확인한다.
+바꾸는 일(TOTP 켜기·끄기, 복구 코드 새로 받기, 패스키 추가·지우기, 비밀 노트 열 때 인증)은 지금 비밀번호를 한 번 더 확인한다.
 웹 비밀번호 로그인 때 TOTP를 물을지만 비밀번호 없이 바꾼다(더 안전한 쪽으로 켜는 것과 같은 무게라서).
 """
 
@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
-from .accounts import User, client_ip
+from .accounts import SECRET_TTL, User, client_ip
 from .mfa import group, otpauth_uri, qr_svg
 from .review import COOKIE, _csrf
 
@@ -29,6 +29,8 @@ background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14p
 .sec .pk{list-style:none;padding:0;margin:8px 0}.sec .pk li{display:flex;gap:10px;align-items:center;justify-content:space-between;
 border-top:1px solid var(--line);padding:8px 0;flex-wrap:wrap}.sec .pk li:first-child{border-top:0}
 .sec .pk small{color:var(--mut);display:block}.sec .msg{color:var(--err,#b42318);font-size:14px;margin:6px 0 0}
+.sec .cks{display:flex;gap:6px 18px;flex-wrap:wrap;width:100%}.sec .ck{display:flex;gap:6px;align-items:center;margin:0;font-size:14px}
+.sec .ck input{width:auto;margin:0}.sec .ck small{color:var(--mut)}
 .sec details{margin-top:6px}.sec details summary{cursor:pointer;color:var(--mut);font-size:14px}
 </style>"""
 
@@ -96,7 +98,19 @@ def security_box(review, request: Request, user: User, notice: str = "") -> str:
         add = '<p class="tiny">https 공개 주소에서만 쓸 수 있어요.</p>'
     pk = ('<h3>패스키</h3><p class="tiny">지문·얼굴·PIN만으로 웹에 로그인해요.</p>'
           + (f'<ul class="pk">{rows}</ul>' if rows else '<p class="tiny">아직 없어요.</p>') + add)
-    return f'<section class="setbox sec" id="security"><h2>로그인 보안</h2>{CSS}{notice}{totp}{pk}</section>'
+    # --- 비밀 노트 열 때 인증 ---
+    picked = user.secret_lock.split(",") if user.secret_lock else []
+    ready = {"password": "", "totp": "" if user.totp else "TOTP를 먼저 켜 주세요",
+             "passkey": "" if rows and origin else "패스키를 먼저 추가해 주세요"}
+    boxes = "".join(
+        f'<label class="ck"><input type="checkbox" name="m" value="{m}"{" checked" if m in picked and not why else ""}'
+        f'{" disabled" if why else ""}> {name}{f" <small>{why}</small>" if why else ""}</label>'
+        for m, name in (("password", "비밀번호"), ("totp", "인증 앱(TOTP)"), ("passkey", "패스키")) for why in (ready[m],))
+    lock = (f'<h3>비밀 노트 열 때 인증 <span class="st{" on" if picked else ""}">{"✓ 켜짐" if picked else "꺼짐"}</span></h3>'
+            f'<p class="tiny">고른 방법 중 하나로 인증해야 열려요. 한 번 인증하면 {SECRET_TTL // 60}분 동안 묻지 않아요. '
+            '모두 빼면 꺼져요.</p>'
+            + form("secret_lock", f'<div class="cks">{boxes}</div>{_pw("lp")}', "저장"))
+    return f'<section class="setbox sec" id="security"><h2>로그인 보안</h2>{CSS}{notice}{totp}{pk}{lock}</section>'
 
 
 def _codes_page(review, request: Request, user: User, codes: list[str], title: str) -> Response:
@@ -127,7 +141,7 @@ class SecurityPage:
             return self._back(err="요청이 만료됐습니다. 다시 시도해 주세요.")
         action = str(form.get("action", ""))
         name = user.username
-        if action in ("totp_start", "totp_off", "recovery", "passkey_del"):
+        if action in ("totp_start", "totp_off", "recovery", "passkey_del", "secret_lock"):
             if not self.acc.confirm_password(name, str(form.get("password", "")), client_ip(request)):
                 return self._back(err="비밀번호가 맞지 않아요.")
         try:
@@ -153,6 +167,11 @@ class SecurityPage:
             if action == "recovery":
                 codes = self.acc.new_recovery_codes(name)
                 return _codes_page(self.r, request, user, codes, "복구 코드를 새로 만들었어요")
+            if action == "secret_lock":
+                methods = [str(m) for m in form.getlist("m")]
+                self.acc.set_secret_lock(name, methods)
+                return self._back(ok="이제 비밀 노트를 열 때 인증해요." if self.acc.get_user(name).secret_lock
+                                  else "비밀 노트를 열 때 묻지 않아요.")
             if action == "passkey_del":
                 if self.acc.passkey_delete(name, str(form.get("id", ""))):
                     return self._back(ok="패스키를 지웠어요.")

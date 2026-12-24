@@ -79,9 +79,6 @@ class PasskeyApp:
                             headers={"Cache-Control": "no-store"})
 
     async def login(self, request: Request) -> Response:
-        from webauthn import verify_authentication_response
-        from webauthn.helpers import base64url_to_bytes
-
         from .review import NEXT_PAGES
 
         if not self._ok_origin(request):
@@ -89,14 +86,27 @@ class PasskeyApp:
         d = await self._json(request)
         if d is None:
             return self._err("잘못된 요청이에요.")
-        ch = self._take(str(d.get("id", "")), "pk-login")
+        user, bad = self._verify(d, "pk-login")
+        if bad:
+            return bad
+        nxt = str(d.get("next", "/review"))
+        nxt = nxt if nxt in NEXT_PAGES else "/review"
+        return self.r.set_session(JSONResponse({"ok": True, "next": nxt}, headers={"Cache-Control": "no-store"}),
+                                  request, user)
+
+    def _verify(self, d: dict, kind: str, username: str = ""):
+        """패스키 서명 확인: (계정, None) 또는 (None, 오류 응답). username을 주면 그 계정의 패스키만 받는다."""
+        from webauthn import verify_authentication_response
+        from webauthn.helpers import base64url_to_bytes
+
+        ch = self._take(str(d.get("id", "")), kind)
         if not ch:
-            return self._err("시간이 지났어요. 다시 눌러 주세요.")
+            return None, self._err("시간이 지났어요. 다시 눌러 주세요.")
         cred = d.get("credential") if isinstance(d.get("credential"), dict) else {}
         pk = self.acc.passkey(str(cred.get("id", "")))
         fail = "등록되지 않은 패스키예요. 설정에서 이 기기의 패스키를 추가했는지 확인해 주세요."
-        if not pk:
-            return self._err(fail, 401)
+        if not pk or (username and pk["username"] != username):
+            return None, self._err(fail, 401)
         try:
             v = verify_authentication_response(
                 credential=cred, expected_challenge=base64url_to_bytes(ch["challenge"]),
@@ -104,18 +114,57 @@ class PasskeyApp:
                 credential_public_key=pk["public_key"], credential_current_sign_count=pk["sign_count"],
                 require_user_verification=True)
         except Exception:  # noqa: BLE001 - 서명·도전값·주소가 하나라도 틀리면 실패
-            return self._err("패스키 확인에 실패했어요. 다시 해 주세요.", 401)
+            return None, self._err("패스키 확인에 실패했어요. 다시 해 주세요.", 401)
         handle = (cred.get("response") or {}).get("userHandle")
         if handle and not hmac.compare_digest(str(handle), _b64u(self.acc.webauthn_user_id(pk["username"]))):
-            return self._err(fail, 401)
+            return None, self._err(fail, 401)
         user = self.acc.get_user(pk["username"])
         if not user or user.disabled or not user.reviewer:
-            return self._err("로그인할 수 없는 계정이에요.", 403)
+            return None, self._err("로그인할 수 없는 계정이에요.", 403)
         self.acc.passkey_used(str(cred.get("id")), v.new_sign_count)
-        nxt = str(d.get("next", "/review"))
-        nxt = nxt if nxt in NEXT_PAGES else "/review"
-        return self.r.set_session(JSONResponse({"ok": True, "next": nxt}, headers={"Cache-Control": "no-store"}),
-                                  request, user)
+        return user, None
+
+    # --- 비밀 노트 열 때(로그인한 사람의 재확인) ---
+    async def _unlock_user(self, request: Request):
+        """(계정, 요청 본문, 오류 응답)."""
+        if not self._ok_origin(request):
+            return None, {}, self._err("이 주소에서는 패스키를 쓸 수 없어요.", 403)
+        d = await self._json(request) or {}
+        user = self._session_user(request, d)
+        if not user:
+            return None, d, self._err("로그인이 풀렸거나 요청이 만료됐어요. 새로고침해 주세요.", 401)
+        if "passkey" not in self.acc.secret_methods(user):
+            return None, d, self._err("패스키로 열도록 설정하지 않았어요.", 403)
+        return user, d, None
+
+    async def unlock_options(self, request: Request) -> Response:
+        from webauthn import generate_authentication_options, options_to_json
+        from webauthn.helpers import base64url_to_bytes
+        from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
+
+        user, _, bad = await self._unlock_user(request)
+        if bad:
+            return bad
+        opts = generate_authentication_options(
+            rp_id=self.r.rp[0], user_verification=UserVerificationRequirement.REQUIRED,
+            allow_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(p["id"]))
+                               for p in self.acc.passkeys(user.username)])
+        pid = self.acc.save_pending(f"pk-secret:{user.username}", {"challenge": _b64u(opts.challenge)}, ttl=300)
+        return JSONResponse({"ok": True, "id": pid, "options": json.loads(options_to_json(opts))},
+                            headers={"Cache-Control": "no-store"})
+
+    async def unlock(self, request: Request) -> Response:
+        from .review import COOKIE
+        from .secret_lock import safe_next
+
+        user, d, bad = await self._unlock_user(request)
+        if bad:
+            return bad
+        _, bad = self._verify(d, f"pk-secret:{user.username}", user.username)
+        if bad:
+            return bad
+        self.acc.open_secret(request.cookies.get(COOKIE, ""), user.username)
+        return JSONResponse({"ok": True, "next": safe_next(str(d.get("next", "")))}, headers={"Cache-Control": "no-store"})
 
     # --- 등록(설정 화면) ---
     def _session_user(self, request: Request, d: dict):
@@ -191,6 +240,8 @@ class PasskeyApp:
         server.custom_route("/review/passkey.js", methods=["GET"], include_in_schema=False)(self.script)
         server.custom_route("/review/passkey/options", methods=["POST"], include_in_schema=False)(self.login_options)
         server.custom_route("/review/passkey/login", methods=["POST"], include_in_schema=False)(self.login)
+        server.custom_route("/review/passkey/unlock/options", methods=["POST"], include_in_schema=False)(self.unlock_options)
+        server.custom_route("/review/passkey/unlock", methods=["POST"], include_in_schema=False)(self.unlock)
         server.custom_route("/review/passkey/register/options", methods=["POST"],
                             include_in_schema=False)(self.register_options)
         server.custom_route("/review/passkey/register", methods=["POST"], include_in_schema=False)(self.register)
@@ -247,14 +298,17 @@ PASSKEY_JS = r"""(function () {
   if (login && ok && location.origin === login.getAttribute("data-origin")) {
     var box = document.querySelector("[data-passkey-box]"), msg = document.querySelector("[data-passkey-msg]");
     if (box) box.hidden = false;
+    var url = login.getAttribute("data-url") || "/review/passkey/login", csrf = login.getAttribute("data-csrf") || "";
+    var no = document.querySelector("[data-passkey-no]");
+    if (no) no.hidden = true;
     login.addEventListener("click", function () {
       login.disabled = true;
       if (msg) msg.hidden = true;
-      post("/review/passkey/options", {}).then(function (o) {
+      post(csrf ? url + "/options" : "/review/passkey/options", { csrf: csrf }).then(function (o) {
         ids(o.options.allowCredentials);
         o.options.challenge = dec(o.options.challenge);
         return navigator.credentials.get({ publicKey: o.options }).then(function (c) {
-          return post("/review/passkey/login", { id: o.id, credential: asJSON(c), next: login.getAttribute("data-next") });
+          return post(url, { csrf: csrf, id: o.id, credential: asJSON(c), next: login.getAttribute("data-next") });
         });
       }).then(function (r) { location.href = r.next; }).catch(function (e) {
         login.disabled = false;

@@ -108,8 +108,10 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         review = ReviewApp(spaces, accounts, settings.public_url)
         review.mount(server)
         from .passkey import PasskeyApp
+        from .secret_lock import SecretLock
 
         PasskeyApp(review).mount(server)
+        SecretLock(review).mount(server)
         AlertsPage(review, push).mount(server)
         SchedulePage(review).mount(server)
         from .areas_page import AreasPage

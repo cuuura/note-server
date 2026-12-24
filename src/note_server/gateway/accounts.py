@@ -88,6 +88,8 @@ LOCK_SECONDS = 600
 IP_MAX_FAILURES = 20  # IP 하나가 10분 동안 (아이디를 바꿔 가며) 틀린 횟수
 USER_MAX_FAILURES = 50  # 한 아이디가 1시간 동안 (여러 IP에서) 틀린 횟수
 USER_LOCK_SECONDS = 3600
+SECRET_METHODS = ("password", "totp", "passkey")  # 비밀 노트를 열 때 물을 수 있는 것
+SECRET_TTL = 15 * 60  # 한 번 인증하면 비밀 노트를 열어 두는 시간
 DEVICE_COOKIE = "note_dev"
 DEVICE_TTL = 90 * 24 * 3600
 
@@ -154,6 +156,7 @@ class User:
     nickname: str = ""  # 화면에 보이는 이름(비면 아이디). 로그인·작성자 기록에는 쓰지 않는다
     totp: bool = False  # TOTP(인증 앱 6자리)를 등록했다. MCP(AI 앱) 연결 때는 항상 묻는다
     totp_web: bool = True  # 웹 화면에 비밀번호로 로그인할 때도 TOTP를 묻는다(본인이 끌 수 있다)
+    secret_lock: str = ""  # 비밀 노트를 열 때 다시 물을 방법(SECRET_METHODS를 쉼표로, 하나만 통과하면 된다). 비면 묻지 않는다
 
     @property
     def display(self) -> str:
@@ -196,6 +199,12 @@ class Accounts:
             self.db.execute("alter table users add column totp_last integer not null default 0")
             self.db.execute("alter table users add column totp_recovery text not null default '[]'")
             self.db.execute("alter table users add column webauthn_id text")
+        if "secret_lock" not in cols:  # 비밀 노트 열 때 인증(기본 꺼짐)
+            try:
+                self.db.execute("alter table users add column secret_lock text not null default ''")
+            except sqlite3.OperationalError as e:  # 창구와 수집 컨테이너가 동시에 뜨면 다른 쪽이 먼저 넣었을 수 있다
+                if "duplicate column" not in str(e):
+                    raise
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -319,12 +328,12 @@ class Accounts:
         self._x("delete from users where username=?", (username,))
 
     _COLS = ("username, grade, agent, disabled, reviewer, space, admin, created, mcp_grade, avatar_ver, nickname, "
-             "totp_secret is not null, totp_web")
+             "totp_secret is not null, totp_web, secret_lock")
 
     @staticmethod
     def _row(r: tuple) -> User:
         return User(r[0], r[1], r[2], bool(r[3]), bool(r[4]), r[5] or "", bool(r[6]), r[7] or 0.0, r[8] or "draft",
-                    r[9] or 0, r[10] or "", bool(r[11]), bool(r[12]))
+                    r[9] or 0, r[10] or "", bool(r[11]), bool(r[12]), r[13] or "")
 
     def get_user(self, username: str) -> User | None:
         r = self._x(f"select {self._COLS} from users where username=?", (username,))
@@ -588,6 +597,52 @@ class Accounts:
         """보안 설정을 바꾸기 전 본인 확인. 틀리면 로그인 실패로 센다."""
         u, _ = self.authenticate(username, password, ip)
         return u is not None
+
+    # --- 비밀 노트 열 때 인증(본인이 켠 경우만) ---
+    def set_secret_lock(self, username: str, methods: list[str]) -> None:
+        """물을 방법을 정한다. 빈 목록이면 끈다. 바꾸면 지금 열려 있는 화면도 다시 인증해야 한다."""
+        u = self._require(username)
+        picked = [m for m in SECRET_METHODS if m in methods]
+        if "totp" in picked and not u.totp:
+            raise ValueError("인증 앱(TOTP)을 먼저 켜 주세요.")
+        if "passkey" in picked and not self.passkeys(username):
+            raise ValueError("패스키를 먼저 추가해 주세요.")
+        self._x("update users set secret_lock=? where username=?", (",".join(picked), username))
+        self._x("delete from tokens where username=? and kind='secret'", (username,))
+
+    def secret_methods(self, user: User, passkey_ok: bool = True) -> list[str]:
+        """지금 쓸 수 있는 방법. 고른 방법이 모두 없어졌으면(TOTP를 끄거나 패스키를 지움) 열어 주지 않고 비밀번호를 묻는다."""
+        have = {"password": True, "totp": user.totp, "passkey": passkey_ok and bool(self.passkeys(user.username))}
+        picked = user.secret_lock.split(",") if user.secret_lock else []
+        return [m for m in SECRET_METHODS if m in picked and have[m]] or (["password"] if picked else [])
+
+    def secret_left(self, sid: str, user: User) -> float:
+        """이 로그인에서 비밀 노트를 더 볼 수 있는 초. 0이면 인증이 필요하다. 인증을 켜지 않았으면 무한대."""
+        if not user.secret_lock:
+            return float("inf")
+        d = self.load_token("secret:" + sid, "secret") if sid else None
+        return max(0.0, d["expires"] - time.time()) if d and d["username"] == user.username else 0.0
+
+    def open_secret(self, sid: str, username: str) -> None:
+        """인증을 통과했다: 이 로그인만 SECRET_TTL 동안 연다."""
+        self.drop_token("secret:" + sid)
+        self.save_token("secret:" + sid, "secret", "review", username, [], None, time.time() + SECRET_TTL, None)
+
+    def touch_secret(self, sid: str, username: str) -> None:
+        """비밀 작업실을 쓰는 동안 시간을 늘린다(이미 열린 것만)."""
+        self._x("update tokens set expires=? where token_hash=? and kind='secret' and username=? and expires > ?",
+                (time.time() + SECRET_TTL, _h("secret:" + sid), username, time.time()))
+
+    def verify_totp(self, username: str, code: str, ip: str = "", device: str = "") -> str:
+        """로그인한 사람의 TOTP 재확인. 실패 사유(locked·invalid), 맞으면 빈 글. 로그인 때와 같은 잠금을 쓴다."""
+        keys = self._limit_keys("totp", username, ip, device)
+        if self._limited(keys):
+            return "locked"
+        if not self.check_totp(username, code):
+            self._count_failure(keys)
+            return "invalid"
+        self._clear_failures(keys)
+        return ""
 
     # --- 패스키(WebAuthn) ---
     def webauthn_user_id(self, username: str) -> bytes:

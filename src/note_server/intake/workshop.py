@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import difflib
+import functools
 import hmac
 import html
 import json
@@ -31,9 +32,33 @@ from starlette.responses import (
 from ..core.errors import NoteError
 from ..core.note import version_hash
 from ..core.schema import META, PRIVATE
+from ..gateway.secret_lock import unlock_url
 from ..masking.llm import EDIT_LIMIT, CheckFailed, interactive
 from ..masking.mask import DICT_KINDS, Masker, norm
 from ..masking.private import EXCLUDE, OLD, RESERVED, UNSORTED, _vals
+
+
+def _locked(json_reply: bool = False):
+    """비밀 노트 열 때 인증(설정 › 로그인 보안)을 켠 사람은 인증한 뒤에만. 인증 화면은 창구(/review/unlock)가 띄운다."""
+    def deco(fn):
+        @functools.wraps(fn)
+        async def run(self, request: Request) -> Response:
+            from .app import _sid
+            user = self._ws_user(request)
+            if user and user.secret_lock:
+                sid = _sid(self.accounts, request)
+                if not self.accounts.secret_left(sid, user):
+                    if json_reply:
+                        return JSONResponse({"error": "비밀 노트 인증 시간이 지났어요. 새 탭에서 인증한 뒤 다시 눌러 주세요.",
+                                             "unlock": unlock_url("/collect/secret")}, status_code=423)
+                    here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+                    return RedirectResponse(unlock_url(here if request.method == "GET" else "/collect/secret"),
+                                            status_code=303)
+                self.accounts.touch_secret(sid, user.username)
+            return await fn(self, request)
+        return run
+    return deco
+
 
 KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키·인증서",
            "conn": "접속 문자열"}
@@ -76,7 +101,7 @@ background:var(--card);color:inherit;font:inherit;font-size:14px}.ws-ai-sum{font
 .ws-ask-a{white-space:pre-wrap;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin:8px 0}
 .ws-ask-a .v{filter:blur(4px);cursor:pointer;background:var(--ok-bg);border-radius:4px;padding:0 3px}.ws-ask-a .v.on{filter:none}
 .ws-ask-a .v.bad{background:#fde7e4;color:#9f1f13;text-decoration:underline wavy}.ws-ask-n a{margin-right:10px}
-.ws-blur{filter:blur(4px)}.ws-blur:hover,.ws-blur:focus{filter:none}#ws-decl{padding:10px;border:1px solid var(--line);border-radius:10px}#ws-decl[hidden]{display:none}
+.ws-blur{filter:blur(4px)}.ws-blur:hover,.ws-blur:focus{filter:none}#ws-decl{padding:10px;border:1px solid var(--line);border-radius:10px}#ws-decl[hidden],#ws-move[hidden]{display:none}
 </style>"""
 
 
@@ -183,6 +208,7 @@ class SecretWorkshop:
         return self._page(WS_CSS + head + body, status=status, sid=sid, title="비밀 작업실", styles_self=True)
 
     # --- 목록 ---
+    @_locked()
     async def ws_index(self, request: Request) -> Response:
         from .app import _csrf, _sid
         user = self._ws_user(request)
@@ -247,6 +273,7 @@ class SecretWorkshop:
                 + ('<script src="/collect/secret.js" defer></script>' if self.checker is not None else ""))
         return self._ws_page(body, sid)
 
+    @_locked()
     async def ws_new(self, request: Request) -> Response:
         from .app import _csrf, _sid
         user = self._ws_user(request)
@@ -265,6 +292,7 @@ class SecretWorkshop:
         return RedirectResponse(_q(t), status_code=303)
 
     # --- 편집 화면 ---
+    @_locked()
     async def ws_edit(self, request: Request) -> Response:
         from .app import _csrf, _sid
         user = self._ws_user(request)
@@ -415,6 +443,7 @@ class SecretWorkshop:
         return Response(WORKSHOP_JS, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
     # --- 저장(JSON) ---
+    @_locked(json_reply=True)
     async def ws_save(self, request: Request) -> Response:
         from .app import _csrf, _sid
         user = self._ws_user(request)
@@ -452,6 +481,7 @@ class SecretWorkshop:
                             headers={"Cache-Control": "no-store"})
 
     # --- 로컬 AI에게 시키기(제안만 받는다. 반영은 사람이 저장으로) ---
+    @_locked(json_reply=True)
     async def ws_ai(self, request: Request) -> Response:
         from .app import _csrf, _sid
         user = self._ws_user(request)
@@ -531,6 +561,7 @@ class SecretWorkshop:
         olds = "\n".join(f"- 옛 {KIND_KO[k]}(지금은 안 씀): {v}" for k in DICT_KINDS for v in _vals(props, OLD + k))
         return "\n".join(x for x in ("값:\n" + vals if vals else "", olds, body.strip()) if x)
 
+    @_locked(json_reply=True)
     async def ws_ask(self, request: Request) -> Response:
         from .app import _csrf, _sid
         user = self._ws_user(request)
@@ -590,6 +621,7 @@ class SecretWorkshop:
                             headers={"Cache-Control": "no-store"})
 
     # --- 이름 바꾸기·합치기·지우기·되돌리기 ---
+    @_locked()
     async def ws_action(self, request: Request) -> Response:
         from .app import _csrf, _sid
         user = self._ws_user(request)
@@ -692,6 +724,13 @@ class SecretWorkshop:
 # 값 표(보기·지우기·추가)와 본문 편집기. 값은 기본으로 가려 둔다.
 WORKSHOP_JS = r"""'use strict';
 (function () {
+  // 비밀 노트 인증 시간이 지났을 때(423): 고치던 내용을 잃지 않게 새 탭에서 인증한다
+  function unlock(el, d) {
+    if (!d.unlock) return;
+    const a = document.createElement('a');
+    a.href = d.unlock; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '인증하기';
+    el.append(' ', a);
+  }
   // 로컬 AI에게 묻기(목록 화면): 답 속 값은 가려 두고 눌러야 보인다. 노트에 없는 값은 빨갛게.
   const ask = document.getElementById('ws-ask');
   if (ask) {
@@ -709,7 +748,7 @@ WORKSHOP_JS = r"""'use strict';
           headers: {'Content-Type': 'application/json', 'X-CSRF': ask.dataset.csrf}, body: JSON.stringify({question: q.value})});
         const d = await r.json().catch(() => ({}));
         clearInterval(tick);
-        if (!r.ok || !d.ok) { st.textContent = d.error || ('답을 받지 못했어요 (' + r.status + ')'); }
+        if (!r.ok || !d.ok) { st.textContent = d.error || ('답을 받지 못했어요 (' + r.status + ')'); unlock(st, d); }
         else {
           st.textContent = '집 안 로컬 AI의 답이에요. 값은 눌러야 보여요. 질문과 답은 저장하지 않았어요.';
           const a = out.querySelector('.ws-ask-a'); a.textContent = '';
@@ -849,7 +888,7 @@ WORKSHOP_JS = r"""'use strict';
         headers: {'Content-Type': 'application/json', 'X-CSRF': form.dataset.csrf}, body: JSON.stringify(payload)});
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.ok) { dirty = false; location.href = d.url; return; }
-      say(d.error || ('저장하지 못했어요 (' + r.status + ')'), true);
+      say(d.error || ('저장하지 못했어요 (' + r.status + ')'), true); unlock(msg, d);
     } catch (e) { say('서버에 닿지 못했어요. 연결을 확인하고 다시 눌러 주세요.', true); }
     busy = false; form.classList.remove('busy');
   }
@@ -872,7 +911,7 @@ WORKSHOP_JS = r"""'use strict';
           headers: {'Content-Type': 'application/json', 'X-CSRF': form.dataset.csrf},
           body: JSON.stringify({title: form.dataset.title, version: form.dataset.version, instruction: q.value})});
         const d = await r.json().catch(() => ({}));
-        if (!r.ok || !d.ok) { st.textContent = d.error || ('제안을 받지 못했어요 (' + r.status + ')'); }
+        if (!r.ok || !d.ok) { st.textContent = d.error || ('제안을 받지 못했어요 (' + r.status + ')'); unlock(st, d); }
         else if (!d.changed) { st.textContent = (d.summary ? d.summary + ' · ' : '') + '바꿀 곳이 없다고 해요.'; }
         else {
           st.textContent = ''; prop = d;
@@ -898,7 +937,7 @@ WORKSHOP_JS = r"""'use strict';
                                 values: prop.values, new: prop.added, via: 'ai'})});
         const d = await r.json().catch(() => ({}));
         if (r.ok && d.ok) { dirty = false; location.href = d.url; return; }
-        st.textContent = d.error || ('반영하지 못했어요 (' + r.status + ')');
+        st.textContent = d.error || ('반영하지 못했어요 (' + r.status + ')'); unlock(st, d);
       } catch (e) { st.textContent = '서버에 닿지 못했어요.'; }
       busy = false; form.classList.remove('busy');
     });

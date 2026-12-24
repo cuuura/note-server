@@ -68,6 +68,7 @@ from .obsidian_md import render as md_render
 from .areas_page import AREAS_JS
 from .review import APP_HEAD, COOKIE, TYPE_KO, ReviewApp, _csrf
 from .review import BRAND_ICON as ICON
+from .secret_lock import unlock_url
 
 _WIKI = re.compile(r"(!?)\[\[([^\]|#\n]{1,300})(#[^\]|\n]{0,300})?(?:\|([^\]\n]{1,300}))?\]\]")
 FOLDERS = [
@@ -2192,8 +2193,13 @@ class Viewer:
                     f'<span>{MODES[other]}에서 {"50건 이상" if n_other > 50 else f"{n_other}건"} 더 보기</span>'
                     '<span aria-hidden="true">→</span></a>' if n_other else "")
             rows = "".join(self._card(d, vault) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
-            secs = self._secret_search(user, q)
+            opened = self.r.accounts.secret_left(request.cookies.get(COOKIE, ""), user)
+            secs = self._secret_search(user, q) if opened else []
             sec_html = ""
+            if not opened and self._secret_root(user):  # 맞는 노트가 있는지도 알리지 않는다
+                here_url = "/notes?" + urlencode({"q": q, "mode": mode})
+                sec_html = (f'<a class="moreline" href="{html.escape(unlock_url(here_url))}">'
+                            f'<span>{I_LOCK} 인증하고 비밀 노트도 찾기</span><span aria-hidden="true">→</span></a>')
             if secs:
                 sec_html = ('<section class="sec-search"><h2 class="sub">' + I_LOCK + f' 비밀 노트 <small class="chip">{len(secs)}건</small>'
                             '<small style="font-weight:400;color:var(--mut)"> · 나만 보여요(AI 검색에는 안 나와요). 값은 가렸어요</small></h2>'
@@ -3054,6 +3060,9 @@ class Viewer:
         user = self.r._user(request)
         if not user:
             return RedirectResponse("/notes", status_code=303)
+        left = self.r.accounts.secret_left(request.cookies.get(COOKIE, ""), user)
+        if not left:
+            return RedirectResponse(unlock_url(f"/notes/secret?{request.url.query}"), status_code=303)
         key = request.query_params.get("k", "")
         title = request.query_params.get("title", "")
         if title and not key:  # 예전 주소: 열쇠 주소로 넘긴다
@@ -3080,7 +3089,10 @@ class Viewer:
                    if user.reviewer else "") + '</div>'
                 + (f'<details class="props" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
                 + f'<article class="body">{rendered}</article></div>')
-        return self._shell(request, user, full.stem, main, left=self._tree(vault, self._mode(request)), keep_copy=False)
+        page = self._shell(request, user, full.stem, main, left=self._tree(vault, self._mode(request)), keep_copy=False)
+        if user.secret_lock:  # 열어 둔 채 자리를 비워도 시간이 지나면 스스로 인증 화면으로 넘어간다
+            page.headers["Refresh"] = str(int(left) + 1)
+        return page
 
     # --- 연결 그래프 ---
     def _graph(self, vault) -> dict:
