@@ -40,6 +40,7 @@ from ..core import graph_check
 from ..core.checks import rule_label, sensitive_summary
 from ..core.colors import SUGGEST_JS, candidates
 from ..core.errors import NoteError, Problems
+from ..core.note import body_links, link_targets
 from ..core.numbers import title_key
 from ..core.schema import (
     AREAS,
@@ -2446,32 +2447,38 @@ class Viewer:
                 + (f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
                    if props else "")
                 + f'<article class="body">{rendered}</article>{self._history_html(vault, path)}</div>')
-        # 오른쪽: 연결 그래프(PC), 목차, 백링크
-        minis = "".join(
-            f'<div class="gbox mini" data-graph="mini" data-depth="{d}"{"" if d == 1 else " hidden"}>'
-            f'<script type="application/json" class="gdata">{_json_attr(self._subgraph(user, vault, path, depth=d))}</script></div>'
-            for d in (1, 2))
-        toc_html = "".join(f'<a class="l{lv}" href="#{hid}">{html.escape(tx)}</a>' for lv, hid, tx in toc if lv <= 3)
         bl = data.get("backlinks") or []
         metas = {p: (vault.index.get_meta(p) or {}) for p in bl[:50]}
-        backlinks = "".join(
-            f'<a class="card" href="{note_url(vault, p)}"><b>{html.escape(p.rsplit("/", 1)[-1].removesuffix(".md"))}</b>'
-            f'<div class="tiny">{html.escape(KIND_KO.get(metas[p].get("type") or "", "") or FOLDER_KO.get(p.split("/", 1)[0], ""))}</div></a>'
-            for p in bl[:50])
-        right = ('<aside class="side">'
-                 f'<section class="gmini"><h3>연결 그래프</h3><div class="mbar"><span class="seg" role="group" aria-label="거리">'
-                 '<button type="button" class="on" data-md="1" aria-pressed="true" title="바로 이어진 노트">1단계</button>'
-                 '<button type="button" data-md="2" aria-pressed="false" title="이어진 노트와 다시 이어진 노트까지">2단계</button></span>'
-                 f'<a class="more" href="/notes/graph?{nq}">크게 보기</a></div>{minis}</section>'
-                 + (f'<section class="toc"><h3>목차</h3>{toc_html}</section>' if toc_html else "")
-                 + f'<section><h3>이 노트를 가리키는 노트 {len(bl)}</h3>'
-                 + (backlinks or '<p class="empty">아직 없어요.</p>') + "</section></aside>"
-                 '<script src="/notes/viewer.js" defer></script>')
+        cards = [(note_url(vault, p), p.rsplit("/", 1)[-1].removesuffix(".md"),
+                  KIND_KO.get(metas[p].get("type") or "", "") or FOLDER_KO.get(p.split("/", 1)[0], "")) for p in bl[:50]]
+        right = self._side([self._subgraph(user, vault, path, depth=d) for d in (1, 2)], nq, toc, cards, len(bl))
         mhead = (f'<header class="mhead"><a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>'
                  f'<div class="mt"><small>{html.escape(folder_label)}</small><b>{html.escape(data["title"])}</b></div>'
                  f'<a href="/notes/graph?{nq}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
         return self._shell(request, user, data["title"], main, left=self._tree(vault, mode, current=path), right=right,
                            mhead=mhead, mode=mode)
+
+    @staticmethod
+    def _side(graphs: list[dict], gq: str, toc: list[tuple[int, str, str]], cards: list[tuple[str, str, str]],
+              total: int) -> str:
+        """노트 오른쪽 칸: 연결 그래프(PC, 1·2단계), 목차, 백링크.
+        gq: 그래프 화면에 넘길 노트 열쇠(n=.. 또는 k=..), cards: (주소, 제목, 종류)."""
+        minis = "".join(
+            f'<div class="gbox mini" data-graph="mini" data-depth="{d}"{"" if d == 1 else " hidden"}>'
+            f'<script type="application/json" class="gdata">{_json_attr(g)}</script></div>'
+            for d, g in enumerate(graphs, 1))
+        toc_html = "".join(f'<a class="l{lv}" href="#{hid}">{html.escape(tx)}</a>' for lv, hid, tx in toc if lv <= 3)
+        backlinks = "".join(f'<a class="card" href="{url}"><b>{html.escape(t)}</b><div class="tiny">{html.escape(k)}</div></a>'
+                            for url, t, k in cards)
+        return ('<aside class="side">'
+                '<section class="gmini"><h3>연결 그래프</h3><div class="mbar"><span class="seg" role="group" aria-label="거리">'
+                '<button type="button" class="on" data-md="1" aria-pressed="true" title="바로 이어진 노트">1단계</button>'
+                '<button type="button" data-md="2" aria-pressed="false" title="이어진 노트와 다시 이어진 노트까지">2단계</button></span>'
+                f'<a class="more" href="/notes/graph?{gq}">크게 보기</a></div>{minis}</section>'
+                + (f'<section class="toc"><h3>목차</h3>{toc_html}</section>' if toc_html else "")
+                + f'<section><h3>이 노트를 가리키는 노트 {total}</h3>'
+                + (backlinks or '<p class="empty">아직 없어요.</p>') + "</section></aside>"
+                '<script src="/notes/viewer.js" defer></script>')
 
     def _who_html(self, who: str, cache: dict[str, str]) -> str:
         """이력의 '누가': 사람 계정이면 👤 화면 이름, 아니면 🤖 AI 앱 이름."""
@@ -3081,7 +3088,7 @@ class Viewer:
             + html.escape(", ".join(map(str, v)) if isinstance(v, list) else str(v)) + "</dd>"
             for k, v in props_d.items()
         )
-        rendered = _mark_links(md_render(text), self._link_kind(user, vault))
+        rendered, toc = _outline(_mark_links(md_render(text), self._link_kind(user, vault)))
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><a href="/collect/secret">{I_LOCK} 비밀 노트</a></nav>'
                 f'<h1 class="title">{html.escape(full.stem)}</h1>'
                 '<div class="meta"><span class="pill long">이 화면은 기기에 사본을 남기지 않습니다</span>'
@@ -3089,7 +3096,15 @@ class Viewer:
                    if user.reviewer else "") + '</div>'
                 + (f'<details class="props" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
                 + f'<article class="body">{rendered}</article></div>')
-        page = self._shell(request, user, full.stem, main, left=self._tree(vault, self._mode(request)), keep_copy=False)
+        g, center, cards = self._secret_graph(user, vault, full)
+        gq = _secret_url(full.stem).split("?", 1)[1]
+        right = self._side([self._subgraph(user, vault, center, depth=d, g=g) for d in (1, 2)], gq, toc,
+                           cards[:50], len(cards))
+        mhead = (f'<header class="mhead"><a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>'
+                 f'<div class="mt"><small>비밀 노트</small><b>{html.escape(full.stem)}</b></div>'
+                 f'<a href="/notes/graph?{gq}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
+        page = self._shell(request, user, full.stem, main, left=self._tree(vault, self._mode(request)), right=right,
+                           mhead=mhead, keep_copy=False)
         if user.secret_lock:  # 열어 둔 채 자리를 비워도 시간이 지나면 스스로 인증 화면으로 넘어간다
             page.headers["Refresh"] = str(int(left) + 1)
         return page
@@ -3155,10 +3170,71 @@ class Viewer:
             self._gcache[id(vault)] = (key, g)
         return g
 
+    def _secret_graph(self, user, vault, full: Path) -> tuple[dict, str, list[tuple[str, str, str]]]:
+        """비밀 노트를 가운데에 둘 그래프: (그래프, 가운데 점, 가리키는 노트 카드).
+        비밀 노트가 거는 링크는 색인에 없으므로 그때 파일에서 읽어 사본에만 더한다(공용 그래프 캐시에는 넣지 않는다)."""
+        base, titles = self._graph(vault), vault.index.titles()
+        root = self._secret_root(user)
+        files = {p.stem.lower(): p for p in sorted(root.rglob("*.md"), reverse=True)
+                 if not any(part.startswith(".") for part in p.relative_to(root).parts)
+                 and root.resolve() in p.resolve().parents} if root else {}
+        files[full.stem.lower()] = full
+
+        def secret_of(title: str) -> str:
+            """링크가 가리키는 비밀 노트(소문자 이름). 보통 노트나 없는 노트면 빈 글자."""
+            name = _secret_name(title).lower()
+            return name if titles.get(title.strip().lower()) not in base["nodes"] and name in files else ""
+
+        def ext(k: str, title: str) -> dict:
+            return {"id": k, "t": title, "k": "ext", "f": "", "st": "", "ty": "", "m": "", "no": 0, "a": "", "al": "",
+                    "h": f"/notes/open?title={quote(title)}"}
+
+        # [[이름]]과 [[폴더/이름]]처럼 적는 법이 달라 여러 점으로 나뉜 비밀 노트를 한 점(s:이름)으로 모은다
+        nodes: dict[str, dict] = {}
+        new: dict[str, str] = {}
+        for k, n in base["nodes"].items():
+            sec = secret_of(n["t"]) if n["k"] == "ext" else ""
+            new[k] = f"s:{sec}" if sec else k
+            nodes.setdefault(new[k], ext(new[k], files[sec].stem) if sec else n)
+        center = f"s:{full.stem.lower()}"
+        nodes.setdefault(center, ext(center, full.stem))
+        adj: dict[str, set[str]] = {k: set() for k in nodes}
+        sadj: dict[str, set[str]] = {k: set() for k in nodes}
+        for old, out in ((base["adj"], adj), (base["sadj"], sadj)):
+            for k, v in old.items():
+                out[new[k]] |= {new[x] for x in v}
+
+        cards = []
+        for r in vault.index.link_rows():
+            if any(secret_of(t) == full.stem.lower() for t in (*r["links"], *r["src"])):
+                cards.append((note_url(vault, r["path"]), r["title"],
+                              KIND_KO.get(r["type"] or "", "") or FOLDER_KO.get(r["path"].split("/", 1)[0], "")))
+        for name, p in sorted(files.items()):
+            try:
+                props, text = _split(p.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+            me = f"s:{name}"
+            for t in [*body_links(text), *(x for v in props.values() for x in link_targets(v))]:
+                sec, path = secret_of(t), titles.get(t.lower())
+                to = f"s:{sec}" if sec else path if path in base["nodes"] else f"t:{t.lower()}"
+                if to == me or center not in (me, to):
+                    continue  # 이 노트와 이어진 링크만 더한다
+                for k, title in ((me, p.stem), (to, files[sec].stem if sec else t)):
+                    nodes.setdefault(k, ext(k, title))
+                    adj.setdefault(k, set())
+                    sadj.setdefault(k, set())
+                adj[me].add(to)
+                adj[to].add(me)
+                card = (_secret_url(p.stem), p.stem, "비밀 노트")
+                if to == center and card not in cards:
+                    cards.append(card)
+        return {**base, "nodes": nodes, "adj": adj, "sadj": sadj}, center, cards
+
     def _subgraph(self, user, vault, center: str | None, depth: int = 1, everything: bool = False,
-                  show: frozenset[str] | None = None) -> dict:
-        """show: 켠 표시 항목(GRAPH_FILTERS 키). 없으면 기본값."""
-        g = self._graph(vault)
+                  show: frozenset[str] | None = None, g: dict | None = None) -> dict:
+        """show: 켠 표시 항목(GRAPH_FILTERS 키). 없으면 기본값. g: 비밀 노트를 더한 그래프(없으면 공용)."""
+        g = g or self._graph(vault)
         nodes = g["nodes"]
         show = GRAPH_DEFAULT if show is None else show
         secrets = self._secret_stems(user)
@@ -3370,8 +3446,14 @@ class Viewer:
         user = self.r._user(request)
         if not user:
             return self.r._login_page(next_="/notes")
+        key, left = request.query_params.get("k", ""), 0.0  # k: 비밀 노트 열쇠. 비밀 노트 화면과 같은 인증을 거친다
+        if key:
+            left = self.r.accounts.secret_left(request.cookies.get(COOKIE, ""), user)
+            if not left:
+                return RedirectResponse(unlock_url(f"/notes/graph?{request.url.query}"), status_code=303)
         vault = self.r.vault_for(user)
         vault.maybe_sync()
+        secret = self._secret_by_key(user, key)
         try:
             path = target(vault, request.query_params) if (request.query_params.get("n")
                                                             or request.query_params.get("path")) else ""
@@ -3388,13 +3470,15 @@ class Viewer:
         show = GRAPH_DEFAULT if raw is None else frozenset(x for x in raw.split(",") if x in GRAPH_FILTERS)
         g0 = self._graph(vault)
         center = path if path in g0["nodes"] else None
+        if secret:
+            g0, center, _ = self._secret_graph(user, vault, secret)
         everything = mode == "all" or center is None
-        data = self._subgraph(user, vault, center, depth=depth, everything=everything, show=show)
+        data = self._subgraph(user, vault, center, depth=depth, everything=everything, show=show, g=g0)
         data["areas"] = g0["areas"]
         title = g0["nodes"][center]["t"] if center else "전체 노트"
 
         def href(**kw) -> str:
-            q = {"n": vault.ref_of(path) if path else "", "mode": mode, "depth": str(depth)}
+            q = {"k": key if secret else "", "n": vault.ref_of(path) if path and not secret else "", "mode": mode, "depth": str(depth)}
             if raw is not None:
                 q["show"] = ",".join(k for k in GRAPH_FILTERS if k in show) or "-"
             q.update(kw)
@@ -3448,7 +3532,7 @@ class Viewer:
                 seg += (f'<span class="gdist"><span class="lbl">거리</span><span class="seg"><a{" class=on" if depth == 1 else ""} '
                         f'href="{href(depth="1")}">1단계</a><a{" class=on" if depth == 2 else ""} '
                         f'href="{href(depth="2")}">2단계</a></span></span>')
-        back = (f'<a href="{note_url(vault, path)}" aria-label="노트로 돌아가기">{I_BACK}</a>' if center
+        back = (f'<a href="{_secret_url(secret.stem) if secret else note_url(vault, path)}" aria-label="노트로 돌아가기">{I_BACK}</a>' if center
                 else f'<a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>')
         legend = "".join(f'<button type="button" data-cat="{k}" aria-pressed="true"><i class="{k}"></i>{v}</button>' for k, v in (
             ("note", "노트·개념"), ("customer", "고객사"), ("project", "프로젝트"), ("hub", "허브"), ("log", "기록"),
@@ -3467,7 +3551,11 @@ class Viewer:
                 '<script src="/notes/viewer.js" defer></script>')
         mhead = (f'<header class="mhead">{back}<div class="mt"><small>연결 그래프</small><b>{html.escape(title)}</b></div>'
                  '</header>')
-        return self._shell(request, user, f"그래프: {title}", main, tab="graph", mhead=mhead, wrap=False)
+        page = self._shell(request, user, f"그래프: {title}", main, tab="graph", mhead=mhead, wrap=False,
+                           keep_copy=not key)
+        if key and user.secret_lock:
+            page.headers["Refresh"] = str(int(left) + 1)
+        return page
 
     # --- 웹 앱 파일 ---
     async def manifest(self, request: Request) -> Response:
@@ -3689,7 +3777,7 @@ VIEWER_JS = r"""'use strict';
     // 끌어 옮긴 자리·정렬 방식은 보는 범위(어느 노트 주변·몇 단계·전체)마다 기억한다. 점은 링크 주소(d.h)로 구분한다.
     // '표시 설정'이 달라도 같은 범위면 같은 자리를 쓴다. 예전에는 주소 전체로 기억했으므로 없으면 그것을 읽는다.
     const qp = new URLSearchParams(location.search), oldKey = 'ngraph:' + (mini ? 'mini:' + (box.dataset.depth === '2' ? '2:' : '') : '') + location.pathname + location.search;
-    const ref = qp.get('n') || qp.get('path') || '';
+    const ref = qp.get('n') || qp.get('k') || qp.get('path') || '';
     const key = mini ? oldKey : 'ngraph:v2:' + (ref ? ref + ':' + (qp.get('mode') === 'all' ? 'all' : qp.get('depth') === '2' ? '2' : '1') : 'all');
     let saved = null; try { saved = JSON.parse(localStorage.getItem(key) || localStorage.getItem(oldKey) || 'null'); } catch (e) { saved = null; }
     // 없어진 정렬(원형·격자·종류별)이나 여기서 못 쓰는 정렬로 기억돼 있으면 자동 배치로. 그 정렬이 남긴 자리도 버린다
@@ -3856,7 +3944,8 @@ VIEWER_JS = r"""'use strict';
       sheet.querySelector('.sp').textContent = d.m || '';
       sheet.querySelector('.open').href = d.h;
       const c = sheet.querySelector('.center');
-      c.hidden = d.k !== 'note'; c.href = d.k === 'note' ? '/notes/graph?n=' + d.h.split('/').pop() : '#';
+      c.hidden = d.k !== 'note' && d.k !== 'secret';
+      c.href = d.k === 'note' ? '/notes/graph?n=' + d.h.split('/').pop() : d.k === 'secret' ? '/notes/graph?' + d.h.split('?')[1] : '#';
       const u = sheet.querySelector('.unpin');
       if (u) { u.hidden = !(mode === 'force' && d.fx != null && !d.c); u.onclick = ev => { ev.preventDefault();
         d.fx = d.fy = null; u.hidden = true; heat(0.3); }; }
