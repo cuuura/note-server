@@ -20,13 +20,14 @@ from pathlib import Path
 import yaml
 
 from ..core.note import close_fences, link_targets, version_hash
-from ..core.schema import INBOX, META, PRIVATE
+from ..core.schema import CUSTOMERS, INBOX, META, PRIVATE
 from ..core.space_profile import FilterPolicy, SpaceProfile
 from ..core.textfile import read_text
 from ..core.vault import Vault
-from ..masking.detect import detect
+from ..masking.detect import detect, prose_value
 from ..masking.llm import CheckFailed, LocalChecker
 from ..masking.mask import LABEL_KIND, RESTORE_KINDS, TOKEN, Masker, align, legend, norm
+from ..masking.owner import Owners
 from ..masking.private import UNSORTED, PrivateStore
 
 AUTHOR = "note-intake"
@@ -95,9 +96,39 @@ class SecretFlow:
         found = self.checker.find(text, frozenset(self.base_allow) | pol.allow, off=pol.off_kinds, extra=pol.ai_extra)
         return masker.add(text, found)
 
+    # --- 어느 고객사 값인가 ---
+    def owners(self) -> Owners:
+        """고객사 노트의 제목과 별칭."""
+        d = self.vault.root / CUSTOMERS
+        known = []
+        for p in sorted(d.rglob("*.md")) if d.exists() else []:
+            if p.name.startswith("."):
+                continue
+            al = _split(p.read_text(encoding="utf-8"))[1].get("aliases") or []
+            known.append((p.stem, [str(a) for a in (al if isinstance(al, list) else [al]) if a]))
+        return Owners(known)
+
+    @staticmethod
+    def _plain(body: str) -> str:
+        """이미 붙은 비밀 노트 링크의 이름이 고객사 판단에 섞이지 않게 맨 자리표시자로 되돌린다."""
+        return TOKEN.sub(lambda m: f"<{m.group(2) or m.group(3)}>", _LEGEND_SECTION.sub("", body))
+
+    def classify(self, context: str, items: list[tuple[str, str]], project: str = "") -> dict[str, tuple[str, str]]:
+        """로컬 AI 분류 + 고객사 확인. 글에 나오지 않는 고객사의 비밀 노트는 쓰지 않는다."""
+        text = self._plain(context)
+        owners = self.owners()
+        if project and not owners.names(text):  # 글에 고객사가 없으면 고른 프로젝트 이름으로 안다
+            text = f"프로젝트: {project}\n{text}"
+        out = {}
+        for ph, (note, label) in self.checker.classify(text, items, self.store.notes(), owners.names(text)).items():
+            fixed = owners.check(note, text, ph)
+            if fixed:
+                out[ph] = (fixed, owners.check(label, text, ph) or "")
+        return out
+
     # --- 새 값 기록 ---
-    def resolve(self, new: dict[str, tuple[str, str]], context: str, source: str, use_ai: bool
-                ) -> tuple[dict[str, str], bool]:
+    def resolve(self, new: dict[str, tuple[str, str]], context: str, source: str, use_ai: bool,
+                project: str = "") -> tuple[dict[str, str], bool]:
         """사전에 없던 값(자리표시자 -> (종류, 값))을 비밀 노트에 적고 자리표시자 -> 노트 이름을 돌려준다.
         두 번째 값은 AI가 응답하지 않았는지."""
         notes: dict[str, str] = {}
@@ -114,7 +145,7 @@ class SecretFlow:
         failed = False
         if use_ai and self.checker:
             try:
-                picked = self.checker.classify(context, [(ph, k) for ph, (k, _) in todo.items()], self.store.notes())
+                picked = self.classify(context, [(ph, k) for ph, (k, _) in todo.items()], project)
             except CheckFailed:
                 failed = True
         entries = []
@@ -360,6 +391,33 @@ class SecretFlow:
                     out.setdefault(norm(kv[1]), (rel, ph))
         return out
 
+    def tidy(self) -> dict:
+        """예전에 잘못 적힌 것을 규칙만으로 바로잡는다(로컬 AI 없이). 사람이 확인한(잠긴) 값은 건드리지 않는다.
+        - 비밀번호로 적힌 설명 문장("동일합니다")은 사전에서 뺀다.
+        - 출처 수집함 노트에 나오지 않는 고객사의 비밀 노트에 적힌 값은 출처의 고객사 노트로 옮긴다."""
+        when = self._when()
+        dropped = moved = 0
+        inbox = {Path(rel).stem: (text, props) for rel, text, props in self._inbox_notes()}
+        owners = self.owners()
+        for s, src in self.store.recorded():
+            if s.kind == "password" and prose_value(s.value):
+                dropped += self.store.exclude(s.value, "비밀번호가 아니라 설명 문장", when)
+                continue
+            if src not in inbox:
+                continue
+            text, props = inbox[src]
+            mp = self.load_mapping(str(props["raw"])) or {}
+            ph = next((ph for ph, kv in mp.items() if kv and norm(kv[1]) == norm(s.value)), "")
+            if not ph:
+                continue
+            note = owners.check(s.note, self._plain(_split(text)[2]))  # 글 전체에 없을 때만
+            if not note or note == s.note:
+                continue
+            note = self.store.safe_title(note)
+            if note and self.store.move(s.value, note, "", when):
+                moved += 1
+        return {"dropped": dropped, "moved": moved, "relinked": self.reconcile() if dropped or moved else 0}
+
     def recheck(self) -> dict:
         """로컬 AI 재검사. PC가 꺼져 있으면 아무것도 하지 않는다."""
         if not self.checker or not self.checker.ping():
@@ -384,8 +442,9 @@ class SecretFlow:
                         groups.setdefault(hit[0], []).append((hit[1], s.kind, s.value))
                 for rel, items in groups.items():
                     full = self.vault.root / rel
-                    context = _split(full.read_text(encoding="utf-8"))[2] if full.exists() else ""
-                    picked = self.checker.classify(context, [(ph, k) for ph, k, _ in items], self.store.notes())
+                    _, props, context = _split(full.read_text(encoding="utf-8")) if full.exists() else ("", {}, "")
+                    picked = self.classify(context, [(ph, k) for ph, k, _ in items],
+                                           "".join(link_targets(props.get("project"))[:1]))
                     for ph, _, value in items:
                         note, label = picked.get(ph, ("", ""))
                         note = self.store.safe_title(note) if note else None

@@ -30,12 +30,14 @@ from .detect import (
     _IPV6,
     _JDBC,
     _PASSWORD_LINE,
+    PW_VALUE,
     _PHONE,
     _RRN,
     _is_ip,
     is_contact,
     account_value,
     masked_at,
+    prose_value,
 )
 from .spoken import ENDING, spoken_phone, spoken_spans
 
@@ -57,7 +59,6 @@ TOKEN = re.compile(r"\[\[([^\[\]|\n]+)\|<([A-Z]+-\d+)>\]\]|<([A-Z]+-\d+)>")
 _PRIVATE_KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
 _TOKEN_SPLIT = re.compile(r"[\s,;()\[\]{}<>\"'`|=]+")
 _ASCII_VALUE = re.compile(rf"([!-~]+){ENDING}[.,]?$")
-_PW_VALUE = re.compile(r"(?:[:=]|는|은)\s*(\S+)$")
 
 
 def norm(value: str) -> str:
@@ -162,7 +163,10 @@ class Masker:
     def __post_init__(self):
         self._numbers: dict[tuple[str, str], str] = {}
         self._counter: dict[str, int] = {}
-        self._known = {norm(s.value): s for s in self.secrets if s.kind != "logic"}
+        self._known: dict[str, Secret] = {}
+        for s in self.secrets:  # 여러 노트에 있으면 앞의 것(지금 값이 옛 값보다 앞에 온다)
+            if s.kind != "logic":
+                self._known.setdefault(norm(s.value), s)
         self._rx = [(s, rx) for s in sorted(self.secrets, key=lambda s: -len(s.value)) if (rx := _dict_rx(s))]
         self._logic = [s for s in self.secrets if s.kind == "logic"]
 
@@ -216,7 +220,7 @@ class Masker:
             idpw.append((m.start(1), m.end(2)))
             if not masked_at(text, m.start(1)) and account_value(m.group(1)) and not self._skip(m.group(1)):
                 spans.append((m.start(1), m.end(1), "account", m.group(1), False))
-            if not masked_at(text, m.start(2)):
+            if not masked_at(text, m.start(2)) and not prose_value(m.group(2)):
                 spans.append((m.start(2), m.end(2), "password", m.group(2), False))
         for rx in (_ACCOUNT_LINE, _ACCOUNT_LOOSE):
             for m in rx.finditer(text):
@@ -224,12 +228,12 @@ class Masker:
                 if account_value(v) and not self._skip(v):
                     spans.append((m.start(1), m.start(1) + len(v), "account", v, False))
         for m in _PASSWORD_LINE.finditer(text):
-            val = _PW_VALUE.search(m.group(0))
-            if val:
-                s = m.start() + val.start(1)
+            val = PW_VALUE.search(m.group(0))
+            if val and not prose_value(val.group(2), val.group(1) in ("는", "은")):
+                s = m.start() + val.start(2)
                 if any(a <= s < b for a, b in idpw):
                     continue
-                v = val.group(1)
+                v = val.group(2)
                 if bare := _ASCII_VALUE.match(v):  # "abc123!이에요"는 abc123!만 값
                     v = bare.group(1)
                 spans.append((s, s + len(v), "password", v, False))
@@ -279,6 +283,8 @@ class Masker:
             if found[value] == "account" and "contact" in self.off_kinds and is_contact(value):
                 continue
             kind = found[value]
+            if kind == "password" and prose_value(value):  # "동일합니다" 같은 설명
+                continue
             # 짧은 값(계정 sa 등)이 다른 낱말 속에서 바뀌지 않게 낱말 경계에서만 바꾼다
             rx = _bounded(value)
             n = len(rx.findall(text))

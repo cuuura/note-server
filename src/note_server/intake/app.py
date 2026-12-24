@@ -910,7 +910,7 @@ class IntakeApp(SecretWorkshop):
             title, _ = self._unique_inbox(title)  # 같은 때 비슷한 것을 여러 번 넣어도 덮어쓰지 않게
         body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
         new_notes, failed = self.flow.resolve(masker.new_values(), body, f"[[{title}]]",
-                                              use_ai=ai_state == "ok")
+                                              use_ai=ai_state == "ok", project=project)
         if failed:
             ai_state = "failed"
         body = link(body, {**masker.notes(), **new_notes})
@@ -1370,7 +1370,8 @@ class IntakeApp(SecretWorkshop):
         title, rel = self._unique_inbox(f"이관 {short}")
         md_body = (f"## 지시\n\n기존 노트 이관. 내용을 읽고 맞는 종류의 노트로 다시 정리해 주세요. "
                    f"원래 위치는 `{original}`입니다.\n\n## 원본 노트 (가린 사본)\n\n{_fence(body)}\n")
-        new_notes, _ = self.flow.resolve(masker.new_values(), md_body, f"[[{title}]]", use_ai=True)
+        new_notes, _ = self.flow.resolve(masker.new_values(), md_body, f"[[{title}]]", use_ai=True,
+                                         project=state.get("project") or "")
         md_body = link(md_body, {**masker.notes(), **new_notes})
         props = {"type": "inbox", "status": "new", "source": "기존 노트 이관", "raw": source,
                  "author": state["user"], "created": now.isoformat(timespec="seconds"), "original": original}
@@ -1450,6 +1451,12 @@ class IntakeApp(SecretWorkshop):
             except Exception as e:  # noqa: BLE001
                 print(f"핵심 로직 다시 나누기 오류: {type(e).__name__}: {e}", flush=True)
             while every > 0:
+                try:
+                    r = self.flow.tidy()
+                    if r["dropped"] or r["moved"]:
+                        print(f"잘못 적힌 비밀값 바로잡음: {r}", flush=True)
+                except Exception as e:  # noqa: BLE001
+                    print(f"비밀값 바로잡기 오류: {type(e).__name__}: {e}", flush=True)
                 try:
                     r = self.flow.recheck()
                     if r.get("excluded") or r.get("moved"):

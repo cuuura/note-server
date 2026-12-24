@@ -115,7 +115,8 @@ class PrivateStore:
         return out
 
     def secrets(self) -> list[Secret]:
-        out = []
+        """마스킹 사전. 지금 값이 먼저, 옛 값(old_)이 뒤. 같은 값이 옛 값으로도 남아 있으면 지금 값의 노트를 가리킨다."""
+        out, old = [], []
         for p in self._files():
             if p.stem == EXCLUDE:
                 continue
@@ -126,7 +127,8 @@ class PrivateStore:
                 continue
             for kind in DICT_KINDS:
                 out.extend(Secret(v, kind, p.stem) for v in _vals(props, kind))
-                out.extend(Secret(v, kind, p.stem) for v in _vals(props, OLD + kind))
+                old.extend(Secret(v, kind, p.stem) for v in _vals(props, OLD + kind))
+        out += old
         for title, bodies in self._old_logic().items():
             if self.exists(title):
                 out.extend(Secret(b.strip(), "logic", title) for b in bodies if b.strip())
@@ -193,14 +195,70 @@ class PrivateStore:
                         props[kind] = [v for v in cur if norm(v) != n]
                         if not props[kind]:
                             del props[kind]
-                        src = re.search(r"·\s*(\[\[[^\]]+\]\]|\S+)\s*$", next(
-                            (ln for ln in body.splitlines() if value in ln), "")) if body else None
-                        body = "\n".join(ln for ln in body.splitlines() if value not in ln)
+                        line = self.record_line(body, value)
+                        src = re.search(r"·\s*(\[\[[^\]]+\]\]|\S+)\s*$", line)
+                        body = "\n".join(ln for ln in body.splitlines() if not line or ln != line)
                         _atomic(p, _join(props, body))
                         self.add([(to_note, kind, value, label)], src.group(1) if src else f"{p.stem}에서 옮김",
                                  when)
                         return True
             return False
+
+    @staticmethod
+    def record_line(body: str, value: str) -> str:
+        """본문에서 이 값을 적을 때 남긴 기록 줄("- 설명: `값` · 시각 · 출처"). 없으면 빈 글."""
+        return next((ln for ln in body.splitlines()
+                     if ln.startswith("- ") and f": {_code(value)} · " in ln and not ln.startswith("- 사전에서 뺌")), "")
+
+    def relocate(self, user: str, title: str, value: str, into: str, expect: str) -> str:
+        """사람이 값 하나를 다른 비밀 노트로 옮긴다(없는 이름이면 새로 만든다). 잠가서 AI가 되돌리지 못한다."""
+        with self.lock:
+            props, body, ver = self.load(title)
+            if ver != expect:
+                raise NoteError("conflict", "편집을 연 뒤에 이 비밀 노트가 바뀌었어요.")
+            n, into = norm(value), (into or "").strip()
+            hit = next(((k, v) for k in DICT_KINDS for v in _vals(props, k) if norm(v) == n), None)
+            if not hit:
+                raise NoteError("not_found", "이 노트에 그 값이 없어요.")
+            if not into or into == title or into in RESERVED:
+                raise NoteError("bad_move", "옮길 비밀 노트를 골라 주세요.")
+            if self.exists(into):
+                if self.load(into)[0].get("type") == "logic":
+                    raise NoteError("bad_move", "핵심 로직 노트로는 옮길 수 없어요.")
+                self._snapshot(into)
+            else:
+                into = self._check_title(into)
+            kind, value = hit
+            self._snapshot(title)
+            line = self.record_line(body, value)
+            label = line[2:].split(f": {_code(value)}", 1)[0] if line else KIND_LABEL.get(kind, kind)
+            # 새 노트에 먼저 적고 뺀다(중간에 멈춰도 값이 사전에서 사라지지 않게)
+            self.add([(into, kind, value, label)], f"비밀 작업실({user})", self._now("%Y-%m-%d %H:%M"))
+            props[kind] = [v for v in _vals(props, kind) if norm(v) != n]
+            if not props[kind]:
+                del props[kind]
+            _atomic(self._path(title), _join(props, "\n".join(ln for ln in body.splitlines() if not line or ln != line)))
+            self.lock_values([value])
+            self.export_hashes()
+            self.log(user, title, "값 옮김", f"→ {into}, {KIND_LABEL.get(kind, kind)}")
+            return into
+
+    def recorded(self) -> list[tuple[Secret, str]]:
+        """AI가 적은(잠기지 않은) 지금 값과, 기록 줄에 남은 출처 노트 이름."""
+        out, locked = [], self.locked()
+        for p in self._files():
+            if p.stem in RESERVED:
+                continue
+            props, body = _split(p.read_text(encoding="utf-8"))
+            if props.get("type") == "logic":
+                continue
+            for kind in DICT_KINDS:
+                for v in _vals(props, kind):
+                    if value_hash(v) in locked:
+                        continue
+                    m = re.search(r"·\s*\[\[([^\]|]+)\]\]\s*$", self.record_line(body, v))
+                    out.append((Secret(v, kind, p.stem), m.group(1) if m else ""))
+        return out
 
     def exclude(self, value: str, reason: str, when: str, *, human: bool = False) -> bool:
         """비밀이 아닌 값: 사전에서 빼고 제외 목록에 남긴다. 비밀번호였다면 노트 본문에 참고로 남긴다.

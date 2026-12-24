@@ -192,7 +192,7 @@ class _Judge:
     def find(self, text, allow, **kw):
         return {}
 
-    def classify(self, text, items, notes):
+    def classify(self, text, items, notes, owners=()):
         return {}
 
 

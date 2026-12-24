@@ -56,6 +56,33 @@ _ID_PW = re.compile(
     r"(?i)(?<![A-Za-z])(?:id|계정|아이디)\s*/\s*(?:pw|pwd|passwd|password|비번|비밀번호|패스워드|암호)"
     r"\s*[:=：]?\s*([^\s/]+)\s*/\s*(\S+)"
 )
+# 비밀번호 자리에 온 설명 문장("패스워드는 동일합니다", "비밀번호는 만료됩니다")은 값이 아니다. 한글로만 된 것만 본다.
+_PROSE = re.compile(r"([가-힣]+)[.,)\]~…·\"']*(?:\([가-힣.,)]*)?")
+_PROSE_STEM = re.compile(r"(?:동일|똑같|같(?:습|아|은|음|고)|별도|참고|참조|없(?:습|어|음|고)|미정|생략|변경|초기화|만료|모르|모름|모릅|"
+                         r"문의|요청|기존|이전과|아래와|위와|따로|추후)[가-힣]*")
+_PROSE_END = re.compile(r"[가-힣]+(?:합니다|됩니다|습니다|하세요|주세요|해요|돼요|한다|된다)")
+
+
+def prose_value(value: str, particle: bool = False) -> bool:
+    """값이 아니라 설명 문장인가. particle: 앞이 조사("비밀번호는 …")라 서술어가 이어지는 자리인가.
+    "비밀번호: 사랑합니다"처럼 구분자 뒤의 말은 값일 수 있어 뚜렷한 낱말만 문장으로 본다.
+    "홍길동입니다"는 앞말이 값일 수 있어 문장으로 보지 않는다."""
+    m = _PROSE.fullmatch(value.strip())
+    if not m:
+        return False
+    word = m.group(1)
+    return bool(_PROSE_STEM.fullmatch(word) or (particle and _PROSE_END.fullmatch(word)))
+
+
+# 비밀번호 줄에서 (구분자, 값)
+PW_VALUE = re.compile(r"([:=]|는|은)\s*(\S+)$")
+
+
+def _prose_line(matched: str) -> bool:
+    m = PW_VALUE.search(matched)
+    return bool(m) and prose_value(m.group(2), m.group(1) in ("는", "은"))
+
+
 _ACCOUNT_STOP = {"tbd", "none", "null", "n/a", "na", "todo", "xxx", "the", "and", "or", "is"}
 
 
@@ -143,11 +170,11 @@ def _detect_line(line: str, lineno: int, offset: int, allowed: set[str], finding
         idpw.append((m.start(1), m.end(2)))
         if not masked_at(line, m.start(1)) and account_value(m.group(1)) and m.group(1) not in allowed:
             add("account", m)
-        if not masked_at(line, m.start(2)) and m.group(2) not in allowed:
+        if not masked_at(line, m.start(2)) and m.group(2) not in allowed and not prose_value(m.group(2)):
             findings.append(Finding("password", lineno, offset + m.start(2) + 1))
     for m in _PASSWORD_LINE.finditer(line):
         # "ID/PW: a / b"의 PW 뒤 값은 계정이다. 위에서 따로 봤다.
-        if m.group(0) not in allowed and not any(a <= m.end() - 1 < b for a, b in idpw):
+        if m.group(0) not in allowed and not _prose_line(m.group(0)) and not any(a <= m.end() - 1 < b for a, b in idpw):
             add("password", m)
     for rx, kind in (
         (_PRIVATE_KEY, "private_key"),

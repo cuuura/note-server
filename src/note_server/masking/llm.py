@@ -83,6 +83,7 @@ CLASSIFY_PROMPT = """너는 사내 기술 노트의 비밀값을 정리하는 �
 '분류할 자리'에 적힌 각 자리표시자가 어느 고객사·시스템의 값인지 문맥으로 판단해서
 그 값을 적어 둘 비밀 노트 이름(note)과 무슨 값인지 짧은 설명(label)을 정하라.
 - 기존 비밀 노트 중 맞는 것이 있으면 그 이름을 글자 그대로 쓴다.
+- 기존 비밀 노트 이름의 고객사가 이 텍스트의 고객사와 다르면 절대 쓰지 마라. 시스템 이름이 비슷해도 다른 곳의 값이다.
 - 없으면 "고객사 + 시스템" 꼴로 새 이름을 짓는다. 예: A사 운영 WAS, A사 학사 DB, B사 VPN.
 - 이름과 설명에 IP, 계정명, 비밀번호 같은 값이나 자리표시자를 넣지 마라.
 - 어느 고객사·시스템인지 알 수 없으면 note를 빈 문자열로 둔다.
@@ -93,6 +94,8 @@ CLASSIFY_PROMPT = """너는 사내 기술 노트의 비밀값을 정리하는 �
 
 분류할 자리:
 {items}
+
+이 텍스트에 나온 고객사: {owners}
 
 텍스트:
 {text}
@@ -359,14 +362,15 @@ class LocalChecker:
                 found.setdefault(value, kind)
         return found
 
-    def classify(self, text: str, items: list[tuple[str, str]], notes: list[str]) -> dict[str, tuple[str, str]]:
+    def classify(self, text: str, items: list[tuple[str, str]], notes: list[str],
+                 owners: list[str] = ()) -> dict[str, tuple[str, str]]:
         """items: (자리표시자 "IP-1", 종류). 돌려줌: 자리표시자 -> (비밀 노트 이름, 설명). 모르면 빠진다."""
         if not items:
             return {}
         wanted = {ph for ph, _ in items}
-        # 자리표시자가 나오는 곳 둘레만 보낸다
-        lines = text.splitlines()
-        keep = set()
+        # 머리글(제목·보낸 곳 등)과 자리표시자가 나오는 곳 둘레만 보낸다. 빈 줄은 세지 않는다
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        keep = set(range(min(len(lines), 12))) if sum(map(len, lines[:12])) <= 1500 else set()
         for i, line in enumerate(lines):
             if any(f"<{ph}>" in line for ph in wanted):
                 keep.update(range(max(0, i - 3), min(len(lines), i + 4)))
@@ -374,6 +378,7 @@ class LocalChecker:
         prompt = CLASSIFY_PROMPT.format(
             notes="\n".join(f"- {n}" for n in notes) or "(없음)",
             items="\n".join(f"- <{ph}> ({kind})" for ph, kind in items),
+            owners=", ".join(owners) or "(찾지 못함)",
             text=ctx,
         )
         out = {}
