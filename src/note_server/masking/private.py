@@ -442,6 +442,7 @@ class PrivateStore:
             elif act == "지움" and len(to := sent.pop(note, set())) == 1:
                 hops.append((note, to.pop()))
         have = {p.stem for p in self._files()}
+        low = {t.lower() for t in have}
         out = {}
         for i, (old, _) in enumerate(hops):  # 같은 이름을 여러 번 썼으면 마지막에 없어진 때가 남는다
             cur = old
@@ -449,7 +450,8 @@ class PrivateStore:
                 if a == cur:
                     cur = b
             out.pop(old, None)
-            if old not in have and cur in have:
+            # 대소문자만 다른 노트가 따로 있으면 링크가 그 노트를 열므로 옮겨진 것으로 보지 않는다
+            if old not in have and cur in have and (cur.lower() == old.lower() or old.lower() not in low):
                 out[old] = cur
         return out
 
