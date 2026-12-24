@@ -1452,6 +1452,12 @@ class IntakeApp(SecretWorkshop):
                 print(f"핵심 로직 다시 나누기 오류: {type(e).__name__}: {e}", flush=True)
             while every > 0:
                 try:
+                    n = self.flow.relink_moved()
+                    if n:
+                        print(f"끊어진 비밀 노트 링크 되살림: {n}건", flush=True)
+                except Exception as e:  # noqa: BLE001
+                    print(f"비밀 노트 링크 되살리기 오류: {type(e).__name__}: {e}", flush=True)
+                try:
                     r = self.flow.tidy()
                     if r["dropped"] or r["moved"]:
                         print(f"잘못 적힌 비밀값 바로잡음: {r}", flush=True)

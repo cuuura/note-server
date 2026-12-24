@@ -2135,6 +2135,21 @@ class Vault:
             self._add_link_hints(out, PurePosixPath(rel).stem, n)
         return out
 
+    def rewrite_proposals(self, fn) -> int:
+        """대기 중인 수정 제안의 글을 fn으로 고친다(비밀 노트 이름 변경 반영). 기준 원문도 같이 고쳐 제안이 계속 얹힌다."""
+        n = 0
+        with self._write_lock():
+            for p in self.pending_proposals():
+                text, base = fn(p.text), fn(p.base_text)
+                if (text, base) == (p.text, p.base_text):
+                    continue
+                if base != p.base_text and version_hash(p.base_text.encode("utf-8")) == p.base_version:
+                    p.base_version = version_hash(base.encode("utf-8"))
+                p.text, p.base_text = text, base
+                self.proposals.save(p)
+                n += 1
+        return n
+
     def pending_proposals(self) -> list[Proposal]:
         return [p for p in self.proposals.all() if p.state == "pending"]
 
