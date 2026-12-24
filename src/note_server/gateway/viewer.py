@@ -880,6 +880,7 @@ I_OUT = _svg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 
 I_CHECK = _svg('<path d="M5 12l5 5L20 7"/>')
 I_BACK = _svg('<path d="M15 5l-7 7 7 7"/>')
 I_LOCK = _svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 12)
+I_LOCK_L = _svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>')
 I_BELL = _svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>', 20)
 I_USERS = _svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/>'
                '<path d="M16 4.8a3.5 3.5 0 0 1 0 6.4M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/>', 20)
@@ -1401,6 +1402,7 @@ kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-bottom-
 .tp{display:none}#tv-f:checked~.tp-f,#tv-t:checked~.tp-t,#tv-c:checked~.tp-c,#tv-p:checked~.tp-p,#tv-d:checked~.tp-d,#tv-s:checked~.tp-s,#tv-u:checked~.tp-u{display:block}
 #tv-f:checked~.tswitch label[for=tv-f],#tv-t:checked~.tswitch label[for=tv-t],#tv-c:checked~.tswitch label[for=tv-c],#tv-p:checked~.tswitch label[for=tv-p],#tv-d:checked~.tswitch label[for=tv-d],#tv-s:checked~.tswitch label[for=tv-s],#tv-u:checked~.tswitch label[for=tv-u]{background:var(--card);color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
 .tvr:focus-visible~.tswitch{outline:2px solid var(--acc);outline-offset:2px}
+.tree .tosec{margin:0 2px 10px}
 .tree details.rest>summary{color:var(--mut)}
 .mhead,.tabs,.msearch{display:none}
 .btn{display:inline-flex;padding:10px 16px;border-radius:8px;background:var(--acc);color:var(--acc-fg)}
@@ -1415,7 +1417,7 @@ border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 .wrap{display:block;min-height:0;padding-bottom:76px}.tree{display:none}
 .tree.home{display:block;background:none;border:0;padding:16px 18px 0;overflow:visible}.tree.home+main{padding-top:12px}
 .tree.home .mode a{padding:9px 0}.tree.home .tswitch{margin-bottom:0}.tree.home .tswitch label{padding:8px 0;font-size:13px}
-.tree.home .note,.tree.home:not(.open) .tp{display:none!important}.tree.home .tp{padding-top:8px}.tree.home .tp a,.tree.home .tp summary{padding:9px 8px}
+.tree.home .note,.tree.home .tosec,.tree.home:not(.open) .tp{display:none!important}.tree.home .tp{padding-top:8px}.tree.home .tp a,.tree.home .tp summary{padding:9px 8px}
 .tree.home:not(.open) .tswitch label{background:none!important;color:var(--mut)!important;font-weight:400!important;box-shadow:none!important}
 .up{grid-template-columns:84px minmax(0,1fr) auto;padding:11px 12px}
 main{padding:20px 18px}.side{border-left:0;border-top:1px solid var(--line);padding:20px 18px}
@@ -1890,7 +1892,8 @@ class Viewer:
         labels = "".join(f'<label for="tv-{k}" data-key="Ctrl+Alt+{k.upper()}">{lbl}</label>' for k, lbl, _ in views)
         panels = "".join(f'<div class="tp tp-{k}">{inner}</div>' for k, _, inner in views)
         return (f'<nav aria-label="노트 목록" class="tree{" home" if home else ""}" data-mode="{mode}">'
-                f'<div class="mode" role="group" aria-label="개인·업무">{switch}</div>{radios}'
+                f'<div class="mode" role="group" aria-label="개인·업무">{switch}</div>'
+                f'<a class="tosec" href="/collect/secret"><span>{I_LOCK} 비밀 작업실</span></a>{radios}'
                 f'<div class="tswitch" role="group" aria-label="묶는 기준">{labels}</div>{panels}'
                 '<p class="note">자물쇠 링크는 비밀 노트예요. 누르면 열리고, 기기에 사본은 남지 않아요.</p></nav>')
 
@@ -2071,7 +2074,7 @@ class Viewer:
                 f'<div><b>{e(user.display)}</b>{f"<small>@{e(user.username)}</small>" if user.nickname else ""}<small>공간 {e(self._space_label(user))} · 권한 {e(grade)}</small>'
                 f'<small>{" · ".join(roles)}</small></div></div>'
                 f'<a href="/notes/settings">{I_GEAR}설정</a><a href="/notes/lint">{I_CHECK}볼트 점검</a>'
-                f'<a href="/notes/trash">{I_TRASH}휴지통</a>{admin}'
+                f'<a href="/collect/secret">{I_LOCK_L}비밀 작업실</a><a href="/notes/trash">{I_TRASH}휴지통</a>{admin}'
                 f'<form method="post" action="/review/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                 f'<button class="out">{I_OUT}로그아웃</button></form></div></details>')
 
@@ -3070,7 +3073,7 @@ class Viewer:
             for k, v in props_d.items()
         )
         rendered = _mark_links(md_render(text), self._link_kind(user, vault))
-        main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><span>{I_LOCK} 비밀 노트</span></nav>'
+        main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><a href="/collect/secret">{I_LOCK} 비밀 노트</a></nav>'
                 f'<h1 class="title">{html.escape(full.stem)}</h1>'
                 '<div class="meta"><span class="pill long">이 화면은 기기에 사본을 남기지 않습니다</span>'
                 + (f'<a class="gh" href="/collect/secret/edit?t={quote(full.stem, safe="")}">비밀 작업실에서 고치기</a>'
