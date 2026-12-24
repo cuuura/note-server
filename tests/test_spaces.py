@@ -242,6 +242,7 @@ def test_secret_notes_open_on_web_but_not_over_mcp(vault_dir, tmp_path, monkeypa
     assert hop.status_code == 303 and hop.headers["location"].startswith("/notes/secret?")
     page = me.get(hop.headers["location"])
     assert page.status_code == 200 and "10.9.8.7" in page.text
+    assert "80-private" not in page.text  # 폴더 이름은 보여 주지 않는다
     assert page.headers["Cache-Control"] == "no-store" and "X-Note-Page" not in page.headers
     assert 'class="pill wrap"' not in page.text  # .wrap은 화면 틀(flex·전체 높이) 이름이라 알약이 세로로 늘어난다
     sealed = me.get("/notes/view", params={"path": "80-private/A사 WAS.md"}, follow_redirects=False)
