@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
-from .accounts import SECRET_TTL, User, client_ip
+from .accounts import SECRET_MINUTES, User, client_ip
 from .mfa import group, otpauth_uri, qr_svg
 from .review import COOKIE, _csrf
 
@@ -30,7 +30,9 @@ background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14p
 border-top:1px solid var(--line);padding:8px 0;flex-wrap:wrap}.sec .pk li:first-child{border-top:0}
 .sec .pk small{color:var(--mut);display:block}.sec .msg{color:var(--err,#b42318);font-size:14px;margin:6px 0 0}
 .sec .cks{display:flex;gap:6px 18px;flex-wrap:wrap;width:100%}.sec .ck{display:flex;gap:6px;align-items:center;margin:0;font-size:14px}
-.sec .ck input{width:auto;margin:0}.sec .ck small{color:var(--mut)}
+.sec .ck input{width:auto;margin:0}.sec .dur{width:100%}.sec .dur select{height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;
+font:inherit;background:var(--bg);color:inherit}.sec form:not(:has(.ck input:checked)) .dur{display:none}
+.sec .ck small{color:var(--mut)}
 .sec details{margin-top:6px}.sec details summary{cursor:pointer;color:var(--mut);font-size:14px}
 </style>"""
 
@@ -106,10 +108,12 @@ def security_box(review, request: Request, user: User, notice: str = "") -> str:
         f'<label class="ck"><input type="checkbox" name="m" value="{m}"{" checked" if m in picked and not why else ""}'
         f'{" disabled" if why else ""}> {name}{f" <small>{why}</small>" if why else ""}</label>'
         for m, name in (("password", "비밀번호"), ("totp", "인증 앱(TOTP)"), ("passkey", "패스키")) for why in (ready[m],))
+    times = "".join(f'<option value="{n}"{" selected" if n == user.secret_minutes else ""}>{t}</option>'
+                    for n, t in SECRET_MINUTES.items())
     lock = (f'<h3>비밀 노트 열 때 인증 <span class="st{" on" if picked else ""}">{"✓ 켜짐" if picked else "꺼짐"}</span></h3>'
-            f'<p class="tiny">고른 방법 중 하나로 인증해야 열려요. 한 번 인증하면 {SECRET_TTL // 60}분 동안 묻지 않아요. '
-            '모두 빼면 꺼져요.</p>'
-            + form("secret_lock", f'<div class="cks">{boxes}</div>{_pw("lp")}', "저장"))
+            '<p class="tiny">고른 방법 중 하나로 인증해야 열려요. 모두 빼면 꺼져요.</p>'
+            + form("secret_lock", f'<div class="cks">{boxes}</div><div class="dur"><label for="lm">인증 유지 시간</label>'
+                   f'<select id="lm" name="minutes">{times}</select></div>{_pw("lp")}', "저장"))
     return f'<section class="setbox sec" id="security"><h2>로그인 보안</h2>{CSS}{notice}{totp}{pk}{lock}</section>'
 
 
@@ -169,7 +173,8 @@ class SecurityPage:
                 return _codes_page(self.r, request, user, codes, "복구 코드를 새로 만들었어요")
             if action == "secret_lock":
                 methods = [str(m) for m in form.getlist("m")]
-                self.acc.set_secret_lock(name, methods)
+                minutes = str(form.get("minutes", ""))
+                self.acc.set_secret_lock(name, methods, int(minutes) if minutes.isdecimal() else None)
                 return self._back(ok="이제 비밀 노트를 열 때 인증해요." if self.acc.get_user(name).secret_lock
                                   else "비밀 노트를 열 때 묻지 않아요.")
             if action == "passkey_del":

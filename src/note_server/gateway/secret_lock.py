@@ -1,7 +1,7 @@
 """비밀 노트 열 때 인증 화면(/review/unlock).
 
 - 설정 › 로그인 보안에서 켠 사람만 쓴다(기본은 꺼짐). 고른 방법(비밀번호·TOTP·패스키) 중 하나를 통과하면
-  이 로그인에서만 SECRET_TTL 동안 비밀 노트 보기·비밀 노트 검색·비밀 작업실이 열린다.
+  이 로그인에서만 정한 시간(기본 15분) 동안 비밀 노트 보기·비밀 노트 검색·비밀 작업실이 열린다.
 - 비밀 작업실은 수집 컨테이너에 있지만 계정 파일을 같이 쓰므로 인증은 여기서만 받는다.
 """
 
@@ -13,7 +13,7 @@ from urllib.parse import quote, urlsplit
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
-from .accounts import DEVICE_COOKIE, SECRET_TTL, client_ip
+from .accounts import DEVICE_COOKIE, SECRET_MINUTES, client_ip
 from .review import COOKIE, I_KEY, _auth_card, _csrf
 
 HOME = "/collect/secret"
@@ -33,6 +33,11 @@ def safe_next(url: str) -> str:
 
 def unlock_url(next_: str) -> str:
     return "/review/unlock?next=" + quote(next_, safe="")
+
+
+def keep_for(minutes: int) -> str:
+    name = SECRET_MINUTES.get(minutes, f"{minutes}분")
+    return name if name.endswith("까지") else name + " 동안"
 
 
 class SecretLock:
@@ -68,7 +73,7 @@ class SecretLock:
         script = '<script src="/review/passkey.js" defer></script>' if "passkey" in methods else ""
         return _auth_card("비밀 노트 열기", "비밀 노트 · 본인 확인이 필요해요", error,
                           '<div class="or">또는</div>'.join(parts) + script,
-                          f'{SECRET_TTL // 60}분 동안 열려 있어요 · <a href="/notes" style="color:inherit">노트로 돌아가기</a>',
+                          f'{keep_for(user.secret_minutes)} 열려 있어요 · <a href="/notes" style="color:inherit">노트로 돌아가기</a>',
                           status, script=bool(script))
 
     async def page(self, request: Request) -> Response:

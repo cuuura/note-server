@@ -175,3 +175,31 @@ def test_safe_next():
     for bad in ("", "//evil.example", "https://evil.example/notes", "/\\evil.example", "/review/logout", "notes",
                 "/notes\r\nX: 1", "http://["):
         assert safe_next(bad) == HOME
+
+
+def test_minutes(web):
+    c, w, acc = web
+    url = _url(c)
+    assert acc.get_user("me").secret_minutes == 15
+
+    def save(minutes):
+        tok = _csrf(c.get("/notes/settings").text)
+        return c.post("/notes/settings/security", data={"csrf": tok, "action": "secret_lock", "password": PW,
+                                                        "m": ["password"], "minutes": minutes}).text
+
+    def left():
+        return acc._x("select expires from tokens where kind='secret'")[0][0] - time.time()
+
+    assert '<option value="5" selected>5분' in save("5")
+    assert "5분 동안 열려 있어요" in c.get("/review/unlock").text
+    _unlock(c, "password", password=PW)
+    assert 290 < left() <= 300 and int(c.get(url).headers["refresh"]) <= 301
+    w.get("/collect/secret")
+    assert 290 < left() <= 300  # 늘릴 때도 정한 시간만큼
+    save("720")
+    assert "로그아웃할 때까지 열려 있어요" in c.get("/review/unlock").text  # 바꾸면 다시 인증
+    _unlock(c, "password", password=PW)
+    assert left() > 11 * 3600
+    assert "목록에서 골라" in save("99999") and acc.get_user("me").secret_minutes == 720
+    _set(c)  # 껐다 켜도 고른 시간은 남는다
+    assert acc.get_user("me").secret_minutes == 720
