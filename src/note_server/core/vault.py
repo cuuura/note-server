@@ -27,6 +27,8 @@ from .linkhints import link_hints
 from .note import Note, Section, link_targets, version_hash
 from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
+from .reviews import REVIEW_DIR, Entry, ReviewLog, close, cut_section, parse_section, pending, reply_text
+from .reviews import SECTION as REVIEW_SECTION
 from .risky import risky_commands
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .area_requests import RequestStore
@@ -164,6 +166,7 @@ class Vault:
         self._mutex = threading.Lock()
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
+        self.reviews = ReviewLog(self.root / REVIEW_DIR)  # 검토 의견과 반영 내용(본문 밖)
         self.profile = SpaceProfile(self.root)  # 공간 설정: 필터 정책·작성 요령
         self.templates = TemplateSet(self.root)  # 노트 틀: 기본 틀 + 이 볼트에서 고친 틀
         self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 노트 번호
@@ -175,6 +178,7 @@ class Vault:
         self.index.sync()
         self._last_sync = time.monotonic()
         self.fill_numbers()
+        self.move_old_reviews()
 
     # --- 영역 ---
     def areas(self) -> AreaView:
@@ -901,7 +905,7 @@ class Vault:
     def _write(self, rel: str, full: Path, text: str, agent: Agent, message: str, *, actor: str | None = None,
                trail: str | None = None, stamp_by: bool = True) -> str:
         """actor: 속성(만든이·고친이)에 남길 '누가'(기본: 에이전트). trail: 커밋 이력에 남길 말(기본: actor).
-        stamp_by=False면 속성은 그대로 둔다(검증·검토 의견처럼 내용을 바꾸지 않는 일)."""
+        stamp_by=False면 속성은 그대로 둔다(검증처럼 내용을 바꾸지 않는 일)."""
         text = self._numbered_text(rel, full, text)
         actor = actor or agent.actor
         if actor and stamp_by and rel.endswith(".md") and not rel.startswith(("80-private/", "90-meta/")):
@@ -932,17 +936,42 @@ class Vault:
 
     def history(self, rel: str, limit: int = 30) -> list[dict[str, str]]:
         """노트의 작성·수정 이력(최근 것부터). 서버 정리 작업(번호·린터 등)은 뺀다.
-        who: 누가(Claude·ChatGPT·사람 계정 이름·'AI(구분 전)'), what: 무엇을, when: ISO 시각."""
-        if not self.git:
-            return []
+        who: 누가(Claude·ChatGPT·사람 계정 이름·'AI(구분 전)'), what: 무엇을, when: ISO 시각,
+        note: 비고(검토 의견·반영 내용), open: 아직 반영하지 않은 의견이면 '1'."""
         try:
-            rel, _ = self._resolve(self.locate(rel))
+            rel, full = self._resolve(self.locate(rel))
         except NoteError:
+            return []
+        rows = self._git_rows(rel, limit)
+        by_commit = {r["commit"]: r for r in rows}
+        own: list[dict[str, str]] = []
+        for e in self.reviews.load(self._number_of(full), rel):
+            note = self.link_secrets(e.text)[0]  # 나중에 비밀로 분류된 값도 가린다
+            row = by_commit.get(e.commit) if e.commit else None
+            if row is None:
+                row = {"when": e.at, "who": e.who, "what": "검토 의견" if e.kind == "comment" else "의견 답변",
+                       "account": e.who, "commit": "", "note": "", "open": ""}
+                own.append(row)
+            row["note"] = (row["note"] + "\n\n" + note).strip()
+            if e.kind == "comment" and not e.done:
+                row["open"] = "1"
+        # 같은 시각이면 나중에 적은 것이 위로 오게 뒤집어 앞에 둔다(정렬은 원래 순서를 지킨다)
+        return sorted(own[::-1] + rows, key=lambda r: self._local(r["when"]), reverse=True)[:limit]
+
+    def _local(self, when: str) -> datetime:
+        try:
+            d = datetime.fromisoformat(when)
+        except ValueError:
+            return datetime.min.replace(tzinfo=self.tz)
+        return d.astimezone(self.tz) if d.tzinfo else d.replace(tzinfo=self.tz)
+
+    def _git_rows(self, rel: str, limit: int) -> list[dict[str, str]]:
+        if not self.git:
             return []
         try:
             out = subprocess.run(
                 ["git", "-C", str(self.root), "log", "--follow", f"-n{max(1, limit) * 3}",
-                 "--format=%aI%x1f%an%x1f%s%x1f%(trailers:key=Note-Actor,valueonly,separator=%x20)%x1e", "--", rel],
+                 "--format=%aI%x1f%an%x1f%s%x1f%(trailers:key=Note-Actor,valueonly,separator=%x20)%x1f%H%x1e", "--", rel],
                 capture_output=True, text=True, check=True,
             ).stdout
         except (subprocess.CalledProcessError, OSError):
@@ -950,18 +979,135 @@ class Vault:
         rows: list[dict[str, str]] = []
         for rec in out.split("\x1e"):
             parts = rec.strip("\n").split("\x1f")
-            if len(parts) < 4:
+            if len(parts) < 5:
                 continue
-            when, author, subject, trailer = (x.strip() for x in parts[:4])
+            when, author, subject, trailer, commit = (x.strip() for x in parts[:5])
             if author in SYSTEM_ACTORS and not trailer:
                 continue
             who = trailer or actor_of(author) or author
             if not trailer and author.endswith("-ai"):
                 who = AI_OLD  # 사람 계정으로 연결했지만 어느 AI인지 남기기 전 기록
-            rows.append({"when": when, "who": who, "what": what_of(subject), "account": author})
+            rows.append({"when": self._local(when).isoformat(timespec="seconds"), "who": who, "what": what_of(subject),
+                         "account": author, "commit": commit, "note": "", "open": ""})
             if len(rows) >= limit:
                 break
         return rows
+
+    # --- 검토 기록(의견·반영 내용) ---
+    @staticmethod
+    def _number_of(full: Path) -> int | None:
+        try:
+            return read_number(full.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    def _head(self) -> str:
+        if not self.git:
+            return ""
+        return subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=False).stdout.strip()
+
+    def _open_reviews(self, rel: str, full: Path) -> list[dict[str, str]]:
+        return [{"at": e.at, "who": e.who, "comment": self.link_secrets(e.text)[0]}
+                for e in pending(self.reviews.load(self._number_of(full), rel))]
+
+    def _check_reply(self, note: Note, text: str) -> str:
+        """에이전트가 보낸 반영 내용. 본문과 같은 민감 정보 검사를 거친다."""
+        text = (text or "").strip()
+        if len(text) > 2000:
+            raise NoteError("too_large", "review_note가 너무 깁니다.", fix="무엇을 고쳤는지 한두 줄로 줄이세요.")
+        if text:
+            errs = [e for e in self.problems(Note(dict(note.properties), text)) if e.code in ("sensitive_content", "known_secret")]
+            if errs:
+                raise Problems(errs)
+        return text
+
+    def _add_reply(self, out: dict[str, Any], rel: str, full: Path, agent: Agent, text: str, *, commit: str) -> None:
+        """반영 내용을 검토 기록에 적고 남은 의견을 처리됨으로 한다. 적지 않았는데 의견이 남아 있으면 결과로 알린다."""
+        number = self._number_of(full)
+        log = self.reviews.load(number, rel)
+        if text:
+            now = self._now().isoformat(timespec="seconds")
+            close(log, now)
+            log.append(Entry(now, agent.actor or agent.name, "reply", self.link_secrets(text)[0], commit=commit))
+            self.reviews.save(number, rel, log)
+        elif pending(log):
+            out["open_review_comments"] = len(pending(log))
+            out["review_hint"] = ("반영하지 않은 검토 의견이 있습니다. 의견대로 고쳤으면 edit_draft에 "
+                                  "review_note(무엇을 고쳤는지 한 줄)만 보내 알리세요.")
+
+    def move_old_reviews(self, only: str | None = None) -> int:
+        """본문의 '검토 의견' 섹션을 검토 기록으로 옮긴다. 볼트마다 한 번 하고 표시를 남긴다.
+        only를 주면 그 노트만(휴지통에서 되돌린 예전 노트). 옮긴 노트 수."""
+        mark = self.root / REVIEW_DIR / ".moved"
+        if only is None and mark.exists():
+            return 0
+        n = 0
+        with self._write_lock():
+            if only is None and mark.exists():
+                return 0
+            for rel in [only] if only else [r[0] for r in self.index.numbers()]:
+                if numbered(rel) and rel.split("/", 1)[0] not in SEALED_FOLDERS:
+                    n += self._move_old_review(rel)
+            if only is None:
+                mark.parent.mkdir(parents=True, exist_ok=True)
+                mark.write_text(self._now().isoformat(timespec="seconds"), encoding="utf-8")
+        return n
+
+    def _move_old_review(self, rel: str) -> bool:
+        _, full = self._resolve(rel)
+        try:
+            text = full.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        if REVIEW_SECTION not in text:
+            return False
+        rest, content = cut_section(text)
+        entries = parse_section(content)
+        if not entries:
+            return False
+        try:
+            props = _parse(text.encode("utf-8"), rel).properties
+        except NoteError:
+            return False
+        rows = self._git_rows(rel, 200)[::-1]  # 오래된 것부터
+        minute = {id(r): r["when"][:16].replace("T", " ") for r in rows}
+        used: set[str] = set()
+        for e in entries:
+            if e.kind != "comment":
+                continue
+            for r in rows:
+                if (r["what"] in ("검토 의견", "다시 정리 요청") and r["who"] == e.who and minute[id(r)] == e.at
+                        and r["commit"] not in used):
+                    e.at, e.commit = r["when"], r["commit"]
+                    used.add(r["commit"])
+                    break
+            else:
+                e.at = self._local(e.at).isoformat(timespec="seconds")
+        for i, e in enumerate(entries):
+            prev = next((x for x in entries[i::-1] if x.kind == "comment"), entries[0])
+            if e.kind == "reply":  # 시각이 없던 '반영함' 줄: 그 의견과 다음 의견 사이의 마지막 수정에 붙인다
+                until = next((x.at for x in entries[i + 1:] if x.kind == "comment"), None)
+                near = [r for r in rows if r["what"] in ("내용 덧붙임", "초안 다시 씀")
+                        and r["when"] >= prev.at and (until is None or r["when"] < until)]
+                if near:
+                    e.at, e.who, e.commit = near[-1]["when"], near[-1]["who"], near[-1]["commit"]
+                else:
+                    e.at, e.who = prev.at if not e.at else self._local(e.at).isoformat(timespec="seconds"), e.who or "AI"
+                for x in entries[:i]:
+                    if x.kind == "comment" and not x.done:
+                        x.done = e.at
+        if props.get("status") not in ("draft", "new", "waiting"):
+            close(entries, self._now().isoformat(timespec="seconds"))
+        number = read_number(text)
+        log = self.reviews.load(number, rel)
+        have = {(e.at, e.who, e.text) for e in log}  # 옮기다 멈췄다가 다시 할 때 겹치지 않게
+        self.reviews.save(number, rel, [e for e in entries if (e.at, e.who, e.text) not in have] + log)
+        try:
+            self._write(rel, full, rest, Agent("note-server", "full"), f"검토 의견을 이력으로 옮김: {rel}", stamp_by=False)
+        except (OSError, subprocess.CalledProcessError):
+            pass  # 커밋할 것이 없는 경우 등. 노트 하나 때문에 서버가 못 뜨면 안 된다(기록은 이미 옮겼다)
+        return True
 
     def _commit(self, rel: str, agent: Agent, message: str, *, actor: str | None = None) -> None:
         env = {**os.environ, "GIT_COMMITTER_NAME": "note-server", "GIT_COMMITTER_EMAIL": "note-server@vault.local"}
@@ -1130,8 +1276,8 @@ class Vault:
             self.index.update(rel)
             if self.git:
                 self._commit(rel, agent, f"복원: {rel}")
-            data = full.read_bytes()
-        return {"ok": True, "path": rel, "number": meta.get("number"), "version": version_hash(data)}
+        self.move_old_reviews(rel)
+        return {"ok": True, "path": rel, "number": meta.get("number"), "version": version_hash(full.read_bytes())}
 
     def erase(self, agent: Agent, trash_ids: list[str] | None = None) -> int:
         """휴지통 항목을 아주 지운다(되돌릴 수 없음). trash_ids가 None이면 휴지통 전체. 사람 화면 전용(full).
@@ -1144,8 +1290,18 @@ class Vault:
             else:
                 boxes = [self._trash_box(t) for t in dict.fromkeys(trash_ids)]
             for box in boxes:
-                shutil.rmtree(box, ignore_errors=True)
+                self._drop_box(box)
         return len(boxes)
+
+    def _drop_box(self, box: Path) -> None:
+        """휴지통 항목과 그 노트의 검토 기록을 아주 지운다."""
+        try:
+            n = json.loads((box / "meta.json").read_text(encoding="utf-8")).get("number")
+        except (OSError, ValueError, AttributeError):
+            n = None
+        shutil.rmtree(box, ignore_errors=True)
+        if isinstance(n, int) and n not in {r[1] for r in self.index.numbers()}:
+            self.reviews.remove(n)
 
     def purge_trash(self, days: int | None = None) -> int:
         """TRASH_DAYS(기본 30일)가 지난 휴지통 항목을 아주 지운다. 지운 개수."""
@@ -1156,7 +1312,7 @@ class Vault:
         n = 0
         for box in root.iterdir():
             if box.is_dir() and box.name[:14] < limit:
-                shutil.rmtree(box, ignore_errors=True)
+                self._drop_box(box)
                 n += 1
         return n
 
@@ -1187,17 +1343,24 @@ class Vault:
         props = self.proposals.for_note(rel)
         if props:
             out["proposals"] = [p.summary() for p in props]
+        comments = self._open_reviews(rel, full)
+        if comments:
+            out["review_comments"] = comments
         return out
 
     def _backlinks(self, title: str) -> list[str]:
         return self.index.backlinks(title)
 
-    def search(self, query: str, area: str | None = None, **filters: Any) -> dict[str, Any]:
-        """area를 주면 그 영역과 하위 영역의 노트만."""
+    def search(self, query: str, area: str | None = None, commented: bool = False, **filters: Any) -> dict[str, Any]:
+        """area를 주면 그 영역과 하위 영역의 노트만. commented면 반영하지 않은 검토 의견이 있는 노트만."""
         self.maybe_sync()
         view = self.areas()
         if area:
             filters["paths"] = view.paths_in(self._resolve_area(area))
+        counts = self.reviews.open_counts()
+        waiting = {r[0]: counts[r[1]] for r in self.index.numbers() if r[1] in counts} if counts else {}
+        if commented:
+            filters["paths"] = set(waiting) & filters.get("paths", set(waiting))
         hits = self.index.search(query, **filters)
         results = []
         for h in hits:
@@ -1205,6 +1368,8 @@ class Vault:
             a = view.area_of(h.path)
             if a:
                 d["area"] = view.path_of(a)
+            if h.path in waiting:
+                d["review_comments"] = waiting[h.path]
             results.append(d)
         out: dict[str, Any] = {"ok": True, "count": len(hits), "results": results}
         if len(hits) >= 2 and hits[0].score > 0 and hits[1].score >= hits[0].score * 0.8:
@@ -1401,14 +1566,14 @@ class Vault:
             raise NoteError("duplicate", f"파일이 이미 있습니다: {rel}")
         note.properties["number"] = filled["number"] = self._take_number()
         version = self._write(rel, full, note.render(), agent, f"{message}: {rel}")
-        done = self._mark_inbox_done(props.get("source"), title)
+        done = self._mark_inbox_done(props.get("source"), title, agent)
         if done:
             filled["inbox_done"] = done
         return {"ok": True, "path": rel, "title": title, "number": filled["number"], "version": version,
                 "filled_by_server": filled, "status": "draft"}
 
     def reopen_inbox(self, reviewer: str, *, path: str, base_hash: str, comment: str = "") -> dict[str, Any]:
-        """사람이 수집함 노트를 AI에게 다시 정리하라고 돌려보낸다: status를 new로, 의견은 '검토 의견' 섹션에.
+        """사람이 수집함 노트를 AI에게 다시 정리하라고 돌려보낸다: status를 new로, 의견은 검토 기록에.
         사람 화면 전용. 처리된(done) 노트도, 아직 새(new) 노트에 의견만 붙이는 것도 된다."""
         who = Agent(reviewer, "full")
         with self._write_lock():
@@ -1424,19 +1589,20 @@ class Vault:
             if note.properties.get("status") == "new" and not text:
                 raise NoteError("empty_comment", "아직 정리 전인 노트예요. 다시 보내려면 의견을 적어 주세요.")
             now = self._now().isoformat(timespec="seconds")
-            if text:
-                line = f"- {now[:16].replace('T', ' ')} {reviewer}: {text}"
-                sec = next((x for x in note.sections if x.name == "검토 의견"), None)
-                if sec:
-                    sec.content = (sec.content.rstrip() + "\n" + line).strip()
-                else:
-                    note.sections.append(Section("검토 의견", line))
             note.properties["status"] = "new"
             note.properties["updated"] = now
             version = self._write(rel, full, note.render(), who, f"수집함 다시 정리 요청: {rel}")
+            if text:
+                self._add_comment(rel, full, reviewer, text, now, commit=self._head())
         return {"ok": True, "path": rel, "version": version, "status": "new"}
 
-    def _mark_inbox_done(self, source: Any, made: str) -> list[str]:
+    def _add_comment(self, rel: str, full: Path, reviewer: str, text: str, now: str, *, commit: str = "") -> None:
+        number = self._number_of(full)
+        log = self.reviews.load(number, rel)
+        log.append(Entry(now, reviewer, "comment", self.link_secrets(text)[0], commit=commit))
+        self.reviews.save(number, rel, log)
+
+    def _mark_inbox_done(self, source: Any, made: str, agent: Agent) -> list[str]:
         """source가 수집함 노트를 가리키면 그 수집함 노트를 처리됨(done)으로 바꾼다. 잠금 안에서 부른다."""
         out = []
         for t in link_targets(source):
@@ -1455,6 +1621,13 @@ class Vault:
             n.properties["notes"] = outs
             n.properties["status"] = "done"
             self._write(rel, full, n.render(), Agent("note-server", "full"), f"수집함 처리됨: {rel}")
+            number = self._number_of(full)
+            log = self.reviews.load(number, rel)
+            if pending(log):
+                now = self._now().isoformat(timespec="seconds")
+                close(log, now)
+                log.append(Entry(now, agent.actor or agent.name, "reply", f"[[{made}]]에 정리함"))
+                self.reviews.save(number, rel, log)
             out.append(rel)
         return out
 
@@ -1488,6 +1661,8 @@ class Vault:
         section = section.strip().removeprefix("##").strip()
         if not section or not content.strip():
             raise NoteError("bad_request", "섹션 이름과 내용이 필요합니다.")
+        if section == REVIEW_SECTION:  # 예전 방식으로 적은 '반영함': 본문이 아니라 검토 기록에
+            return self.edit_draft(agent, path=path, base_hash=base_hash, review_note=reply_text(content))
         with self._write_lock():
             rel, full, note = self._load_for_edit(path, base_hash, agent)
             sec = note.section(section)
@@ -1496,6 +1671,7 @@ class Vault:
             else:
                 note.sections.append(Section(section, content.strip("\n")))
             out = self._save_edit(rel, full, note, agent, "append_section")
+            self._add_reply(out, rel, full, agent, "", commit="")
             if note.properties.get("type") == "meeting" and section == "할 일":
                 tasks = self._extract_tasks(rel, full, agent)
                 if tasks:
@@ -1504,18 +1680,26 @@ class Vault:
             return out
 
     def edit_draft(self, agent: Agent, *, path: str, base_hash: str, sections: dict[str, str | None] | None = None,
-                   lead: str | None = None) -> dict[str, Any]:
-        """검증 전 노트의 섹션 내용을 통째로 바꾼다(검토 의견대로 다시 쓰기). sections는 {섹션 이름: 바꾼 뒤 내용 전체},
+                   lead: str | None = None, review_note: str = "") -> dict[str, Any]:
+        """검증 전 노트의 섹션 내용을 통째로 바꾼다(검토 의견대로 다시 쓰기). review_note는 의견을 어떻게 반영했는지로,
+        본문이 아니라 검토 기록(이력의 비고)에 남는다. 이것만 보내도 된다. sections는 {섹션 이름: 바꾼 뒤 내용 전체},
         null이면 그 섹션을 지우고 없는 이름이면 새 섹션. lead는 첫 섹션 앞 본문. 검증된 노트는 propose_edit로."""
         agent.require("draft")
-        if not sections and lead is None:
+        sections = {k.strip().removeprefix("##").strip(): v for k, v in (sections or {}).items()}
+        old_way = reply_text(str(sections.pop(REVIEW_SECTION, None) or ""))  # 예전 방식으로 본문에 적은 '반영함'
+        review_note = (review_note or "").strip() or old_way
+        if not sections and lead is None and not review_note:
             raise NoteError("bad_request", "바꿀 내용이 없습니다. sections나 lead를 주세요.")
         with self._write_lock():
             rel, full, note = self._load_for_edit(path, base_hash, agent)
+            review_note = self._check_reply(note, review_note)
+            if not sections and lead is None:
+                out = {"ok": True, "path": rel, "version": base_hash}
+                self._add_reply(out, rel, full, agent, review_note, commit="")
+                return out
             before = note.render()
             touched = set()
-            for name, content in (sections or {}).items():
-                name = name.strip().removeprefix("##").strip()
+            for name, content in sections.items():
                 if not name:
                     continue
                 sec = note.section(name)
@@ -1531,6 +1715,7 @@ class Vault:
             if note.render() == before:
                 raise NoteError("no_change", "바꾼 내용이 지금 노트와 같습니다.")
             out = self._save_edit(rel, full, note, agent, "edit_draft")
+            self._add_reply(out, rel, full, agent, review_note, commit=self._head())
             if note.properties.get("type") == "meeting" and "할 일" in touched:
                 tasks = self._extract_tasks(rel, full, agent)
                 if tasks:
@@ -1574,7 +1759,7 @@ class Vault:
                     note.properties[k] = v
             out = self._save_edit(rel, full, note, agent, "set_properties")
             if properties.get("source"):
-                done = self._mark_inbox_done(properties["source"], PurePosixPath(rel).stem)
+                done = self._mark_inbox_done(properties["source"], PurePosixPath(rel).stem, agent)
                 if done:
                     out["inbox_done"] = done
             return out
@@ -2034,22 +2219,20 @@ class Vault:
                 raise NoteError("not_draft", "초안(draft)만 검토할 수 있습니다.")
             if action == "approve":
                 note.properties["status"] = "verified"
-                msg = f"승인: {rel}"
             elif action == "comment":
                 text = comment.strip()
                 if not text:
                     raise NoteError("empty_comment", "의견을 적어 주세요.")
-                line = f"- {now[:16].replace('T', ' ')} {reviewer}: {text}"
-                sec = next((x for x in note.sections if x.name == "검토 의견"), None)
-                if sec:
-                    sec.content = (sec.content.rstrip() + "\n" + line).strip()
-                else:
-                    note.sections.append(Section("검토 의견", line))
-                msg = f"검토 의견: {rel}"
+                self._add_comment(rel, full, reviewer, text, now)  # 노트 파일은 그대로 둔다
+                return {"ok": True, "path": rel, "version": base_hash, "status": "draft"}
             else:
                 raise NoteError("bad_action", "approve, comment, reopen만 됩니다.")
             note.properties["updated"] = now
-            version = self._write(rel, full, note.render(), who, msg, stamp_by=False)
+            version = self._write(rel, full, note.render(), who, f"승인: {rel}", stamp_by=False)
+            number = self._number_of(full)
+            log = self.reviews.load(number, rel)
+            if close(log, now):
+                self.reviews.save(number, rel, log)
         return {"ok": True, "path": rel, "version": version, "status": note.properties["status"]}
 
 

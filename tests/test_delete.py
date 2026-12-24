@@ -144,7 +144,10 @@ def test_reopen_inbox(vault, full, vault_dir):
     r = vault.reopen_inbox("me", path=rel, base_hash=data["version"], comment="작업 방법 말고 회의록으로")
     after = vault.read(rel)
     assert r["status"] == "new" and after["properties"]["status"] == "new"
-    assert "## 검토 의견" in after["body"] and "me: 작업 방법 말고 회의록으로" in after["body"]
+    assert "검토 의견" not in after["body"]
+    assert [c["comment"] for c in after["review_comments"]] == ["작업 방법 말고 회의록으로"]
+    row = vault.history(rel)[0]
+    assert (row["what"], row["note"], row["open"]) == ("다시 정리 요청", "작업 방법 말고 회의록으로", "1")
     assert after["properties"]["notes"] == ["[[파일 업로드 절차]]"]
 
 
@@ -157,7 +160,7 @@ def test_web_inbox_delete_and_again(vault, full, vault_dir, tmp_path):
     page = c.get("/notes/again", params={"path": rel}).text
     version = re.search(r'name="version" value="([^"]+)"', page).group(1)
     c.post("/notes/again", data={"csrf": _csrf(page), "path": rel, "version": version, "comment": "다시 봐 줘"})
-    assert "me: 다시 봐 줘" in (vault_dir / rel).read_text(encoding="utf-8")
+    assert vault.read(rel)["review_comments"][0]["comment"] == "다시 봐 줘"
     page = c.get("/notes/delete", params={"path": rel}).text
     version = re.search(r'name="version" value="([^"]+)"', page).group(1)
     res = c.post("/notes/delete", data={"csrf": _csrf(page), "path": rel, "version": version})
