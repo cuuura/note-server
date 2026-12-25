@@ -3,7 +3,7 @@
 - 로그인은 노트 서버 계정(ID/PW) 중 reviewer 표시가 있는 계정만 된다.
   에이전트용 계정은 reviewer가 아니므로 자기 초안을 승인할 수 없다.
 - 승인하면 status가 verified가 되고, git 커밋 작성자는 검토한 사람이다.
-- 의견을 남기면 노트 끝 '검토 의견' 섹션에 쌓이고 초안으로 남는다. 에이전트가 읽고 고친다.
+- 의견은 노트 본문이 아니라 검토 기록(core/reviews.py)에 남고 노트는 초안 그대로다. 에이전트가 읽고 고친다.
 """
 
 from __future__ import annotations
@@ -673,6 +673,18 @@ class ReviewApp:
         main, side = self._note_body(data, error, sid, self.vault_for(user))
         return self.ui(request, user, data["title"], main, tab="review", right=side)
 
+    @staticmethod
+    def _past_reviews(vault, path: str) -> str:
+        """지난 의견과 AI의 답(최근 것부터)."""
+        rows = [r for r in vault.history(path) if r["note"]]
+        if not rows:
+            return ""
+        items = "".join(
+            f'<li><div class="tiny">{html.escape(_ago(r["when"]))} · {html.escape(r["who"])} · {html.escape(r["what"])}'
+            + (' <span class="pill draft">반영 전</span>' if r["open"] else "")
+            + f'</div>{md_render(r["note"])}</li>' for r in rows)
+        return f'<section class="rvbox rvlog"><h3>지난 의견</h3><ul>{items}</ul></section>'
+
     def _note_body(self, data: dict, error: str, sid: str, self_vault) -> tuple[str, str]:
         back = '<a class="crumb" href="/review">← 승인 대기</a>'
         if data.get("sealed"):
@@ -702,9 +714,9 @@ class ReviewApp:
             side = f"""<aside class="side rvside"><div class="rvwrap">
 <form method="post" action="/review/note" class="rvbox rv-c">{hidden}
 <h3>의견 남기기</h3><label for="cm">고칠 점</label>
-<textarea id="cm" name="comment" rows="5" required data-key="Alt+C" placeholder="고칠 점을 적으면 노트의 '검토 의견' 섹션에 남고, 에이전트가 읽고 고쳐요"></textarea>
+<textarea id="cm" name="comment" rows="5" required data-key="Alt+C" placeholder="고칠 점을 적으면 에이전트가 읽고 고쳐요"></textarea>
 <button class="gh" name="action" value="comment" data-key="Ctrl+Enter">의견 남기기</button>
-<p class="tiny">노트는 초안으로 남아요.</p></form>
+<p class="tiny">의견은 본문이 아니라 이력에 남아요.</p></form>{self._past_reviews(self_vault, data["path"])}
 <form method="post" action="/review/note" class="rvbox rv-a">{hidden}
 <h3>승인</h3><p class="tiny">내용이 맞으면 승인하세요. '검증됨'이 되고 목록에서 빠져요. 잘못 눌렀으면 목록 위에서 바로 되돌릴 수 있어요.</p>
 <button class="pri approve" name="action" value="approve" data-key="Ctrl+Alt+A">✓ 승인 (검증됨)</button></form></div></aside>"""

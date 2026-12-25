@@ -64,6 +64,8 @@ def test_password_lock_covers_every_way_in(web):
     # 보기
     r = c.get(url, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("/review/unlock?next=%2Fnotes%2Fsecret%3Fk%3D")
+    r = c.get(url.replace("/notes/secret", "/notes/graph"), follow_redirects=False)  # 비밀 노트 가운데 그래프도 같다
+    assert r.status_code == 303 and r.headers["location"].startswith("/review/unlock?next=%2Fnotes%2Fgraph%3Fk%3D")
     # 검색: 맞는 비밀 노트가 있는지도 보이지 않는다
     s = c.get("/notes", params={"q": "WAS 메모"}).text
     assert "인증하고 비밀 노트도 찾기" in s and "sec-search" not in s

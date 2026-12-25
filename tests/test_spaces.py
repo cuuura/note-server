@@ -214,6 +214,46 @@ def test_set_space_revokes_tokens(tmp_path):
     assert acc.load_token("tok", "access") is None
 
 
+def _gdata(page: str) -> list[dict]:
+    return [json.loads(x) for x in re.findall(r'class="gdata">(.*?)</script>', page, re.DOTALL)]
+
+
+def test_secret_note_side_panel(vault_dir, tmp_path):
+    """비밀 노트에도 일반 노트처럼 그래프·목차·백링크가 나온다. 비밀 노트가 거는 링크는 그 화면에만 보인다."""
+    priv = tmp_path / "private-main"
+    (priv / "고객사").mkdir(parents=True)
+    (priv / "고객사" / "A사 WAS.md").write_text(
+        "---\ntype: secret\nip: [10.9.8.7]\n---\n\n## 접속\n\n[[배포 절차]] 참고, [[A사 DB]]\n", encoding="utf-8")
+    (priv / "A사 DB.md").write_text("[[고객사/A사 WAS]]와 같은 망, [[비밀 전용 링크]]\n", encoding="utf-8")
+    s = _settings(vault_dir, tmp_path, auth_mode="local", private_dir=priv)
+    sp = Spaces(s)
+    Accounts(s.auth_db).add_user("me", PW, "full", reviewer=True)
+    v = sp.vault(None)
+    for title, link in (("WAS 접속", "[[A사 WAS|<IP-1>]]"), ("WAS 점검", "[[고객사/A사 WAS]]"), ("배포 절차", "없음")):
+        v.create(Agent("bot", "full"), type="concept", title=title,
+                 sections={"정의": f"주소는 {link}", "버전별 주의점": "확인 필요"})
+    me = _login(build(s, spaces=sp).streamable_http_app(), "me")
+    page = me.get("/notes/secret", params={"title": "A사 WAS"}).text
+    one, two = _gdata(page)
+    names = {n["t"]: n for n in one["nodes"]}
+    # 적는 법이 다른 링크도 한 점으로 모인다
+    assert set(names) == {"A사 WAS", "WAS 접속", "WAS 점검", "배포 절차", "A사 DB"} and len(one["nodes"]) == 5
+    assert names["A사 WAS"]["c"] and names["A사 DB"]["k"] == "secret" and len(one["edges"]) == 4
+    assert set(names) <= {n["t"] for n in two["nodes"]}
+    assert "10.9.8.7" not in json.dumps([one, two])
+    side = page.split('class="side"')[1]
+    assert "이 노트를 가리키는 노트 3" in side and 'href="#h1">접속</a>' in side
+    big = re.search(r'class="more" href="(/notes/graph\?k=k[0-9a-f]{12})"', side).group(1)
+    r = me.get(big)
+    assert {n["t"] for n in _gdata(r.text)[0]["nodes"]} == set(names) and "X-Note-Page" not in r.headers
+    assert big + "&amp;" in r.text or big + "&" in r.text  # 단계·표시 설정을 바꿔도 이 노트에 머문다
+    # 공용 그래프에는 비밀 노트 안의 링크가 섞이지 않는다
+    whole = _gdata(me.get("/notes/graph").text)[0]
+    assert "비밀 전용 링크" not in str(whole)
+    i = {n["t"]: x for x, n in enumerate(whole["nodes"])}
+    assert "배포 절차" in i and not any(i["배포 절차"] in e for e in whole["edges"])
+
+
 def test_secret_notes_open_on_web_but_not_over_mcp(vault_dir, tmp_path, monkeypatch):
     """비밀 노트: 웹 보기에서는 링크를 따라 열리고, MCP 도구로는 본문을 못 읽는다."""
     priv = tmp_path / "private-main"
@@ -243,7 +283,7 @@ def test_secret_notes_open_on_web_but_not_over_mcp(vault_dir, tmp_path, monkeypa
     page = me.get(hop.headers["location"])
     assert page.status_code == 200 and "10.9.8.7" in page.text
     assert "80-private" not in page.text  # 폴더 이름은 보여 주지 않는다
-    assert page.text.count('href="/collect/secret"') == 4  # 왼쪽 목록, 제목 위, 계정 메뉴(PC·휴대폰)
+    assert page.text.count('href="/collect/secret"') == 3  # 왼쪽 목록, 제목 위, 계정 메뉴(PC)
     assert page.headers["Cache-Control"] == "no-store" and "X-Note-Page" not in page.headers
     assert 'class="pill wrap"' not in page.text  # .wrap은 화면 틀(flex·전체 높이) 이름이라 알약이 세로로 늘어난다
     sealed = me.get("/notes/view", params={"path": "80-private/A사 WAS.md"}, follow_redirects=False)
