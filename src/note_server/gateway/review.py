@@ -209,11 +209,14 @@ class ReviewApp:
     def ui(self, request: Request, user, title: str, main: str, *, tab: str, status: int = 200,
            right: str = "") -> HTMLResponse:
         """노트 보기와 같은 화면 틀(위 메뉴, 휴대폰 아래 탭)로 그린다. 기기 사본은 남기지 않는다."""
+        return self._viewer()._shell(request, user, title, main, tab=tab, status=status, right=right, keep_copy=False)
+
+    def _viewer(self):
         if self.shell is None:
             from .viewer import Viewer
 
             Viewer(self)
-        return self.shell._shell(request, user, title, main, tab=tab, status=status, right=right, keep_copy=False)
+        return self.shell
 
     def vault_for(self, user: User) -> Vault:
         return self.spaces.vault(user.space)
@@ -266,7 +269,7 @@ class ReviewApp:
         head = (f'<div class="phead"><h1 class="title">승인 대기</h1><span class="cnt">{len(all_items) + len(proposals) + len(area_reqs)}건</span></div>'
                 '<p class="lead">에이전트가 쓴 초안이에요. 읽어 보고 승인하면 \'검증됨\'이 되고, 의견을 남기면 에이전트가 고쳐요.</p>')
         notice += self._proposal_notice(request.query_params) + self._area_notice(request.query_params)
-        prop_block = self._area_cards(area_reqs) + self._proposal_cards(proposals, sid)
+        prop_block = self._area_cards(area_reqs) + self._proposal_cards(proposals, vault, sid)
         if not all_items and (proposals or area_reqs):
             return self.ui(request, user, "승인 대기", f'<div class="inner">{head}{notice}{prop_block}</div>', tab="review")
         if not all_items:
@@ -286,8 +289,8 @@ class ReviewApp:
             + ('<span class="pill late" title="위험할 수 있는 명령이 있어요. 열어서 확인하세요">⚠ 명령 확인</span>' if d.get("risky") else "")
             + '</div>'
             + (f'<div class="sm">{html.escape(_plain(d["summary"])[:140])}</div>' if _plain(d["summary"]) else "")
-            + f'<div class="tiny">{html.escape(TYPE_KO.get(d["type"] or "", d["type"] or "?"))} · '
-            f'{html.escape(d["path"].rsplit("/", 1)[0])} · {html.escape(_ago(str(d["updated"])))}</div></a></div>'
+            + f'<div class="tiny">{self._no_dot(d.get("number"))}{html.escape(TYPE_KO.get(d["type"] or "", d["type"] or "?"))} · '
+            f'{html.escape(_ago(str(d["updated"])))}</div></a></div>'
             for i, d in enumerate(items)
         )
         n = len(items)
@@ -300,7 +303,15 @@ class ReviewApp:
         return self.ui(request, user, "승인 대기", body, tab="review")
 
     @staticmethod
-    def _proposal_cards(items: list, sid: str = "") -> str:
+    def _no_of(vault, path: str):
+        return (vault.index.get_meta(path) or {}).get("number")
+
+    @staticmethod
+    def _no_dot(number) -> str:
+        """목록 카드의 '#12 · '. 번호가 없으면 빈 글."""
+        return f"#{html.escape(str(number))} · " if number else ""
+
+    def _proposal_cards(self, items: list, vault, sid: str = "") -> str:
         if not items:
             return ""
         cards = "".join(
@@ -309,7 +320,7 @@ class ReviewApp:
             f'<a class="pk" href="/review/proposal?id={quote(p.id)}"><div class="row"><b>{html.escape(p.title)}</b>'
             f'<span class="pill verified">수정 제안</span></div>'
             f'<div class="sm">{html.escape(_plain(p.reason)[:140])}</div>'
-            f'<div class="tiny">{html.escape(p.author + (f" · {p.via}" if p.via else ""))} · {html.escape(p.path.rsplit("/", 1)[0])} · '
+            f'<div class="tiny">{self._no_dot(self._no_of(vault, p.path))}{html.escape(p.author + (f" · {p.via}" if p.via else ""))} · '
             f'{html.escape(_ago(p.created))}</div></a></div>'
             for p in items
         )
@@ -475,15 +486,16 @@ class ReviewApp:
                     if target is not None else
                     '<p class="flash err">제안한 뒤에 노트의 같은 곳이 바뀌어 반영할 수 없어요. 반려하면 에이전트가 다시 제안해요.</p>')
         after = target if target is not None else p.text
+        view = self._viewer()
         main = (f'<div class="inner"><a class="crumb" href="/review">← 승인 대기</a>{err}{warn}'
-                f'<h1 class="title">{html.escape(p.title)}</h1>'
+                f'<h1 class="title">{view.no_html(self._no_of(vault, p.path))}{html.escape(p.title)}</h1>'
                 f'<div class="meta"><span class="pill verified">수정 제안</span><span>{html.escape(p.author + (f" · {p.via}" if p.via else ""))}</span>'
-                f'<span>{html.escape(_ago(p.created))}</span><span>{html.escape(p.path)}</span></div>'
+                f'<span>{html.escape(_ago(p.created))}</span></div>'
                 f'<div class="reason"><b>고치는 이유</b><p>{html.escape(p.reason)}</p></div>'
                 f'{risky_box(_parse_body(after)) if p.state == "pending" else ""}'
                 f'<h2 class="sub">바뀌는 부분</h2>{_diff_html(current, after)}'
                 f'<details class="props"><summary>반영 뒤 전체 보기</summary><article class="body">'
-                f'{md_render(_parse_body(after))}</article></details></div>')
+                f'{view.body_html(user, vault, _parse_body(after), view._link_kind(user, vault))[0]}</article></details></div>')
         if p.state == "pending":
             hidden = (f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
                       f'<input type="hidden" name="id" value="{html.escape(p.id)}">')
@@ -670,7 +682,7 @@ class ReviewApp:
         except NoteError as e:
             return self.ui(request, user, "오류", f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p>'
                            '<a href="/review">돌아가기</a></div>', tab="review", status=404)
-        main, side = self._note_body(data, error, sid, self.vault_for(user))
+        main, side = self._note_body(data, error, sid, self.vault_for(user), user)
         return self.ui(request, user, data["title"], main, tab="review", right=side)
 
     @staticmethod
@@ -685,28 +697,29 @@ class ReviewApp:
             + f'</div>{md_render(r["note"])}</li>' for r in rows)
         return f'<section class="rvbox rvlog"><h3>지난 의견</h3><ul>{items}</ul></section>'
 
-    def _note_body(self, data: dict, error: str, sid: str, self_vault) -> tuple[str, str]:
+    def _note_body(self, data: dict, error: str, sid: str, self_vault, user) -> tuple[str, str]:
         back = '<a class="crumb" href="/review">← 승인 대기</a>'
         if data.get("sealed"):
             return f'<div class="inner">{back}<p class="empty">{html.escape(data["message"])}</p></div>', ""
         props_d = data["properties"]
-        props = "".join(
-            f"<dt>{html.escape(k)}</dt><dd>{html.escape(', '.join(map(str, v)) if isinstance(v, list) else str(v))}</dd>"
-            for k, v in props_d.items() if k not in ("type", "status")
-        )
-        rendered = md_render(data["body"])
+        view = self._viewer()  # 번호·종류·속성·본문은 노트 보기와 똑같이 그린다
+        link_kind = view._link_kind(user, self_vault)
+        props = view.props_html(props_d, link_kind)
+        rendered, _ = view.body_html(user, self_vault, data["body"], link_kind)
         err = f'<p class="flash err">{html.escape(error)}</p>' if error else ""
         status = props_d.get("status")
-        kind = TYPE_KO.get(str(props_d.get("type") or ""), str(props_d.get("type") or ""))
+        kind = view.kind_name(props_d)
+        when = _ago(str(props_d.get("updated") or props_d.get("created") or "")[:10])
         pill = ('<span class="pill draft">초안</span>' if status == "draft"
                 else '<span class="pill verified">검증됨</span>' if status == "verified"
                 else f'<span class="pill">{html.escape(str(status))}</span>')
-        main = (f'<div class="inner">{back}{err}<h1 class="title">{html.escape(data["title"])}</h1>'
+        main = (f'<div class="inner">{back}{err}<h1 class="title">{view.no_html(data.get("number"))}{html.escape(data["title"])}</h1>'
                 f'<div class="meta">{pill}<span class="pill">{html.escape(kind)}</span>'
-                f'<span>{html.escape(data["path"])}</span></div>'
+                + (f'<span>{html.escape(when)} 수정</span>' if when else "") + '</div>'
                 f'{risky_box(data["body"]) if status == "draft" else ""}'
-                f'<details class="props"><summary>속성</summary><dl>{props}</dl></details>'
-                f'<article class="body">{rendered}</article></div>')
+                f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
+                f'<article class="body">{rendered}</article></div>'
+                '<script src="/notes/viewer.js" defer></script>')
         if status == "draft":
             hidden = (f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
                       f'<input type="hidden" name="path" value="{html.escape(data["path"])}">'

@@ -264,3 +264,25 @@ def test_risky_commands_are_flagged(vault, full, vault_dir, tmp_path):
     note = c.get("/review/note", params={"path": r["path"]}).text
     assert 'class="risky"' in note and "내려받아 바로 실행" in note and "https://x.io/&lt;i&gt;.sh | sudo bash</code>" in note
     assert 'class="risky"' not in c.get("/review/note", params={"path": safe["path"]}).text
+
+
+def test_review_note_looks_like_viewer(vault, full, tmp_path):
+    """승인 화면도 노트 보기처럼 번호와 한국어 속성·링크를 보이고, 파일 경로는 보이지 않는다."""
+    r = vault.create(full, type="howto", title="둘러볼 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    no = vault.read(r["path"])["number"]
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    card = c.get("/review").text
+    assert f"#{no} · " in card and "10-notes ·" not in card
+    note = c.get("/review/note", params={"n": no}).text
+    view = c.get(f"/notes/n/{no}").text
+    assert f">#{no}</span> 둘러볼 절차</h1>" in note
+    assert f"<span>{r['path']}</span>" not in note
+    for pat in (r'<details class="props" data-open-wide>.*?</details>', r'<article class="body">.*?</article>'):
+        assert re.search(pat, note, re.S).group(0) == re.search(pat, view, re.S).group(0)
+
+    ver = vault.review("me", path=r["path"], base_hash=vault.read(r["path"])["version"], action="approve")["version"]
+    vault.propose_edit(full, note=r["path"], base_hash=ver, reason="보강", sections={"참고": "더한 점"})
+    assert f"#{no} · " in c.get("/review").text
+    pp = c.get("/review/proposal", params={"id": vault.pending_proposals()[0].id}).text
+    assert f">#{no}</span> 둘러볼 절차</h1>" in pp and f"<span>{r['path']}</span>" not in pp

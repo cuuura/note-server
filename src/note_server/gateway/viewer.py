@@ -1851,6 +1851,46 @@ class Viewer:
             "Content-Security-Policy": "default-src 'none'; sandbox", "Referrer-Policy": "no-referrer",
             "Cross-Origin-Resource-Policy": "same-origin"})
 
+    # --- 노트 보기와 승인 화면이 같이 쓰는 노트 표시 ---
+    @staticmethod
+    def no_html(number) -> str:
+        """제목 앞 노트 번호."""
+        return (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{html.escape(str(number))}</span> '
+                if number else "")
+
+    @staticmethod
+    def kind_name(props_d: dict) -> str:
+        typ = str(props_d.get("type") or "")
+        return label_of(typ, str(props_d.get("form") or "")) or KIND_KO.get(typ, typ)
+
+    def body_html(self, user, vault, body: str, kind) -> tuple[str, list[tuple[int, str, str]]]:
+        """본문 HTML과 목차."""
+        return _outline(_mark_links(md_render(body, self._embed_fn(user, vault, kind)), kind))
+
+    @staticmethod
+    def props_html(props_d: dict, kind) -> str:
+        """속성 표의 줄들(한국어 이름, 누를 수 있는 링크)."""
+        is_task = props_d.get("type") == "task"
+
+        def _val(k, v):
+            if is_task and k in TASK_VALUE_KO:
+                v = TASK_VALUE_KO[k].get(v, v)
+            if props_d.get("type") == "area" and k in AREA_VALUE_KO:
+                v = AREA_VALUE_KO[k].get(v, v)
+            if k == "number":
+                v = f"#{v}"
+            if k == "form":
+                v = FORM_LABELS.get(str(v), v)
+            return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
+
+        props = "".join(
+            f"<dt>{html.escape(PROP_KO.get(k, k))}</dt><dd>{_links(html.escape(_val(k, v)))}</dd>"
+            for k, v in props_d.items() if k not in ("type", "status")
+        )
+        # 속성 값 안의 [[링크]]도 누를 수 있게: 이스케이프한 뒤 마크다운 링크 대신 a 태그로 바꾼다
+        props = re.sub(r"\[([^\]]+)\]\((/notes/open\?title=[^)]+)\)", r'<a href="\2">\1</a>', props)
+        return _mark_links(props, kind)
+
     def _link_kind(self, user, vault):
         titles = vault.index.titles()
         secrets: set[str] | None = None
@@ -2407,27 +2447,8 @@ class Viewer:
             return RedirectResponse(note_url(vault, into[0]), status_code=303)
         kind = self._link_kind(user, vault)
         props_d = data["properties"]
-        is_task = props_d.get("type") == "task"
-
-        def _val(k, v):
-            if is_task and k in TASK_VALUE_KO:
-                v = TASK_VALUE_KO[k].get(v, v)
-            if props_d.get("type") == "area" and k in AREA_VALUE_KO:
-                v = AREA_VALUE_KO[k].get(v, v)
-            if k == "number":
-                v = f"#{v}"
-            if k == "form":
-                v = FORM_LABELS.get(str(v), v)
-            return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
-
-        props = "".join(
-            f"<dt>{html.escape(PROP_KO.get(k, k))}</dt><dd>{_links(html.escape(_val(k, v)))}</dd>"
-            for k, v in props_d.items() if k not in ("type", "status")
-        )
-        # 속성 값 안의 [[링크]]도 누를 수 있게: 이스케이프한 뒤 마크다운 링크 대신 a 태그로 바꾼다
-        props = re.sub(r"\[([^\]]+)\]\((/notes/open\?title=[^)]+)\)", r'<a href="\2">\1</a>', props)
-        props = _mark_links(props, kind)
-        rendered, toc = _outline(_mark_links(md_render(data["body"], self._embed_fn(user, vault, kind)), kind))
+        props = self.props_html(props_d, kind)
+        rendered, toc = self.body_html(user, vault, data["body"], kind)
         status = str(props_d.get("status") or "")
         typ = str(props_d.get("type") or "")
         parts = path.split("/")
@@ -2449,7 +2470,7 @@ class Viewer:
         if typ == "task":  # 일정은 승인 대상이 아니고 웹에서 바로 고친다
             review = (f'<a class="pri" href="/schedule/edit?{nq}">일정 편집</a>'
                       f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
-        kind_name = label_of(typ, str(props_d.get("form") or "")) or KIND_KO.get(typ, typ)
+        kind_name = self.kind_name(props_d)
         meta = (_pill_status(status, needs) + (f'<span class="pill">{html.escape(kind_name)}</span>' if typ else "")
                 + (f"<span>{when} 수정</span>" if when else "") + review
                 + (f'<a class="gh edx" href="/notes/edit?{nq}" data-key="Ctrl+E">편집</a>'
@@ -2460,8 +2481,6 @@ class Viewer:
                    f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if path.startswith(INBOX + "/") else "")
                 + self._export_menu(request, vault, path, data["body"])
                 + f'<a class="gh delx" href="/notes/delete?{nq}">삭제</a>')
-        no_html = (f'<span class="nno" title="노트 번호: AI에게 이 번호로 말할 수 있어요">#{data["number"]}</span> '
-                   if data.get("number") else "")
         sens = ""
         if not vault.reject_sensitive and not path.startswith(PRIVATE + "/"):
             kinds = vault.sensitive_kinds(data["body"])
@@ -2477,7 +2496,7 @@ class Viewer:
             merged += (f'<details class="props"><summary>원본 보기 {len(origs)}</summary>' + "".join(
                 f'<p style="margin:0;padding:0 16px 12px"><a href="{note_url(vault, p)}">{html.escape(self._note_label(vault, p))}</a></p>' for p in origs) + "</details>")
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
-                f'<h1 class="title">{no_html}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{merged}{sens}'
+                f'<h1 class="title">{self.no_html(data.get("number"))}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{merged}{sens}'
                 + (f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
                    if props else "")
                 + f'<article class="body">{rendered}</article>{self._history_html(vault, path, kind)}</div>')
