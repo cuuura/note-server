@@ -1,6 +1,7 @@
 """노트 화면의 개인·업무 모드와 일정 필터."""
 
 import re
+from datetime import date, timedelta
 from urllib.parse import quote
 
 import pytest
@@ -9,6 +10,7 @@ from note_server.core.spaces import Spaces
 from note_server.core.vault import Agent
 from note_server.gateway.accounts import Accounts
 from note_server.gateway.mcp_app import build
+from note_server.gateway.schedule_page import SchedulePage, _until
 
 from .test_spaces import PW, _login, _settings
 
@@ -87,6 +89,41 @@ def test_schedule_filter_and_undated(web):
     assert "집들이" in mine and "월말 정산" not in mine
     board = c.get("/schedule?view=board").text
     assert "언젠가 정리" in board and "날짜 없음" in board
+
+
+def test_board_period(web):
+    c, v = web
+    today = v._now().date()
+    def add(title, days, state="todo"):
+        due = (today + timedelta(days=days)).isoformat()
+        path = v.create(AI, type="task", title=title, properties={"area": "업무", "due": due}, sections={"내용": "-"})["path"]
+        if state != "todo":
+            v.update_task(AI, task=path, state=state)
+    add("오래 밀린 일", -500)
+    add("스무날 뒤 일", 20)
+    add("두 달 뒤 일", 60)
+    add("두 달 뒤 보류", 60, "hold")
+    add("두 달 뒤 진행", 60, "doing")
+    add("예전 기한 완료", -40, "done")
+    add("두 해 뒤 일", 800)
+    always = {"오래 밀린 일", "두 달 뒤 진행", "예전 기한 완료", "언젠가 정리"}
+    month = always | {"스무날 뒤 일"}
+    quarter = month | {"두 달 뒤 일", "두 달 뒤 보류"}
+    for p, want in (("", month), ("&p=zz", month), ("&p=w1", always), ("&p=m3", quarter), ("&p=all", quarter | {"두 해 뒤 일"})):
+        page = c.get("/schedule?view=board" + p).text
+        cards = set(re.findall(r'<div class="kcard.*?<a [^>]*>([^<]+)</a>', page, re.S))
+        assert cards == want | {"집들이", "월말 정산"}, p
+    assert "이후 3건 숨김" in c.get("/schedule?view=board").text
+    # 고른 기간은 다른 필터·카드 처리 뒤에도 남는다
+    page = c.get("/schedule?view=board&p=m3&area=" + quote("업무")).text
+    assert '<input type="hidden" name="p" value="m3">' in page
+    assert SchedulePage._back("/schedule?view=board&p=m3") == "/schedule?view=board&p=m3"
+
+
+def test_board_period_month_end():
+    assert _until("m1", date(2027, 1, 31)) == date(2027, 2, 28)
+    assert _until("m3", date(2026, 12, 25)) == date(2027, 3, 25)
+    assert _until("all", date(2026, 12, 25)) is None
 
 
 def test_describe_area_from_settings(web):

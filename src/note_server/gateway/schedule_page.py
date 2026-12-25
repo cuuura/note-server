@@ -8,8 +8,9 @@
 from __future__ import annotations
 
 import html
+from calendar import monthrange
 from datetime import date, timedelta
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode
 
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
@@ -28,6 +29,8 @@ STATE_KO = {"todo": "할 일", "doing": "진행 중", "hold": "보류", "done": 
 ACTIONS = {"done": "완료", "doing": "진행 중", "todo": "할 일로", "hold": "보류",
            "later1": "하루 미룸", "later7": "일주일 미룸"}
 VIEWS = {"month": "월간", "week": "주간", "day": "일간", "board": "칸반"}
+PERIODS = {"w1": "1주", "m1": "한 달", "m3": "3달", "all": "전체"}  # 칸반에 앞으로 언제 일정까지 보일지
+PERIOD = "m1"
 WD = "월화수목금토일"
 MAX_CHIPS = 3
 LAST_VIEW = "sched_view"  # 마지막으로 본 보기·날짜·필터(쿠키). 노트 화면을 거쳐 편집해도 저장 뒤 여기로 돌아간다
@@ -58,6 +61,17 @@ def _span(it: dict) -> tuple[date, date] | None:
     if s:
         return s, max(x for x in (s, e, due) if x)
     return (due, due) if due else None
+
+
+def _until(period: str, today: date) -> date | None:
+    """칸반 기간의 끝 날. '전체'면 None. 다음 달에 같은 날이 없으면 그달 말일."""
+    if period == "all":
+        return None
+    if period == "w1":
+        return today + timedelta(days=7)
+    y, m = divmod(today.month - 1 + (3 if period == "m3" else 1), 12)
+    y, m = today.year + y, m + 1
+    return date(y, m, min(today.day, monthrange(y, m)[1]))
 
 
 def _when(it: dict) -> str:
@@ -224,22 +238,32 @@ class SchedulePage:
                 f'{html.escape(it["title"])}</a>{self._actions(it, sid, back, compact=True)}</div>'
                 f'<div class="tiny">{self._tags(it)}{late}{self._meta(it)}</div></div>')
 
-    def _board(self, vault, today: date, sid: str, back: str) -> str:
-        data = vault.schedule(start=(today - timedelta(days=365)).isoformat(),
-                              end=(today + timedelta(days=365)).isoformat(), include_done=True)
-        seen, items = set(), []
-        for it in [*data.get("overdue", []), *data["items"], *data.get("undated", [])]:
-            if it["path"] not in seen:
-                seen.add(it["path"])
-                items.append(it)
+    def _board(self, vault, today: date, sid: str, back: str, period: str = PERIOD) -> str:
+        """진행판. 지난 일은 늘 보이고, 앞으로의 할 일·보류는 고른 기간까지만 보인다.
+        진행 중·완료(최근 7일)와 날짜 없는 일은 기간과 상관없이 보인다."""
+        data = vault.schedule(start=date.min.isoformat(), end=date.max.isoformat(), include_done=True)
+        until = _until(period, today)
         lanes = {k: [] for k in STATE_KO}
-        for it in items:
+        out_n = 0
+        for it in [*data.get("overdue", []), *data["items"], *data.get("undated", [])]:
+            sp = _span(it)
             if it["state"] == "done":
-                sp = _span(it)
-                last = sp[1] if sp else _d(it.get("completed"))
+                # 일정 날짜가 오래됐어도 최근에 끝냈으면 보인다
+                last = max((x for x in (sp and sp[1], _d(it.get("completed"))) if x), default=None)
                 if not last or last < today - timedelta(days=7):
                     continue
+            elif it["state"] != "doing" and until and sp and sp[0] > until:
+                out_n += 1
+                continue
             lanes.setdefault(it["state"], []).append(it)
+        q = {k: v[0] for k, v in parse_qs(back.partition("?")[2]).items() if k != "p"}
+        seg = "".join(
+            f'<a class="{"on" if k == period else ""}" '
+            f'href="/schedule?{html.escape(urlencode({**q, **({"p": k} if k != PERIOD else {})}))}">{v}</a>'
+            for k, v in PERIODS.items())
+        span = f"지난 업무 ~ {_md(until.isoformat())}" if until else "모든 날짜"
+        bar = (f'<div class="bbar"><div class="seg" role="group" aria-label="칸반 기간">{seg}</div><span>{span}'
+               + (f" · 이후 {out_n}건 숨김" if out_n else "") + '</span></div>')
         out = []
         for k, label in STATE_KO.items():
             cards = "".join(self._kcard(i, sid, back) for i in lanes[k][:60]) or '<p class="none">비어 있어요</p>'
@@ -250,7 +274,7 @@ class SchedulePage:
         drop = (f'<form method="post" action="/schedule" id="kdrop" hidden><input type="hidden" name="csrf" '
                 f'value="{_csrf(sid)}"><input type="hidden" name="path"><input type="hidden" name="action">'
                 f'<input type="hidden" name="back" value="{html.escape(back)}"></form>')
-        return f'<div class="board">{"".join(out)}</div>{drop}'
+        return f'{bar}<div class="board">{"".join(out)}</div>{drop}'
 
     def _month(self, vault, anchor: date, today: date) -> str:
         first = anchor.replace(day=1)
@@ -371,8 +395,10 @@ class SchedulePage:
         area = aview.node(q.get("area", "")).name if aview.node(q.get("area", "")) else ""
         custs = [r["title"] for r in raw.index.list(folder=CUSTOMERS)]
         cust = q.get("cust", "") if q.get("cust", "") in custs else ""
+        period = q.get("p") if q.get("p") in PERIODS else PERIOD
         flt = {k: v for k, v in (("category", cat), ("query", text), ("area", area), ("customer", cust)) if v}
-        fparams = {k: v for k, v in (("cat", cat), ("q", text), ("area", area), ("cust", cust)) if v}
+        fparams = {k: v for k, v in (("cat", cat), ("q", text), ("area", area), ("cust", cust),
+                                     ("p", period if period != PERIOD else "")) if v}
         fq = ("&amp;" + html.escape(urlencode(fparams))) if fparams else ""
         vault = _Filtered(raw, flt)
         back = "/schedule?" + urlencode({"view": view, "d": anchor.isoformat(), **fparams})
@@ -419,7 +445,9 @@ class SchedulePage:
         who = (f'<div class="whobar"><div class="seg" role="group" aria-label="개인·업무">{who}</div>'
                '<span class="key"><i class="k-work"></i>업무<i class="k-me"></i>개인</span></div>')
         filt = (f'{who}<form class="sfilter" method="get" action="/schedule"><input type="hidden" name="view" value="{view}">'
-                f'<input type="hidden" name="d" value="{anchor}"><select name="area" aria-label="영역">{aopts}</select>'
+                f'<input type="hidden" name="d" value="{anchor}">'
+                + (f'<input type="hidden" name="p" value="{period}">' if period != PERIOD else "")
+                + f'<select name="area" aria-label="영역">{aopts}</select>'
                 + (f'<select name="cust" aria-label="고객사">{copts}</select>' if custs else "")
                 + f'<select name="cat" aria-label="구분">{opts}</select>'
                 f'<input type="search" name="q" value="{html.escape(text)}" placeholder="제목 검색" aria-label="제목 검색">'
@@ -441,13 +469,13 @@ class SchedulePage:
                         f'<div class="inner">{rows}</div></details>')
         if view == "month":
             body = (self._month(vault, anchor, today)
-                    + '<h2 class="sec board-h">진행판</h2>' + self._board(vault, today, sid, back))
+                    + '<h2 class="sec board-h">진행판</h2>' + self._board(vault, today, sid, back, period))
         elif view == "week":
             body = self._week(vault, anchor, today, sid, back)
         elif view == "day":
             body = self._day(vault, anchor, today, sid, back)
         else:
-            body = self._board(vault, today, sid, back)
+            body = self._board(vault, today, sid, back, period)
         main = (f'<div class="sched v-{view}">{head}{notice}{lateblk}{body}'
                 '<p class="foot">일정은 여기서 추가·편집하거나 에이전트에게 말해 주세요. 칸반은 카드를 끌거나 ⋯ 버튼으로 옮겨요. '
                 f'공휴일: {html.escape(country_name(raw.sched.country) or "표시 안 함")}</p>'
@@ -462,14 +490,13 @@ class SchedulePage:
         """돌아갈 주소. 이 페이지 안의 보기만 허용한다."""
         if not v.startswith("/schedule?"):
             return "/schedule"
-        from urllib.parse import parse_qs
         p = parse_qs(v.split("?", 1)[1])
         view = (p.get("view") or ["month"])[0]
         d = _d((p.get("d") or [""])[0])
         qs = {"view": view if view in VIEWS else "month"}
         if d:
             qs["d"] = d.isoformat()
-        for k, size in (("cat", 60), ("q", 60), ("area", 200), ("cust", 200)):
+        for k, size in (("cat", 60), ("q", 60), ("area", 200), ("cust", 200), ("p", 3)):
             v = (p.get(k) or [""])[0][:size]
             if v:
                 qs[k] = v
