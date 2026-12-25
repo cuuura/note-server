@@ -66,6 +66,7 @@ from .schema import (
 GRADES = ("read", "draft", "full")
 TRASH_DIR = ".note-server/trash"
 TRASH_DAYS = 30
+MERGED_FLAG = ".note-server/inbox-merged"  # 예전 정리됨을 병합됨으로 나눴는지
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,7 @@ class Vault:
         self.fill_numbers()
         self.move_old_reviews()
         self.settle_merged_inbox()
+        self.label_merged_inbox()
 
     # --- 영역 ---
     def areas(self) -> AreaView:
@@ -1742,9 +1744,62 @@ class Vault:
                     except (OSError, ValueError):
                         continue
                     if name.lower() in {x.lower() for x in link_targets(src)}:
-                        out += self._mark_inbox_done(f"[[{name}]]", PurePosixPath(other).stem, Agent("note-server", "full"))
+                        out += self._mark_inbox_done(f"[[{name}]]", PurePosixPath(other).stem, Agent("note-server", "full"),
+                                                     merged=self._older(other, rel))
             self._settle_inbox([m["title"].strip() for m in left() if not self._sent_back(m["title"].strip())])
         return out
+
+    def _born(self, rel: str) -> str:
+        """노트 파일이 처음 저장된 시각(git 기록). 모르면 빈 글."""
+        if not self.git:
+            return ""
+        try:
+            out = subprocess.run(["git", "-C", str(self.root), "log", "--diff-filter=A", "--format=%ct", "--", rel],
+                                 capture_output=True, text=True, check=True).stdout.split()
+        except (subprocess.CalledProcessError, OSError):
+            return ""
+        return out[-1] if out else ""
+
+    def _older(self, rel: str, inbox: str) -> bool:
+        """노트가 수집함 노트보다 먼저 있었는지: 그렇다면 새로 만든 것이 아니라 기존 노트에 합친 것이다."""
+        a, b = self._born(rel), self._born(inbox)
+        return bool(a and b) and int(a) < int(b)
+
+    def label_merged_inbox(self) -> list[str]:
+        """'병합됨'이 생기기 전에 기존 노트에 합쳐 정리됨이 된 수집함 노트를 병합됨으로 바꾼다. 볼트마다 한 번만."""
+        flag = self.root / MERGED_FLAG
+        if flag.exists():
+            return []
+        out: list[str] = []
+        with self._write_lock():
+            for m in self.index.list(folder=INBOX):
+                if m["status"] != "done":
+                    continue
+                _, full = self._resolve(m["path"])
+                try:
+                    n = Note.parse(full.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                made = [self.index.path_of(t) for t in link_targets(n.properties.get("notes"))]
+                if made and all(p and self._older(p, m["path"]) for p in made):
+                    n.properties["status"] = "merged"
+                    self._write(m["path"], full, n.render(), Agent("note-server", "full"),
+                                f"수집함 병합됨: {m['path']}", stamp_by=False)
+                    out.append(m["path"])
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.write_text("", encoding="utf-8")
+        return out
+
+    def merged_into(self, rel: str) -> list[str]:
+        """병합된 수집함 노트의 내용이 들어간 노트 경로들. 병합됨이 아니면 빈 목록."""
+        if not rel.startswith(INBOX + "/") or (self.index.get_meta(rel) or {}).get("status") != "merged":
+            return []
+        try:
+            props = Note.parse(self._resolve(rel)[1].read_text(encoding="utf-8")).properties
+        except (OSError, ValueError):
+            return []
+        found = [self.index.path_of(t) for t in link_targets(props.get("notes"))]
+        return [p for p in found if p and p.split("/", 1)[0] not in {INBOX, *SEALED_FOLDERS}]
 
     def tidy_inbox(self, reviewer: str, *, path: str, base_hash: str, into: str = "") -> dict[str, Any]:
         """사람이 수집함 노트를 정리됨으로 바꾼다(웹에서 직접 옮겨 적은 경우). into는 합친 노트(선택): 서로 잇는다.
@@ -1775,11 +1830,12 @@ class Vault:
                     note.properties["updated"] = self._now().isoformat(timespec="seconds")
                     self._write(dest, dfull, note.render(), who, f"출처 덧붙임: {dest}")
                 made = PurePosixPath(dest).stem
-            self._mark_inbox_done(f"[[{name}]]", made, who)
-        return {"ok": True, "path": rel, "status": "done"}
+            self._mark_inbox_done(f"[[{name}]]", made, who, merged=bool(made))
+        return {"ok": True, "path": rel, "status": "merged" if made else "done"}
 
-    def _mark_inbox_done(self, source: Any, made: str, agent: Agent) -> list[str]:
-        """source가 수집함 노트를 가리키면 그 수집함 노트를 처리됨(done)으로 바꾼다. 잠금 안에서 부른다."""
+    def _mark_inbox_done(self, source: Any, made: str, agent: Agent, *, merged: bool = False) -> list[str]:
+        """source가 수집함 노트를 가리키면 그 수집함 노트를 처리됨(done)으로 바꾼다. 잠금 안에서 부른다.
+        merged면 새 노트를 만든 것이 아니라 기존 노트(made)에 합친 것이라 병합됨(merged)으로 한다."""
         out = []
         for t in link_targets(source):
             rel = self.index.path_of(t)
@@ -1796,14 +1852,15 @@ class Vault:
                 outs = [*outs, made_link]
             if outs:
                 n.properties["notes"] = outs
-            n.properties["status"] = "done"
-            self._write(rel, full, n.render(), Agent("note-server", "full"), f"수집함 처리됨: {rel}")
+            n.properties["status"] = "merged" if merged else "done"
+            self._write(rel, full, n.render(), Agent("note-server", "full"),
+                        f"수집함 {'병합됨' if merged else '처리됨'}: {rel}")
             number = self._number_of(full)
             log = self.reviews.load(number, rel)
             if pending(log):
                 now = self._now().isoformat(timespec="seconds")
                 close(log, now)
-                log.append(Entry(now, agent.actor or agent.name, "reply", f"[[{made}]]에 정리함" if made else "정리됨으로 표시함"))
+                log.append(Entry(now, agent.actor or agent.name, "reply", f"[[{made}]]에 {'병합함' if merged else '정리함'}" if made else "정리됨으로 표시함"))
                 self.reviews.save(number, rel, log)
             out.append(rel)
         return out
@@ -1863,7 +1920,7 @@ class Vault:
 
     def _merged(self, out: dict[str, Any], names: list[str], rel: str, agent: Agent) -> None:
         """저장한 뒤 병합한 수집함 노트를 정리됨으로 바꾸고 결과에 알린다."""
-        done = self._mark_inbox_done(self._links(names), PurePosixPath(rel).stem, agent)
+        done = self._mark_inbox_done(self._links(names), PurePosixPath(rel).stem, agent, merged=True)
         if done:
             out["inbox_done"] = done
 
@@ -1953,7 +2010,11 @@ class Vault:
                     note.properties[k] = v
             out = self._save_edit(rel, full, note, agent, "set_properties")
             if properties.get("source"):
-                done = self._mark_inbox_done(properties["source"], PurePosixPath(rel).stem, agent)
+                done = []
+                for name in link_targets(properties["source"]):
+                    src = self.index.path_of(name)
+                    done += self._mark_inbox_done(f"[[{name}]]", PurePosixPath(rel).stem, agent,
+                                                  merged=bool(src) and self._older(rel, src))
                 if done:
                     out["inbox_done"] = done
             return out
@@ -2623,7 +2684,7 @@ class Vault:
             self.proposals.remove(p.id)
             moved = self._proposal_inbox(p)
             self._mark_inbox_done(self._links([x for x in moved if not self._sent_back(x)]), PurePosixPath(rel).stem,
-                                  Agent(p.author, "draft", via=p.via))
+                                  Agent(p.author, "draft", via=p.via), merged=True)
             for other in self.proposals.for_note(rel):  # 같은 노트의 다른 대기 제안: 겹치지 않으면 그대로 둔다
                 if other.state == "pending" and self.proposal_target(other)[1] is None:
                     other.state, other.decided_by, other.decided = "stale", reviewer, now

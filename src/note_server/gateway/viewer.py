@@ -78,7 +78,7 @@ FOLDERS = [
 ]
 FOLDER_KO = dict(FOLDERS)
 STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집", "done": "정리됨",
-             "waiting": "받아쓰는 중", "proposed": "승인 대기"}
+             "waiting": "받아쓰는 중", "proposed": "승인 대기", "merged": "병합됨"}
 
 
 # 그래프 표시 항목: 키 → (그 폴더, 이름). 폴더가 없으면 노트 종류가 아닌 선·점 종류.
@@ -90,8 +90,8 @@ GRAPH_DEFAULT = frozenset({"log", "task", "missing", "orphan"})
 
 
 def _tucked(it: dict) -> bool:
-    """정리가 끝난(done) 수집함 노트. 목록·트리·그래프에서는 숨기고, 수집함 화면의 '정리된 노트 보기'로만 본다."""
-    return it.get("status") == "done" and it["path"].startswith(INBOX + "/")
+    """정리가 끝난(done·merged) 수집함 노트. 목록·트리·그래프에서는 숨기고, 수집함 화면의 '정리된 노트 보기'로만 본다."""
+    return it.get("status") in ("done", "merged") and it["path"].startswith(INBOX + "/")
 KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 노트"}
 # 노트 목록 '고객사·프로젝트로 묶기'에서 '지정 안 됨'에 넣을 종류. 허브·개념·사람·참고 자료·영역처럼
 # 고객사·프로젝트보다 위에 있어 소속될 필요가 없는 노트(일정 포함)는 빈 칸이어도 넣지 않는다(2026-12-21 사용자 요청).
@@ -1541,7 +1541,7 @@ PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "
            "number": "번호", "completed": "완료 시각", "remind": "알림",
            "created_by": "만든이", "updated_by": "고친이", "area": "영역", "parent": "상위 영역", "kind": "영역 종류",
            "summary": "요약", "people": "함께한 사람", "extras": "덧붙이는 항목", "form": "틀", "applies_to": "적용 대상",
-           "period": "기간", "credentials": "접속 정보", "replaced_by": "대신 볼 노트"}
+           "period": "기간", "credentials": "접속 정보", "replaced_by": "대신 볼 노트", "notes": "옮긴 노트"}
 # 일정 속성 값의 한국어 표시
 TASK_VALUE_KO = {
     "state": {"todo": "할 일", "doing": "진행 중", "done": "끝남", "hold": "보류"},
@@ -2044,6 +2044,16 @@ class Viewer:
             f'<a{" class=on" if k == on else ""} href="/notes/folder?k={quote(k)}">{k} {n[k]}</a>'
             for k in KINDS if n.get(k)) + "</div>")
 
+    @staticmethod
+    def _orig_url(vault, path: str) -> str:
+        """노트 자체의 주소. 병합된 수집함 노트는 그냥 열면 합친 노트로 넘어가므로 원본 표시를 붙인다."""
+        return note_url(vault, path) + ("?orig=1" if vault.merged_into(path) else "")
+
+    @staticmethod
+    def _note_label(vault, path: str) -> str:
+        no = (vault.index.get_meta(path) or {}).get("number")
+        return (f"#{no} " if no else "") + path.rsplit("/", 1)[-1].removesuffix(".md")
+
     def _card(self, d: dict, vault) -> str:
         kind = KIND_KO.get(d.get("type") or "", "")
         folder = FOLDER_KO.get(d["path"].split("/", 1)[0], "")
@@ -2054,6 +2064,10 @@ class Viewer:
             topic = view.path_of(view.area_of(d["path"])).partition("/")[2]
         tiny = " · ".join(x for x in (f"#{d['number']}" if d.get("number") else "", kind or folder, topic,
                                       _day(d.get("updated") or "")) if x)
+        into = vault.merged_into(d["path"]) if d.get("status") == "merged" else []
+        if into:
+            more = f" 외 {len(into) - 1}건" if len(into) > 1 else ""
+            tiny = f"→ {self._note_label(vault, into[0])}{more} · {tiny}"
         return (f'<a class="card" href="{note_url(vault, d["path"])}"><div class="row">'
                 f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"), vault.needs_approval(d["path"], d.get("type")))}</div>'
                 + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if _plain(d.get("summary") or "") else "")
@@ -2386,6 +2400,9 @@ class Viewer:
                     '<p class="empty">비밀 노트는 웹에서 보이지 않습니다. 옵시디언(기기 동기화)에서 확인하세요.</p>')
             return self._respond(data["title"], body, user, request)
         path = data["path"]
+        into = vault.merged_into(path)
+        if len(into) == 1 and request.query_params.get("orig") != "1":  # 병합된 수집함 노트는 합친 노트를 연다
+            return RedirectResponse(note_url(vault, into[0]), status_code=303)
         kind = self._link_kind(user, vault)
         props_d = data["properties"]
         is_task = props_d.get("type") == "task"
@@ -2436,7 +2453,7 @@ class Viewer:
                 + (f'<a class="gh edx" href="/notes/edit?{nq}" data-key="Ctrl+E">편집</a>'
                    if self._editable(path) else "")
                 + (f'<a class="gh" href="/notes/tidy?{nq}">정리됨으로 표시</a>'
-                   if path.startswith(INBOX + "/") and status not in ("done", "waiting") else "")
+                   if path.startswith(INBOX + "/") and status not in ("done", "merged", "waiting") else "")
                 + (f'<a class="gh" href="/collect/recheck?{nq}" title="원본을 로컬 AI로 다시 검사">AI 재검토</a>'
                    f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if path.startswith(INBOX + "/") else "")
                 + self._export_menu(request, vault, path, data["body"])
@@ -2450,16 +2467,25 @@ class Viewer:
                 sens = (f'<p class="sensw" role="note">⚠ 민감 정보로 보이는 값이 있어요: {html.escape(sensitive_summary(kinds))}. '
                         'AI 앱도 이 값을 읽을 수 있어요. 비밀이 아니면 그대로 두셔도 돼요. '
                         '<a href="/notes/lint#sensitive">점검 화면</a></p>')
+        bl = data.get("backlinks") or []
+        origs = [p for p in bl if path in vault.merged_into(p)]
+        merged = "".join(f'<p class="crumb">병합된 노트: <a href="{note_url(vault, p)}">{html.escape(self._note_label(vault, p))}</a></p>'
+                         for p in into)
+        if origs:
+            merged += (f'<details class="props"><summary>원본 보기 {len(origs)}</summary>' + "".join(
+                f'<p style="margin:0;padding:0 16px 12px"><a href="{note_url(vault, p)}">{html.escape(self._note_label(vault, p))}</a></p>' for p in origs) + "</details>")
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
-                f'<h1 class="title">{no_html}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{sens}'
+                f'<h1 class="title">{no_html}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{merged}{sens}'
                 + (f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
                    if props else "")
                 + f'<article class="body">{rendered}</article>{self._history_html(vault, path, kind)}</div>')
-        bl = data.get("backlinks") or []
         metas = {p: (vault.index.get_meta(p) or {}) for p in bl[:50]}
         cards = [(note_url(vault, p), p.rsplit("/", 1)[-1].removesuffix(".md"),
                   KIND_KO.get(metas[p].get("type") or "", "") or FOLDER_KO.get(p.split("/", 1)[0], "")) for p in bl[:50]]
         right = self._side([self._subgraph(user, vault, path, depth=d) for d in (1, 2)], nq, toc, cards, len(bl))
+        for p in origs:  # 합친 노트에서 원본을 누르면 되돌아오지 않고 원문이 열리게
+            here = f'href="{note_url(vault, p)}"'
+            main, right = (x.replace(here, here[:-1] + '?orig=1"') for x in (main, right))
         mhead = (f'<header class="mhead"><a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>'
                  f'<div class="mt"><small>{html.escape(folder_label)}</small><b>{html.escape(data["title"])}</b></div>'
                  f'<a href="/notes/graph?{nq}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
@@ -2933,7 +2959,7 @@ class Viewer:
         bl = data.get("backlinks") or []
         warn = (f'<p class="lead">이 {what}를 가리키는 노트가 {len(bl)}개 있어요. 지우면 그 링크는 빈 링크가 돼요.</p>'
                 if bl else "")
-        back = (f"/schedule/edit?{ref_q(vault, data['path'])}" if is_task else note_url(vault, data["path"]))
+        back = (f"/schedule/edit?{ref_q(vault, data['path'])}" if is_task else self._orig_url(vault, data["path"]))
         main = (f'<div class="inner"><h1 class="title">{what} 지우기</h1>'
                 + (f'<p class="flash err">{html.escape(error)}</p>' if error else "")
                 + f'<div class="card"><p><b>{html.escape(no + data["title"])}</b></p>'
@@ -2986,17 +3012,17 @@ class Viewer:
         main = (f'<div class="inner"><h1 class="title">다시 정리 요청</h1>'
                 + (f'<p class="flash err">{html.escape(error)}</p>' if error else "")
                 + f'<div class="card"><p><b>{html.escape(no + data["title"])}</b></p>'
-                f'<p class="tiny">{"처리됨" if st == "done" else "정리 전"}</p></div>{made_html}'
+                f'<p class="tiny">{STATUS_KO[st] if st in ("done", "merged") else "정리 전"}</p></div>{made_html}'
                 '<p class="lead">수집함 노트를 정리 전 상태로 돌리고 의견을 남겨요. AI에게 "수집함 정리해줘"라고 하면 '
                 '의견대로 다시 정리해요.</p>'
                 f'<form method="post" action="/notes/again" class="form">'
                 f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
                 f'<input type="hidden" name="path" value="{html.escape(data["path"])}">'
                 f'<input type="hidden" name="version" value="{html.escape(data["version"])}">'
-                f'<label>의견{" (선택)" if st == "done" else ""}<textarea name="comment" rows="4" maxlength="2000" '
+                f'<label>의견{" (선택)" if st in ("done", "merged") else ""}<textarea name="comment" rows="4" maxlength="2000" '
                 'placeholder="예: 회의록이 아니라 작업 방법 노트로 정리해 줘"></textarea></label>'
                 f'<div class="row2"><button class="pri">다시 정리 요청</button>'
-                f'<a class="gh" href="{note_url(vault, data["path"])}">취소</a></div></form></div>')
+                f'<a class="gh" href="{self._orig_url(vault, data["path"])}">취소</a></div></form></div>')
         return self._shell(request, user, "다시 정리 요청", main)
 
     async def tidy(self, request: Request) -> Response:

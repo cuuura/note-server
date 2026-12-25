@@ -1206,7 +1206,7 @@ class IntakeApp(SecretWorkshop):
                         return self._page(f'<div class="okbox">✓ AI가 통째로 핵심 로직이라고 판단해 비밀 노트 '
                                           f'<b>{html.escape(res["title"])}</b>로 옮겼어요. 수집함 노트는 휴지통에 있어요.</div>'
                                           '<p><a href="/notes/trash">휴지통 보기</a></p>', sid=sid)
-                    return RedirectResponse(f"/notes/n/{self.vault.ref_of(res['path'])}", status_code=303)
+                    return RedirectResponse(f"/notes/n/{self.vault.ref_of(res['path'])}?orig=1", status_code=303)
                 except NoteError as e:
                     error = e.message
         else:
@@ -1228,7 +1228,7 @@ class IntakeApp(SecretWorkshop):
             f'<form method="post" action="/collect/recheck" class="form"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
             f'<input type="hidden" name="path" value="{html.escape(rel)}">'
             f'<div class="row2"><button class="pri">AI 재검토 시작</button>'
-            f'<a class="gh" href="/notes/n/{self.vault.ref_of(rel)}">취소</a></div></form>', sid=sid)
+            f'<a class="gh" href="/notes/n/{self.vault.ref_of(rel)}?orig=1">취소</a></div></form>', sid=sid)
 
     def add_logic(self, username: str, title: str, memo: str, files: list[tuple[str, bytes]]) -> dict:
         """핵심 로직: 원본 폴더와 80-private에만 둔다."""

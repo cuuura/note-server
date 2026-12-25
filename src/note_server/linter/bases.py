@@ -234,6 +234,7 @@ views:
     filters:
       and:
         - 'status != "done"'
+        - 'status != "merged"'
     order:
       - file.name
       - source
@@ -246,7 +247,7 @@ views:
     name: 정리됨
     filters:
       and:
-        - 'status == "done"'
+        - 'status == "done" || status == "merged"'
     order:
       - file.name
       - notes

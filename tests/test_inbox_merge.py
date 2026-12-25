@@ -40,7 +40,7 @@ def test_append_and_edit_draft_keep_old_source(vault):
     r = vault.edit_draft(AI, path=n["path"], base_hash=r["version"], inbox=[f"#{_props(vault, b)['number']}"])
     assert r["inbox_done"] == [b]
     assert _props(vault, n["path"])["source"] == ["회의 메모", "[[자료 하나]]", "[[자료 둘]]"]
-    assert _props(vault, a)["status"] == "done" and _props(vault, a)["notes"] == ["[[접속 절차]]"]
+    assert _props(vault, a)["status"] == "merged" and _props(vault, a)["notes"] == ["[[접속 절차]]"]
 
 
 def test_inbox_must_be_a_ready_inbox_note(vault):
@@ -70,7 +70,7 @@ def test_proposal_waits_then_done(vault, full):
     assert p["inbox_waiting"] == ["vpn 정보"] and _props(vault, rel)["status"] == "proposed"
     assert vault.search("", type="inbox", status="new")["count"] == 0
     vault.decide_proposal("me", pid=p["proposal"], action="apply")
-    assert _props(vault, rel)["status"] == "done" and _props(vault, path)["source"] == ["[[vpn 정보]]"]
+    assert _props(vault, rel)["status"] == "merged" and _props(vault, path)["source"] == ["[[vpn 정보]]"]
 
 
 def test_reject_replace_and_delete_give_it_back(vault, full):
@@ -94,7 +94,7 @@ def test_two_agents_can_add_sources_to_one_note(vault, full):
     vault.decide_proposal("me", pid=p1["proposal"], action="apply")
     vault.decide_proposal("me", pid=p2["proposal"], action="apply")
     assert _props(vault, path)["source"] == ["[[자료 하나]]", "[[자료 둘]]"]
-    assert _props(vault, a)["status"] == _props(vault, b)["status"] == "done"
+    assert _props(vault, a)["status"] == _props(vault, b)["status"] == "merged"
 
 
 def test_sent_back_after_proposal_stays_new(vault, full):
@@ -127,7 +127,7 @@ def test_clashing_secret_number_links_as_related(vault):
     vault.append_section(AI, path=n["path"], base_hash=r["version"], section="참고", content="추가", inbox=["B 자료"])
     props = _props(vault, n["path"])
     assert "source" not in props and "[[B 자료]]" in props["related"]
-    assert _props(vault, rel)["status"] == "done"
+    assert _props(vault, rel)["status"] == "merged"
 
 
 def test_web_tidy(vault, full, tmp_path):
@@ -148,7 +148,53 @@ def test_web_tidy(vault, full, tmp_path):
     assert f"#{no} DB 이관 절차" in page and "노트를 찾지 못했습니다" in r.text and _props(vault, a)["status"] == "new"
     send(a, f"#{no} DB 이관 절차")
     send(b, "")
-    assert _props(vault, a)["status"] == _props(vault, b)["status"] == "done"
+    assert (_props(vault, a)["status"], _props(vault, b)["status"]) == ("merged", "done")
     assert _props(vault, path)["source"] == ["[[자료 하나]]"] and _props(vault, path)["status"] == "verified"
     assert "notes" not in _props(vault, b)
-    assert 'href="/notes/tidy' not in c.get(note_url(vault, a)).text
+    assert 'href="/notes/tidy' not in c.get(note_url(vault, a) + "?orig=1").text
+
+
+def test_merged_opens_target_and_original_stays_readable(vault, full, tmp_path):
+    from note_server.gateway.links import note_url
+
+    path, _ = _verified(vault, full)
+    a = _put(vault, "자료 하나", "원문 문장")
+    p = _propose(vault, path, ["자료 하나"])
+    vault.decide_proposal("me", pid=p["proposal"], action="apply")
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    src, dst = note_url(vault, a), note_url(vault, path)
+    r = c.get(src, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == dst
+    page = c.get(dst).text
+    assert "원본 보기 1" in page and f'href="{src}?orig=1"' in page and f'href="{src}"' not in page
+    orig = c.get(src + "?orig=1").text
+    assert "원문 문장" in orig and "병합됨" in orig and f'병합된 노트: <a href="{dst}">' in orig
+    listed = c.get("/notes/folder", params={"f": "00-inbox", "done": "1"}).text
+    assert "→ #" in listed and "병합됨" in listed
+    assert "자료 하나" not in c.get("/notes/folder", params={"f": "00-inbox"}).text.split('<h1 class="title">')[1]
+    # 다시 정리 요청으로 돌려보내면 원본이 다시 바로 열린다
+    vault.reopen_inbox("me", path=a, base_hash=vault.read(a)["version"])
+    assert "원문 문장" in c.get(src).text
+
+
+def test_old_done_split_once_by_age(vault, full, vault_dir, tmp_path, monkeypatch):
+    """예전 '정리됨' 가운데 수집함 노트보다 먼저 있던 노트에 합친 것만 병합됨으로."""
+    ages = {}
+    monkeypatch.setattr(Vault, "_born", lambda self, rel: ages.get(rel, ""))
+    old, _ = _verified(vault, full, "먼저 있던 노트")
+    a, b = _put(vault, "합친 자료"), _put(vault, "새 노트가 된 자료")
+    new, _ = _verified(vault, full, "나중에 만든 노트")
+    ages.update({old: "100", a: "200", b: "200", new: "300"})
+    for rel, made in ((a, "먼저 있던 노트"), (b, "나중에 만든 노트")):
+        vault._mark_inbox_done(f"[[{rel[9:-3]}]]", made, full)
+    (vault_dir / ".note-server/inbox-merged").unlink(missing_ok=True)
+    assert vault.label_merged_inbox() == [a]
+    assert (_props(vault, a)["status"], _props(vault, b)["status"]) == ("merged", "done")
+    assert vault.label_merged_inbox() == []
+
+
+def test_create_is_done_not_merged(vault):
+    rel = _put(vault, "새 자료")
+    _draft(vault, source="[[새 자료]]")
+    assert _props(vault, rel)["status"] == "done"
