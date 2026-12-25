@@ -1082,6 +1082,7 @@ border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(
 .lateblk{margin:0 0 14px;border:1px solid #f3c3bc;background:#fff6f4;border-radius:12px}
 .lateblk summary{padding:10px 14px;color:#9f1f13;font-weight:500;font-size:14px;cursor:pointer}
 .lateblk .inner{max-width:none;padding:0 12px 4px}
+.lateblk .card.sending{opacity:.45}
 @media (prefers-color-scheme:dark){.lateblk{background:#2a1a17;border-color:#5a2a22}.lateblk summary,.shead .lt{color:#f08a7a}
 .flash.err,.pill.late,.diff .del{background:#3a1d19;color:#f4a596}.pill.st-doing{background:#3a2f16;color:#f0cf8a}}
 .month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));background:var(--card);border:1px solid var(--line);
@@ -4247,8 +4248,9 @@ VIEWER_JS = r"""'use strict';
   const menus = document.querySelectorAll('.gbar .gfilt');
   if (menus.length) document.addEventListener('pointerdown', ev => menus.forEach(m => { if (m.open && !m.contains(ev.target)) m.open = false; }));
   // 일정 칸반: 카드를 다른 칸으로 끌면 상태를 바꾼다(폼 전송). 끌기 없이도 ⋯ 버튼으로 옮길 수 있다.
-  const drop = document.getElementById('kdrop');
-  if (drop) {
+  function bindBoard() {
+    const drop = document.getElementById('kdrop');
+    if (!drop) return;
     let path = null;
     document.querySelectorAll('.kcard').forEach(c => {
       c.addEventListener('dragstart', ev => { path = c.dataset.path; c.classList.add('dragging');
@@ -4265,6 +4267,53 @@ VIEWER_JS = r"""'use strict';
         drop.elements.path.value = path; drop.elements.action.value = l.dataset.state; drop.submit(); });
     });
   }
+  bindBoard();
+  // 일정의 '기한 지남'·'날짜 없는 할 일' 상자: 버튼을 눌러도 화면을 새로 열지 않고 일정 화면만 바꿔 그린다.
+  // 상자는 펼친 채, 보던 자리도 그대로라 이어서 처리할 수 있다. 연달아 누르면 차례로 보내고 마지막에 한 번 그린다.
+  let lateQ = Promise.resolve(), lateN = 0, lateErr = null, lateNext = null;
+  const lateKey = b => b.classList.contains('nodate') ? 'nodate' : 'late';
+  function lateFail(card) {  // 이미 처리됐을 수도 있어 다시 보내지 않는다(두 번 미뤄지지 않게)
+    card.classList.remove('sending');
+    const m = document.createElement('p'); m.className = 'flash err'; m.setAttribute('role', 'alert');
+    m.textContent = '처리됐는지 확인하지 못했어요. 새로고침해 확인해 주세요.'; card.appendChild(m);
+    return m;
+  }
+  function lateSwap(next) {
+    const cur = document.querySelector('.sched'), open = {}, was = cur.querySelector('.lateblk');
+    cur.querySelectorAll('.lateblk').forEach(b => { open[lateKey(b)] = b.open; });
+    const top = was && was.getBoundingClientRect().top;
+    if (lateErr && !next.querySelector('.flash.err')) {
+      const old = next.querySelector('.flash'); if (old) old.replaceWith(lateErr); else next.querySelector('.shead').after(lateErr); }
+    next.querySelectorAll('.lateblk').forEach(b => { if (lateKey(b) in open) b.open = open[lateKey(b)]; });
+    cur.replaceWith(next); bindBoard();
+    const now = next.querySelector('.lateblk'), err = next.querySelector('.flash.err');
+    if (err) err.scrollIntoView({block: 'center'});
+    else if (now && was) window.scrollBy(0, now.getBoundingClientRect().top - top);
+  }
+  document.addEventListener('submit', ev => {
+    const form = ev.target, btn = ev.submitter;
+    if (!btn || !form.matches('.lateblk form.acts')) return;
+    ev.preventDefault();
+    const card = form.closest('.card'), data = new URLSearchParams(new FormData(form));
+    data.set(btn.name, btn.value);
+    card.classList.add('sending'); card.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    lateN++;
+    lateQ = lateQ.then(async () => {
+      let next = null;
+      try {
+        const r = await fetch('/schedule', {method: 'POST', body: data, credentials: 'same-origin'});
+        const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+        next = r.ok ? doc.querySelector('.sched') : null;
+        if (r.ok && !next) { location.reload(); return; }  // 로그인이 풀렸으면 로그인 화면으로
+      } catch (e) { next = null; }
+      lateN--;
+      if (next) { lateNext = next; lateErr = next.querySelector('.flash.err') || lateErr; }
+      else { const m = lateFail(card); lateErr = m.cloneNode(true); }
+      if (lateN) return;
+      if (lateNext) lateSwap(lateNext);
+      lateNext = lateErr = null;
+    });
+  });
   document.addEventListener('click', ev => {  // 열린 ⋯ 메뉴는 바깥을 누르면 닫는다
     document.querySelectorAll('details.mv[open],details.expx[open]').forEach(d => { if (!d.contains(ev.target)) d.open = false; }); });
 

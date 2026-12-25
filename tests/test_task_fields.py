@@ -196,3 +196,19 @@ def test_save_returns_to_last_view(vault, full, tmp_path):
     r = c.post("/schedule", data={"csrf": field(month, "csrf"), "path": "없는.md", "action": "done",
                                   "back": "/schedule?view=day&d=2027-03-10"})
     assert "flash err" in r.text and "3월 10일 (수)" in r.text
+
+
+def test_late_box_action_returns_page_without_that_card(vault, full, tmp_path):
+    """'기한 지남' 상자는 버튼 응답으로 받은 일정 화면을 그대로 바꿔 끼운다. 응답에 누른 카드만 빠진 상자가 있어야 한다."""
+    from .test_note_urls import _login
+
+    paths = [vault.create(full, type="task", title=t, properties={"due": "2020-01-02"}, sections={"내용": "x"})["path"]
+             for t in ("지난 점검", "지난 보고")]
+    c = _login(vault, tmp_path)
+    csrf = re.search(r'name="csrf" value="([^"]+)"', c.get("/schedule?view=month").text).group(1)
+    page = c.post("/schedule", data={"csrf": csrf, "path": paths[0], "action": "later7", "back": "/schedule?view=month"}).text
+    box = re.search(r'<details class="lateblk".*?</details>', page, re.S).group(0)
+    assert '<div class="sched ' in page and "기한 지남 1건" in box
+    assert "지난 보고" in box and "지난 점검" not in box
+    js = c.get("/notes/viewer.js").text
+    assert ".lateblk form.acts" in js
