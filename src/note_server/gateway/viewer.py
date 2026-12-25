@@ -78,7 +78,7 @@ FOLDERS = [
 ]
 FOLDER_KO = dict(FOLDERS)
 STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집", "done": "정리됨",
-             "waiting": "받아쓰는 중"}
+             "waiting": "받아쓰는 중", "proposed": "승인 대기"}
 
 
 # 그래프 표시 항목: 키 → (그 폴더, 이름). 폴더가 없으면 노트 종류가 아닌 선·점 종류.
@@ -953,7 +953,7 @@ h1.title .nno{color:var(--mut);font-weight:500;font-size:.7em;margin-right:4px;u
 .pill{background:var(--soft);padding:2px 10px;border-radius:99px;color:var(--fg);white-space:nowrap;flex-shrink:0}
 .pill.long{white-space:normal;flex-shrink:1}
 .pill.verified{background:var(--ok-bg);color:var(--ok-fg);font-weight:500}
-.pill.draft,.pill.new{background:var(--draft-bg);color:var(--draft-fg);font-weight:500}
+.pill.draft,.pill.new,.pill.proposed{background:var(--draft-bg);color:var(--draft-fg);font-weight:500}
 details.props{margin:20px 0;border:1px solid var(--line);border-radius:10px;background:var(--card)}
 details.props summary{padding:10px 16px;font-size:13px;font-weight:500;cursor:pointer}
 details.props dl{display:grid;grid-template-columns:110px 1fr;gap:6px 16px;margin:0;padding:4px 16px 14px;font-size:14px}
@@ -2435,6 +2435,8 @@ class Viewer:
                 + (f"<span>{when} 수정</span>" if when else "") + review
                 + (f'<a class="gh edx" href="/notes/edit?{nq}" data-key="Ctrl+E">편집</a>'
                    if self._editable(path) else "")
+                + (f'<a class="gh" href="/notes/tidy?{nq}">정리됨으로 표시</a>'
+                   if path.startswith(INBOX + "/") and status not in ("done", "waiting") else "")
                 + (f'<a class="gh" href="/collect/recheck?{nq}" title="원본을 로컬 AI로 다시 검사">AI 재검토</a>'
                    f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if path.startswith(INBOX + "/") else "")
                 + self._export_menu(request, vault, path, data["body"])
@@ -2996,6 +2998,53 @@ class Viewer:
                 f'<div class="row2"><button class="pri">다시 정리 요청</button>'
                 f'<a class="gh" href="{note_url(vault, data["path"])}">취소</a></div></form></div>')
         return self._shell(request, user, "다시 정리 요청", main)
+
+    async def tidy(self, request: Request) -> Response:
+        """수집함 노트를 사람이 정리됨으로 바꾸기. 내용을 옮긴 노트를 고르면 서로 잇는다."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes")
+        vault = self.r.vault_for(user)
+        sid = request.cookies.get(COOKIE, "")
+        error = into = ""
+        if request.method == "POST":
+            form = await request.form()
+            path, into = str(form.get("path", "")), str(form.get("into", ""))
+            if not self.r._check_csrf(sid, form):
+                error = "요청이 만료됐습니다. 다시 시도해 주세요."
+            else:
+                try:
+                    r = vault.tidy_inbox(user.username, path=path, base_hash=str(form.get("version", "")), into=into)
+                    return RedirectResponse(note_url(vault, r["path"]), status_code=303)
+                except NoteError as e:
+                    error = e.message
+        try:
+            if request.method != "POST":
+                path = target(vault, request.query_params)
+            data = vault.read(path)
+        except NoteError as e:
+            body = f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p><a href="/notes">← 노트</a></div>'
+            return self._shell(request, user, "정리됨으로 표시", body, status=404)
+        if not data["path"].startswith(INBOX + "/"):
+            body = '<div class="inner"><p class="flash err">수집함 노트만 정리됨으로 바꿀 수 있어요.</p></div>'
+            return self._shell(request, user, "정리됨으로 표시", body, status=400)
+        no = f"#{data['number']} " if data.get("number") else ""
+        options = "".join(
+            f'<option value="{html.escape((f"#{d["number"]} " if d.get("number") else "") + d["title"])}">'
+            for d in vault.index.recent(500) if d["path"].split("/", 1)[0] not in (INBOX, META))
+        main = ('<div class="inner"><h1 class="title">정리됨으로 표시</h1>'
+                + (f'<p class="flash err">{html.escape(error)}</p>' if error else "")
+                + f'<div class="card"><p><b>{html.escape(no + data["title"])}</b></p></div>'
+                f'<form method="post" action="/notes/tidy" class="form">'
+                f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
+                f'<input type="hidden" name="path" value="{html.escape(data["path"])}">'
+                f'<input type="hidden" name="version" value="{html.escape(data["version"])}">'
+                f'<label>합친 노트 <small>(선택)</small><input name="into" list="tidy-notes" autocomplete="off" '
+                f'value="{html.escape(into)}" placeholder="제목이나 #번호"></label>'
+                f'<datalist id="tidy-notes">{options}</datalist>'
+                f'<div class="row2"><button class="pri">정리됨으로 표시</button>'
+                f'<a class="gh" href="{note_url(vault, data["path"])}">취소</a></div></form></div>')
+        return self._shell(request, user, "정리됨으로 표시", main)
 
     async def trash(self, request: Request) -> Response:
         """휴지통: 지운 노트·일정 목록. 고른 것 되돌리기, 고른 것 영구 삭제, 전체 비우기(영구 삭제는 확인 화면을 거친다)."""
@@ -3646,6 +3695,7 @@ class Viewer:
         server.custom_route("/notes/static/{name}", methods=["GET"], include_in_schema=False)(self.static_file)
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
         server.custom_route("/notes/again", methods=["GET", "POST"], include_in_schema=False)(self.again)
+        server.custom_route("/notes/tidy", methods=["GET", "POST"], include_in_schema=False)(self.tidy)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
         server.custom_route("/notes/settings/avatar", methods=["POST"], include_in_schema=False)(self.avatar_save)
         server.custom_route("/notes/settings/profile", methods=["POST"], include_in_schema=False)(self.profile_save)

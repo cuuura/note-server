@@ -12,7 +12,7 @@ import json
 import os
 import secrets
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 PROPOSAL_DIR = ".note-server/proposals"
@@ -33,6 +33,7 @@ class Proposal:
     decided: str = ""
     comment: str = ""
     via: str = ""  # 제안한 AI 앱 이름(사람 계정으로 연결한 경우)
+    inbox: list[str] = field(default_factory=list)  # 이 제안에 내용을 옮긴 수집함 노트 이름. 승인하면 정리됨이 된다
     base_text: str = ""  # 제안할 때의 노트 원문. 그 뒤 노트가 바뀌면 이것을 기준으로 바뀐 점만 다시 얹는다
 
     @classmethod

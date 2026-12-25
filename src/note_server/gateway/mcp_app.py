@@ -246,21 +246,23 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         return nudge(a, space, r)
 
     @tool
-    def append_section(note: str, base_hash: str, section: str, content: str) -> dict:
-        """노트의 섹션 끝에 내용을 덧붙인다. 섹션이 없으면 새로 만든다. 기존 내용은 지우지 않는다."""
+    def append_section(note: str, base_hash: str, section: str, content: str, inbox: list[str] | None = None) -> dict:
+        """노트의 섹션 끝에 내용을 덧붙인다. 섹션이 없으면 새로 만든다. 기존 내용은 지우지 않는다.
+        수집함 노트의 내용을 옮긴 것이면 inbox에 그 이름이나 번호("#88")를 넣는다: 서버가 출처에 덧붙이고 정리됨으로 바꾼다."""
         a, vault, _ = ctx("draft")
-        return vault.append_section(a, path=note, base_hash=base_hash, section=section, content=content)
+        return vault.append_section(a, path=note, base_hash=base_hash, section=section, content=content, inbox=inbox)
 
     @tool
     def edit_draft(note: str, base_hash: str, sections: dict[str, str | None] | None = None,
-                   lead: str | None = None, review_note: str = "") -> dict:
+                   lead: str | None = None, review_note: str = "", inbox: list[str] | None = None) -> dict:
         """검증 전(draft) 노트를 다시 쓴다. sections는 {섹션 이름: 고친 뒤 내용 전체}: null이면 그 섹션을 지우고,
         없는 이름이면 새 섹션. lead는 첫 섹션 앞 본문. read_note의 review_comments(사람의 검토 의견)를
         반영할 때도 쓴다. 그때는 review_note에 무엇을 고쳤는지 한 줄을 적는다(이력의 비고로 남고 본문에는 안 들어간다.
-        이미 고쳤으면 review_note만 보내도 된다). 검증된 노트는 propose_edit로."""
+        이미 고쳤으면 review_note만 보내도 된다). 검증된 노트는 propose_edit로.
+        inbox는 내용을 가져온 수집함 노트(append_section과 같음). 이미 옮겨 둔 노트면 inbox만 보내도 정리됨이 된다."""
         a, vault, _ = ctx("draft")
         return vault.edit_draft(a, path=note, base_hash=base_hash, sections=sections, lead=lead,
-                                review_note=review_note)
+                                review_note=review_note, inbox=inbox)
 
     @tool
     def set_properties(note: str, base_hash: str, properties: dict[str, Any]) -> dict:
@@ -277,16 +279,19 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         sections: dict[str, str | None] | None = None,
         properties: dict[str, Any] | None = None,
         lead: str | None = None,
+        inbox: list[str] | None = None,
     ) -> dict:
         """검증된(verified) 노트를 고치자는 제안을 남긴다. 노트는 바로 바뀌지 않고, 사람이 승인 화면에서
         바뀐 부분을 비교해 반영하거나 반려한다. read_note의 version을 base_hash로 보낸다.
         sections는 {섹션 이름: 고친 뒤 내용 전체}: 덧붙일 때도 기존 내용을 포함해 보낸다. null이면 그 섹션을 지우고,
         없는 이름이면 새 섹션이 된다. lead는 첫 섹션 앞 본문. properties는 set_properties와 같은 규칙
         (틀린 노트는 status='outdated' + replaced_by). reason에는 왜 고치는지 한두 줄(승인 화면에 보인다).
-        같은 노트에 다시 제안하면 이전 제안을 바꾼다. 반려 이유는 read_note 결과의 proposals에 있다."""
+        같은 노트에 다시 제안하면 이전 제안을 바꾼다. 반려 이유는 read_note 결과의 proposals에 있다.
+        inbox는 내용을 가져온 수집함 노트(이름이나 "#88" 목록): 출처에 덧붙고, 승인 전에는 승인 대기, 승인하면 정리됨이 된다."""
         a, vault, space = ctx("draft")
         return nudge(a, space, vault.propose_edit(
             a, note=note, base_hash=base_hash, reason=reason, sections=sections, properties=properties, lead=lead,
+            inbox=inbox,
         ))
 
     @tool
@@ -403,6 +408,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         area: str | None = None,
         form: str | None = None,
         sections: dict[str, str | None] | None = None,
+        inbox: list[str] | None = None,
     ) -> dict:
         """일정의 상태·날짜·담당을 바꾼다. "A사 점검 끝났어"면 list_schedule이나 search(type="task")로 찾아
         state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
@@ -413,6 +419,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         memo에 한 일을 1~2문장으로 준다(서버가 날짜를 붙여 '경과' 맨 위에 넣는다). form="issue"면 보통 일정을 요청·장애로 바꾼다.
         snooze는 "1시간 뒤에 다시 알려줘" 같은 한 번짜리 다시 알림: '30m'·'2h'·'1d' 또는 'tomorrow'(내일 아침 9시).
         일정 날짜는 바꾸지 않는다(날짜를 미루려면 date·due). snooze만 줘도 된다.
+        수집함 노트의 내용을 반영했으면 inbox에 그 이름이나 번호("#88") 목록을 넣는다: 출처에 덧붙고 정리됨이 된다.
         후보가 여럿이면 사용자에게 묻는다."""
         from ..push import snooze_until
 
@@ -422,10 +429,10 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
                                    ("done_check", done_check), ("due_basis", due_basis), ("estimated", estimated),
                                    ("project", project), ("customer", customer), ("area", area), ("form", form)) if v is not None}
         out: dict[str, Any] = {}
-        if any(v is not None for v in (state, date, end, due, owner, remind)) or extra or memo.strip() or sections:
+        if any(v is not None for v in (state, date, end, due, owner, remind)) or extra or memo.strip() or sections or inbox:
             out = vault.update_task(
                 a, task=task, state=state, date=date, end=end, due=due, owner=owner, remind=remind,
-                memo=memo, extra=extra, sections=sections,
+                memo=memo, extra=extra, sections=sections, inbox=inbox,
             )
         if snooze:
             try:

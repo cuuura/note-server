@@ -1,0 +1,154 @@
+"""수집함 내용을 기존 노트에 병합했을 때 수집함 노트가 정리됨으로 바뀌는지."""
+import re
+
+import pytest
+
+from note_server.core.errors import NoteError
+from note_server.core.note import Note
+from note_server.core.vault import Agent, Vault
+from tests.test_review import PW, _client, _csrf, _verified
+from tests.test_vault import HOWTO_PROPS, HOWTO_SECTIONS
+
+AI = Agent("claude", "draft")
+
+
+def _put(vault, name, body="VPN 주소가 바뀜", status="new"):
+    rel = f"00-inbox/{name}.md"
+    vault.system_write(rel, f"---\ntype: inbox\nstatus: {status}\nsource: 수집 페이지\n---\n\n## 지시\n\n{body}\n", "me",
+                       "수집", expect=None)
+    return rel
+
+
+def _props(vault, rel):
+    return Note.parse((vault.root / rel).read_text(encoding="utf-8")).properties
+
+
+def _draft(vault, title="접속 절차", **props):
+    return vault.create(AI, type="howto", title=title, properties={**HOWTO_PROPS, **props}, sections=HOWTO_SECTIONS)
+
+
+def _propose(vault, path, inbox, text="추가 확인", agent=AI, section="참고"):
+    return vault.propose_edit(agent, note=path, base_hash=vault.read(path)["version"], reason="수집함 반영",
+                              sections={section: text}, inbox=inbox)
+
+
+def test_append_and_edit_draft_keep_old_source(vault):
+    a, b = _put(vault, "자료 하나"), _put(vault, "자료 둘")
+    n = _draft(vault, source="회의 메모")
+    r = vault.append_section(AI, path=n["path"], base_hash=n["version"], section="참고", content="추가", inbox=["자료 하나"])
+    assert r["inbox_done"] == [a]
+    r = vault.edit_draft(AI, path=n["path"], base_hash=r["version"], inbox=[f"#{_props(vault, b)['number']}"])
+    assert r["inbox_done"] == [b]
+    assert _props(vault, n["path"])["source"] == ["회의 메모", "[[자료 하나]]", "[[자료 둘]]"]
+    assert _props(vault, a)["status"] == "done" and _props(vault, a)["notes"] == ["[[접속 절차]]"]
+
+
+def test_inbox_must_be_a_ready_inbox_note(vault):
+    n = _draft(vault)
+    _put(vault, "녹음", status="waiting")
+    for ref, code in (("접속 절차", "bad_request"), ("녹음", "inbox_waiting")):
+        with pytest.raises(NoteError) as e:
+            vault.append_section(AI, path=n["path"], base_hash=n["version"], section="참고", content="x", inbox=[ref])
+        assert e.value.code == code
+    assert vault.read(n["path"])["version"] == n["version"]
+
+
+def test_update_task_marks_done(vault):
+    rel = _put(vault, "일정 메일")
+    t = vault.create(AI, type="task", title="점검", properties={"state": "todo", "due": "2026-12-30"}, sections={"내용": "점검"})
+    r = vault.update_task(AI, task=t["path"], due="2026-12-31", inbox=["일정 메일"])
+    assert r["inbox_done"] == [rel] and _props(vault, t["path"])["source"] == ["[[일정 메일]]"]
+    other = _put(vault, "같은 내용 메일")
+    r = vault.update_task(AI, task=t["path"], due="2026-12-31", inbox=["같은 내용 메일"])  # 바뀐 값이 없어도 정리됨
+    assert r["inbox_done"] == [other]
+
+
+def test_proposal_waits_then_done(vault, full):
+    path, _ = _verified(vault, full)
+    rel = _put(vault, "vpn 정보")
+    p = _propose(vault, path, ["vpn 정보"])
+    assert p["inbox_waiting"] == ["vpn 정보"] and _props(vault, rel)["status"] == "proposed"
+    assert vault.search("", type="inbox", status="new")["count"] == 0
+    vault.decide_proposal("me", pid=p["proposal"], action="apply")
+    assert _props(vault, rel)["status"] == "done" and _props(vault, path)["source"] == ["[[vpn 정보]]"]
+
+
+def test_reject_replace_and_delete_give_it_back(vault, full):
+    path, _ = _verified(vault, full)
+    a, b = _put(vault, "자료 하나"), _put(vault, "자료 둘")
+    p = _propose(vault, path, ["자료 하나"])
+    vault.decide_proposal("me", pid=p["proposal"], action="reject")
+    assert _props(vault, a)["status"] == "new"
+    _propose(vault, path, ["자료 하나"])
+    _propose(vault, path, ["자료 둘"])  # 같은 에이전트의 새 제안이 앞의 것을 바꾼다
+    assert (_props(vault, a)["status"], _props(vault, b)["status"]) == ("new", "proposed")
+    vault.delete(full, note=path)
+    assert _props(vault, b)["status"] == "new"
+
+
+def test_two_agents_can_add_sources_to_one_note(vault, full):
+    path, _ = _verified(vault, full)
+    a, b = _put(vault, "자료 하나"), _put(vault, "자료 둘")
+    p1 = _propose(vault, path, ["자료 하나"], section="주의")
+    p2 = _propose(vault, path, ["자료 둘"], agent=Agent("chatgpt", "draft"), section="절차", text="1. 새로 쓴 절차")
+    vault.decide_proposal("me", pid=p1["proposal"], action="apply")
+    vault.decide_proposal("me", pid=p2["proposal"], action="apply")
+    assert _props(vault, path)["source"] == ["[[자료 하나]]", "[[자료 둘]]"]
+    assert _props(vault, a)["status"] == _props(vault, b)["status"] == "done"
+
+
+def test_sent_back_after_proposal_stays_new(vault, full):
+    path, _ = _verified(vault, full)
+    rel = _put(vault, "자료 하나")
+    p = _propose(vault, path, ["자료 하나"])
+    vault.reopen_inbox("me", path=rel, base_hash=vault.read(rel)["version"], comment="일정으로도 넣어 줘")
+    vault.settle_merged_inbox()
+    vault.decide_proposal("me", pid=p["proposal"], action="apply")
+    assert _props(vault, rel)["status"] == "new" and vault.read(rel)["review_comments"]
+
+
+def test_startup_settles_already_merged(vault, full, vault_dir, tmp_path):
+    a, b, c = _put(vault, "예전 자료"), _put(vault, "돌려보낸 자료"), _put(vault, "안 옮긴 자료")
+    n = _draft(vault, source=["[[돌려보낸 자료]]"])
+    vault.reopen_inbox("me", path=b, base_hash=vault.read(b)["version"], comment="")
+    full_path = vault_dir / n["path"]
+    full_path.write_text(full_path.read_text(encoding="utf-8").replace("[[돌려보낸 자료]]", "[[예전 자료]]"), encoding="utf-8")
+    again = Vault(vault_dir, tmp_path / "again.db", git=False)
+    assert _props(again, a)["status"] == "done" and _props(again, a)["notes"] == ["[[접속 절차]]"]
+    assert _props(again, b)["status"] == _props(again, c)["status"] == "new"
+    assert again.settle_merged_inbox() == []
+
+
+def test_clashing_secret_number_links_as_related(vault):
+    """노트의 <IP-1>과 수집함의 <IP-1>이 다른 비밀 노트면 출처로 넣지 않는다(링크 맞추기가 엉뚱하게 고친다)."""
+    rel = _put(vault, "B 자료", "주소 [[B사 WAS|<IP-1>]]")
+    n = _draft(vault)
+    r = vault.append_section(AI, path=n["path"], base_hash=n["version"], section="참고", content="[[A사 WAS|<IP-1>]] 서버")
+    vault.append_section(AI, path=n["path"], base_hash=r["version"], section="참고", content="추가", inbox=["B 자료"])
+    props = _props(vault, n["path"])
+    assert "source" not in props and "[[B 자료]]" in props["related"]
+    assert _props(vault, rel)["status"] == "done"
+
+
+def test_web_tidy(vault, full, tmp_path):
+    path, _ = _verified(vault, full)
+    a, b = _put(vault, "자료 하나"), _put(vault, "자료 둘")
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    from note_server.gateway.links import note_url
+    assert "정리됨으로 표시" in c.get(note_url(vault, a)).text
+    no = _props(vault, path)["number"]
+
+    def send(rel, into):
+        page = c.get("/notes/tidy", params={"path": rel}).text
+        ver = re.search(r'name="version" value="([^"]+)"', page).group(1)
+        return page, c.post("/notes/tidy", data={"csrf": _csrf(page), "path": rel, "version": ver, "into": into})
+
+    page, r = send(a, "없는 노트")
+    assert f"#{no} DB 이관 절차" in page and "노트를 찾지 못했습니다" in r.text and _props(vault, a)["status"] == "new"
+    send(a, f"#{no} DB 이관 절차")
+    send(b, "")
+    assert _props(vault, a)["status"] == _props(vault, b)["status"] == "done"
+    assert _props(vault, path)["source"] == ["[[자료 하나]]"] and _props(vault, path)["status"] == "verified"
+    assert "notes" not in _props(vault, b)
+    assert 'href="/notes/tidy' not in c.get(note_url(vault, a)).text

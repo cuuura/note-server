@@ -57,6 +57,18 @@ def merge_lines(base: list[str], ours: list[str], theirs: list[str]) -> list[str
     return out
 
 
+def merge_sources(base: Any, current: Any, proposed: Any) -> list[Any] | None:
+    """출처 목록은 여러 병합이 하나씩 덧붙인다. 양쪽이 덧붙이거나 뺀 것만이면 합치고, 목록으로 볼 수 없으면 None."""
+    def items(v: Any) -> list[Any]:
+        return [] if v is _MISSING or v in (None, "") else list(v) if isinstance(v, list) else [v]
+
+    b, c, p = items(base), items(current), items(proposed)
+    if any(x not in c for x in b) and any(x not in p for x in b):
+        return None  # 양쪽이 원래 출처를 바꿨다
+    out = [x for x in c if x in p or x not in b]
+    return out + [x for x in p if x not in b and x not in out]
+
+
 def merge_props(base: dict[str, Any], current: dict[str, Any], proposed: dict[str, Any]) -> dict[str, Any] | None:
     out = dict(current)
     for key in list(base) + [k for k in proposed if k not in base]:
@@ -67,6 +79,10 @@ def merge_props(base: dict[str, Any], current: dict[str, Any], proposed: dict[st
             continue  # 제안이 건드리지 않은 속성: 지금 값을 둔다
         cv = current.get(key, _MISSING)
         if cv != bv and cv != pv:
+            sources = merge_sources(bv, cv, pv) if key == "source" else None
+            if sources:
+                out[key] = sources
+                continue
             return None  # 양쪽이 같은 속성을 다르게 바꿨다
         if pv is _MISSING:
             out.pop(key, None)

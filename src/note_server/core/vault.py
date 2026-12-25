@@ -24,7 +24,7 @@ from .checks import check_note, check_title, note_too_large
 from .errors import NoteError, Problems
 from .index import Index
 from .linkhints import link_hints
-from .note import Note, Section, link_targets, version_hash
+from .note import Note, Section, body_links, link_targets, version_hash
 from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
 from .reviews import REVIEW_DIR, Entry, ReviewLog, close, cut_section, parse_section, pending, reply_text
@@ -54,6 +54,7 @@ from .schema import (
     DATED_RECORDS,
     EMBEDS,
     INBOX,
+    META,
     READ_ONLY_FOLDERS,
     RETIRED,
     SEALED_FOLDERS,
@@ -83,6 +84,14 @@ class Agent:
             raise NoteError(
                 "forbidden", f"이 도구는 '{grade}' 등급이 필요합니다. 현재 등급: {self.grade}",
             )
+
+
+def _secret_tokens(text: str) -> dict[str, str]:
+    """[[비밀 노트|<IP-1>]] 링크의 자리표시자 → 비밀 노트 이름."""
+    return {m.group(2): m.group(1).rstrip("\\") for m in _SECRET_LINK.finditer(text)}
+
+
+_SECRET_LINK = re.compile(r"\[\[([^\[\]|\n]+)\|<([A-Z]+-\d+)>\]\]")
 
 
 def _fmt(v: Any) -> Any:
@@ -179,6 +188,7 @@ class Vault:
         self._last_sync = time.monotonic()
         self.fill_numbers()
         self.move_old_reviews()
+        self.settle_merged_inbox()
 
     # --- 영역 ---
     def areas(self) -> AreaView:
@@ -1226,8 +1236,10 @@ class Vault:
                     "reason": reason.strip()[:300]}
             (box / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
             self.index.update(rel)
-            for p in self.proposals.for_note(rel):
+            gone = self.proposals.for_note(rel)
+            for p in gone:
                 self.proposals.remove(p.id)
+            self._settle_inbox([x for p in gone for x in self._proposal_inbox(p)])
             self._git_untrack(rel, agent.name, f"삭제: {rel}" + (f" ({meta['reason']})" if meta["reason"] else ""),
                               agent.actor)
         self.purge_trash()
@@ -1602,6 +1614,170 @@ class Vault:
         log.append(Entry(now, reviewer, "comment", self.link_secrets(text)[0], commit=commit))
         self.reviews.save(number, rel, log)
 
+    # --- 수집함 노트를 기존 노트에 병합 ---
+    def _inbox_refs(self, inbox: list[str] | str | None) -> list[str]:
+        """에이전트가 준 수집함 노트 이름·번호를 노트 이름으로. 수집함 노트가 아니면 거부한다."""
+        out: list[str] = []
+        for ref in [inbox] if isinstance(inbox, str) else inbox or []:
+            if not str(ref).strip():
+                continue
+            rel = self.locate(str(ref))
+            if not rel.startswith(INBOX + "/"):
+                raise NoteError("bad_request", f"수집함 노트가 아닙니다: {ref}",
+                                fix="inbox에는 내용을 가져온 수집함(00-inbox) 노트의 이름이나 번호를 넣으세요.")
+            _, full = self._resolve(rel)
+            if _parse(full.read_bytes(), rel).properties.get("status") == "waiting":
+                raise NoteError("inbox_waiting", f"아직 받아쓰는 중인 수집함 노트입니다: {ref}",
+                                fix="받아쓰기가 끝나 status가 new가 된 뒤에 정리하세요.")
+            name = PurePosixPath(rel).stem.strip()
+            if name not in out:
+                out.append(name)
+        return out
+
+    def _tokens(self, name: str) -> dict[str, str]:
+        """수집함 노트의 가린 자리(<IP-1> 등) → 그 자리가 가리키는 비밀 노트."""
+        rel = self.index.path_of(name)
+        if not rel or not rel.startswith(INBOX + "/"):
+            return {}
+        try:
+            return _secret_tokens(self._resolve(rel)[1].read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            return {}
+
+    def _add_sources(self, note: Note, names: list[str], before: str) -> None:
+        """병합한 수집함 노트를 출처에 덧붙인다(원래 출처는 둔다). before는 병합하기 전의 노트 원문.
+
+        비밀값 링크 맞추기는 출처의 가린 자리 번호로 본문 링크를 고친다. 노트에 이미 같은 번호로 다른 비밀 노트를
+        가리키는 링크가 있으면 그 링크가 엉뚱한 비밀 노트로 바뀔 수 있어, 그때는 출처 대신 관련 노트에 잇는다."""
+        for name in names:
+            linked = {x.lower() for v in note.properties.values() for x in link_targets(v)}
+            if name.lower() in linked | {x.lower() for x in body_links(note.body)}:
+                continue
+            known: set[str] = set()
+            for s in link_targets(note.properties.get("source")):
+                known |= set(self._tokens(s))
+            mine, theirs = _secret_tokens(before), self._tokens(name)
+            clash = any(ph in theirs and theirs[ph] != to and ph not in known for ph, to in mine.items())
+            key = "related" if clash else "source"
+            old = note.properties.get(key)
+            items = list(old) if isinstance(old, list) else [old] if old not in (None, "") else []
+            note.properties[key] = [*items, f"[[{name}]]"]
+
+    @staticmethod
+    def _links(names: list[str]) -> list[str]:
+        return [f"[[{n}]]" for n in names]
+
+    def _proposal_inbox(self, p: Proposal) -> list[str]:
+        """제안이 옮긴 수집함 노트 이름: 제안할 때 적어 둔 것과 제안이 새로 넣은 출처."""
+        out = list(p.inbox)
+        try:
+            old = link_targets(Note.parse(p.base_text).properties.get("source")) if p.base_text else None
+            new = link_targets(Note.parse(p.text).properties.get("source"))
+        except ValueError:
+            return out
+        for name in new if old is not None else []:
+            if name not in old and name not in out and (self.index.path_of(name) or "").startswith(INBOX + "/"):
+                out.append(name)
+        return out
+
+    def _sent_back(self, name: str) -> bool:
+        """제안한 뒤 사람이 '다시 정리 요청'으로 돌려보낸 수집함 노트인지(그 제안을 승인해도 정리 전으로 둔다)."""
+        rel = self.index.path_of(name)
+        if not rel:
+            return False
+        _, full = self._resolve(rel)
+        try:
+            props = Note.parse(full.read_text(encoding="utf-8")).properties
+        except (OSError, ValueError):
+            return False
+        return props.get("status") == "new" and bool(props.get("notes") or self._open_reviews(rel, full))
+
+    def _settle_inbox(self, names: list[str]) -> None:
+        """수집함 노트의 '승인 대기'를 대기 중인 수정 제안에 맞춘다. 제안이 있으면 새 수집 → 승인 대기,
+        반려되거나 없어지면 승인 대기 → 새 수집. 잠금 안에서 부른다."""
+        if not names:
+            return
+        held = {x.lower() for p in self.pending_proposals() for x in self._proposal_inbox(p)}
+        for name in dict.fromkeys(names):
+            rel = self.index.path_of(name)
+            if not rel or not rel.startswith(INBOX + "/"):
+                continue
+            _, full = self._resolve(rel)
+            try:
+                n = Note.parse(full.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            want = {("new", True): "proposed", ("proposed", False): "new"}.get(
+                (n.properties.get("status"), name.lower() in held))
+            if want:
+                n.properties["status"] = want
+                what = "승인 대기" if want == "proposed" else "정리 전"
+                self._write(rel, full, n.render(), Agent("note-server", "full"), f"수집함 {what}: {rel}", stamp_by=False)
+
+    def settle_merged_inbox(self) -> list[str]:
+        """시작할 때: 이미 다른 노트의 출처에 들어 있는데 새 수집으로 남은 수집함 노트를 정리됨으로 바꾼다.
+        사람이 다시 정리하라고 돌려보낸 노트(만든 노트나 의견이 있음)는 두고, 대기 중인 제안에 든 것은 승인 대기로."""
+        def left() -> list[dict]:
+            return [m for m in self.index.list(folder=INBOX) if m["status"] in ("new", "proposed")]
+
+        if not left():
+            return []
+        out: list[str] = []
+        with self._write_lock():
+            self.index.sync()
+            for m in left():
+                rel, name = m["path"], m["title"].strip()
+                _, full = self._resolve(rel)
+                try:
+                    props = Note.parse(full.read_text(encoding="utf-8")).properties
+                except (OSError, ValueError):
+                    continue
+                if props.get("notes") or self._open_reviews(rel, full):
+                    continue
+                for other in self._backlinks(name):
+                    if other.split("/", 1)[0] in {INBOX, META, *SEALED_FOLDERS}:
+                        continue
+                    try:
+                        src = Note.parse(self._resolve(other)[1].read_text(encoding="utf-8")).properties.get("source")
+                    except (OSError, ValueError):
+                        continue
+                    if name.lower() in {x.lower() for x in link_targets(src)}:
+                        out += self._mark_inbox_done(f"[[{name}]]", PurePosixPath(other).stem, Agent("note-server", "full"))
+            self._settle_inbox([m["title"].strip() for m in left() if not self._sent_back(m["title"].strip())])
+        return out
+
+    def tidy_inbox(self, reviewer: str, *, path: str, base_hash: str, into: str = "") -> dict[str, Any]:
+        """사람이 수집함 노트를 정리됨으로 바꾼다(웹에서 직접 옮겨 적은 경우). into는 합친 노트(선택): 서로 잇는다.
+        사람 화면 전용이라 합친 노트가 검증됐어도 출처를 덧붙인다."""
+        who = Agent(reviewer, "full")
+        with self._write_lock():
+            rel = self.locate(path)
+            if not rel.startswith(INBOX + "/"):
+                raise NoteError("bad_request", "수집함 노트만 정리됨으로 바꿀 수 있습니다.")
+            _, full = self._resolve(rel)
+            data = full.read_bytes()
+            if version_hash(data) != base_hash:
+                raise NoteError("conflict", "그사이 노트가 바뀌었습니다. 다시 열어 주세요.")
+            if _parse(data, rel).properties.get("status") == "waiting":
+                raise NoteError("inbox_waiting", "아직 받아쓰는 중인 노트예요. 끝난 뒤에 정리해 주세요.")
+            name, made = PurePosixPath(rel).stem.strip(), ""
+            if into.strip():
+                m = re.match(r"#\d+(?=\s|$)", into.strip())  # 고르기 목록은 '#13 제목' 꼴
+                dest = self.locate(m.group(0) if m else into)
+                if dest.split("/", 1)[0] in {INBOX, META, *SEALED_FOLDERS}:
+                    raise NoteError("bad_request", "합친 노트로는 일반 노트나 일정을 골라 주세요.")
+                _, dfull = self._resolve(dest)
+                raw = dfull.read_bytes()
+                note = _parse(raw, dest)
+                was = note.render()
+                self._add_sources(note, [name], raw.decode("utf-8"))
+                if note.render() != was:
+                    note.properties["updated"] = self._now().isoformat(timespec="seconds")
+                    self._write(dest, dfull, note.render(), who, f"출처 덧붙임: {dest}")
+                made = PurePosixPath(dest).stem
+            self._mark_inbox_done(f"[[{name}]]", made, who)
+        return {"ok": True, "path": rel, "status": "done"}
+
     def _mark_inbox_done(self, source: Any, made: str, agent: Agent) -> list[str]:
         """source가 수집함 노트를 가리키면 그 수집함 노트를 처리됨(done)으로 바꾼다. 잠금 안에서 부른다."""
         out = []
@@ -1616,9 +1792,10 @@ class Vault:
                 continue
             made_link = f"[[{made}]]"
             outs = n.properties.get("notes") or []
-            if made_link not in outs:
+            if made and made_link not in outs:
                 outs = [*outs, made_link]
-            n.properties["notes"] = outs
+            if outs:
+                n.properties["notes"] = outs
             n.properties["status"] = "done"
             self._write(rel, full, n.render(), Agent("note-server", "full"), f"수집함 처리됨: {rel}")
             number = self._number_of(full)
@@ -1626,7 +1803,7 @@ class Vault:
             if pending(log):
                 now = self._now().isoformat(timespec="seconds")
                 close(log, now)
-                log.append(Entry(now, agent.actor or agent.name, "reply", f"[[{made}]]에 정리함"))
+                log.append(Entry(now, agent.actor or agent.name, "reply", f"[[{made}]]에 정리함" if made else "정리됨으로 표시함"))
                 self.reviews.save(number, rel, log)
             out.append(rel)
         return out
@@ -1656,21 +1833,26 @@ class Vault:
         self._add_link_hints(out, PurePosixPath(rel).stem, note)
         return out
 
-    def append_section(self, agent: Agent, *, path: str, base_hash: str, section: str, content: str) -> dict[str, Any]:
+    def append_section(self, agent: Agent, *, path: str, base_hash: str, section: str, content: str,
+                       inbox: list[str] | None = None) -> dict[str, Any]:
         agent.require("draft")
         section = section.strip().removeprefix("##").strip()
         if not section or not content.strip():
             raise NoteError("bad_request", "섹션 이름과 내용이 필요합니다.")
         if section == REVIEW_SECTION:  # 예전 방식으로 적은 '반영함': 본문이 아니라 검토 기록에
-            return self.edit_draft(agent, path=path, base_hash=base_hash, review_note=reply_text(content))
+            return self.edit_draft(agent, path=path, base_hash=base_hash, review_note=reply_text(content), inbox=inbox)
         with self._write_lock():
+            names = self._inbox_refs(inbox)
             rel, full, note = self._load_for_edit(path, base_hash, agent)
+            before = note.render()
             sec = note.section(section)
             if sec:
                 sec.content = (sec.content.rstrip("\n") + "\n\n" + content.strip("\n")).strip("\n")
             else:
                 note.sections.append(Section(section, content.strip("\n")))
+            self._add_sources(note, names, before)
             out = self._save_edit(rel, full, note, agent, "append_section")
+            self._merged(out, names, rel, agent)
             self._add_reply(out, rel, full, agent, "", commit="")
             if note.properties.get("type") == "meeting" and section == "할 일":
                 tasks = self._extract_tasks(rel, full, agent)
@@ -1679,8 +1861,14 @@ class Vault:
                     out["version"] = version_hash(full.read_bytes())
             return out
 
+    def _merged(self, out: dict[str, Any], names: list[str], rel: str, agent: Agent) -> None:
+        """저장한 뒤 병합한 수집함 노트를 정리됨으로 바꾸고 결과에 알린다."""
+        done = self._mark_inbox_done(self._links(names), PurePosixPath(rel).stem, agent)
+        if done:
+            out["inbox_done"] = done
+
     def edit_draft(self, agent: Agent, *, path: str, base_hash: str, sections: dict[str, str | None] | None = None,
-                   lead: str | None = None, review_note: str = "") -> dict[str, Any]:
+                   lead: str | None = None, review_note: str = "", inbox: list[str] | None = None) -> dict[str, Any]:
         """검증 전 노트의 섹션 내용을 통째로 바꾼다(검토 의견대로 다시 쓰기). review_note는 의견을 어떻게 반영했는지로,
         본문이 아니라 검토 기록(이력의 비고)에 남는다. 이것만 보내도 된다. sections는 {섹션 이름: 바꾼 뒤 내용 전체},
         null이면 그 섹션을 지우고 없는 이름이면 새 섹션. lead는 첫 섹션 앞 본문. 검증된 노트는 propose_edit로."""
@@ -1688,12 +1876,13 @@ class Vault:
         sections = {k.strip().removeprefix("##").strip(): v for k, v in (sections or {}).items()}
         old_way = reply_text(str(sections.pop(REVIEW_SECTION, None) or ""))  # 예전 방식으로 본문에 적은 '반영함'
         review_note = (review_note or "").strip() or old_way
-        if not sections and lead is None and not review_note:
+        if not sections and lead is None and not review_note and not inbox:
             raise NoteError("bad_request", "바꿀 내용이 없습니다. sections나 lead를 주세요.")
         with self._write_lock():
+            names = self._inbox_refs(inbox)
             rel, full, note = self._load_for_edit(path, base_hash, agent)
             review_note = self._check_reply(note, review_note)
-            if not sections and lead is None:
+            if not sections and lead is None and not names:
                 out = {"ok": True, "path": rel, "version": base_hash}
                 self._add_reply(out, rel, full, agent, review_note, commit="")
                 return out
@@ -1712,9 +1901,14 @@ class Vault:
                 touched.add(name)
             if lead is not None:
                 note.lead = lead.strip()
+            self._add_sources(note, names, before)
             if note.render() == before:
-                raise NoteError("no_change", "바꾼 내용이 지금 노트와 같습니다.")
-            out = self._save_edit(rel, full, note, agent, "edit_draft")
+                if not names:
+                    raise NoteError("no_change", "바꾼 내용이 지금 노트와 같습니다.")
+                out = {"ok": True, "path": rel, "version": base_hash}  # 이미 옮긴 수집함 노트를 정리됨으로만
+            else:
+                out = self._save_edit(rel, full, note, agent, "edit_draft")
+            self._merged(out, names, rel, agent)
             self._add_reply(out, rel, full, agent, review_note, commit=self._head())
             if note.properties.get("type") == "meeting" and "할 일" in touched:
                 tasks = self._extract_tasks(rel, full, agent)
@@ -1868,6 +2062,7 @@ class Vault:
         extra: dict[str, Any] | None = None,
         base_hash: str | None = None,
         sections: dict[str, str | None] | None = None,
+        inbox: list[str] | None = None,
     ) -> dict[str, Any]:
         """일정의 상태·날짜·담당·알림을 바꾼다. 일정은 진행 상황이라 작성자·검증 여부와 상관없이
         draft 등급이면 바꿀 수 있다. 값을 ""로 주면 지운다(end, due, owner, date).
@@ -1897,13 +2092,14 @@ class Vault:
             if v == []:
                 v = ""
             changes[k] = v
-        if not changes and not memo.strip() and not sections:
+        if not changes and not memo.strip() and not sections and not inbox:
             raise NoteError("bad_request", "바꿀 값이 없습니다.")
         if "진행 기록" in (sections or {}):
             raise NoteError("bad_request", "'진행 기록'은 서버가 씁니다.", fix="남길 말은 memo로 주세요.")
         if state is not None and state not in TASK_STATES:
             raise NoteError("bad_property", f"state는 {', '.join(TASK_STATES)} 중 하나입니다.")
         with self._write_lock():
+            names = self._inbox_refs(inbox)
             rel = self.locate(task)
             self._writable(rel)
             _, full = self._resolve(rel)
@@ -1913,6 +2109,7 @@ class Vault:
             if base_hash and base_hash != version_hash(full.read_bytes()):
                 raise NoteError("conflict", "그사이 다른 곳(에이전트 등)에서 이 일정이 바뀌었습니다.",
                                 fix="다시 열어 바뀐 내용을 확인한 뒤 고치세요.")
+            original = note.render()
             # 일정은 진행 상황이라 검증된 일정의 영역도 AI가 승인 없이 바꾼다(2026-12-21 사용자 결정)
             if "category" in changes:
                 cat_errs = self._check_category(changes["category"])
@@ -1920,9 +2117,12 @@ class Vault:
                     raise Problems(cat_errs)
             # 실제로 바뀌는 값만 남긴다(편집 화면은 모든 칸을 보낸다)
             changes = {k: v for k, v in changes.items() if _same(note.properties.get(k), v) is False}
-            if not changes and not memo.strip() and not sections:
-                return {"ok": True, "path": rel, "version": version_hash(full.read_bytes()), "unchanged": True,
+            self._add_sources(note, names, original)
+            if not changes and not memo.strip() and not sections and note.render() == original:
+                out = {"ok": True, "path": rel, "version": version_hash(full.read_bytes()), "unchanged": True,
                         "properties": {k: _fmt(note.properties.get(k)) for k in ("state", "date", "end", "due")}}
+                self._merged(out, names, rel, agent)
+                return out
             before = {k: note.properties.get(k) for k in changes}
             for k, v in changes.items():
                 if v == "":
@@ -1971,6 +2171,7 @@ class Vault:
                    "properties": {k: _fmt(note.properties.get(k))
                                   for k in ("state", "date", "end", "due", "owner", "remind", *changes)
                                   if note.properties.get(k) not in (None, "")}}
+            self._merged(out, names, rel, agent)
             if "state" in changes:
                 checked = self._sync_meeting_checkbox(note, PurePosixPath(rel).stem, note.properties.get("state") == "done")
                 if checked:
@@ -2247,6 +2448,7 @@ class Vault:
         sections: dict[str, str | None] | None = None,
         properties: dict[str, Any] | None = None,
         lead: str | None = None,
+        inbox: list[str] | None = None,
     ) -> dict[str, Any]:
         """검증된(verified) 노트를 바꾸자는 제안을 남긴다. 노트는 그대로 두고, 사람이 승인 화면에서 반영한다.
         sections는 {섹션: 새 내용 전체}(None이면 섹션 삭제, 없는 이름이면 새 섹션), properties는 set_properties와 같은 규칙."""
@@ -2254,7 +2456,7 @@ class Vault:
         reason = reason.strip()
         if not reason:
             raise NoteError("bad_request", "왜 고치는지(reason)를 한두 줄로 적어 주세요. 승인 화면에 보입니다.")
-        if not sections and not properties and lead is None:
+        if not sections and not properties and lead is None and not inbox:
             raise NoteError("bad_request", "바꿀 내용이 없습니다. sections·properties·lead 중 하나는 주세요.")
         properties = dict(properties or {})
         allowed = AGENT_PROPS | {"status"}
@@ -2264,6 +2466,7 @@ class Vault:
         if "status" in properties and properties["status"] != "outdated":
             raise NoteError("forbidden", "status는 'outdated'로만 제안할 수 있습니다.")
         with self._write_lock():
+            names = self._inbox_refs(inbox)
             rel = self.locate(note)
             self._writable(rel)
             _, full = self._resolve(rel)
@@ -2305,16 +2508,22 @@ class Vault:
                     n.properties.pop(k, None)
                 else:
                     n.properties[k] = v
+            self._add_sources(n, names, before)
             self._validate(n)
             after = n.render()
             if after == before:
                 raise NoteError("no_change", "제안한 내용이 지금 노트와 같습니다.")
+            replaced = [x for o in self.proposals.for_note(rel) if o.author == agent.name for x in self._proposal_inbox(o)]
             p = self.proposals.add(Proposal.new(
                 path=rel, author=agent.name, via=agent.via, reason=reason, base_version=current, text=after,
-                created=self._now().isoformat(timespec="seconds"), base_text=data.decode("utf-8"),
+                created=self._now().isoformat(timespec="seconds"), base_text=data.decode("utf-8"), inbox=names,
             ))
+            held = self._proposal_inbox(p)
+            self._settle_inbox([*replaced, *held])
             out = {"ok": True, "proposal": p.id, "path": rel, "state": "pending",
                    "message": "수정 제안을 남겼습니다. 사람이 승인 화면에서 반영하거나 반려합니다. 노트는 아직 그대로입니다."}
+            if held:
+                out["inbox_waiting"] = held  # 승인되면 정리됨, 반려되면 새 수집으로
             self._add_link_hints(out, PurePosixPath(rel).stem, n)
         return out
 
@@ -2391,6 +2600,7 @@ class Vault:
             if action == "reject":
                 p.state, p.decided_by, p.decided, p.comment = "rejected", reviewer, now, comment.strip()
                 self.proposals.save(p)
+                self._settle_inbox(self._proposal_inbox(p))
                 return {"ok": True, "path": p.path, "state": "rejected"}
             if action != "apply":
                 raise NoteError("bad_action", "apply 또는 reject만 됩니다.")
@@ -2411,10 +2621,15 @@ class Vault:
             version = self._write(rel, full, n.render(), who, f"수정 제안 반영: {rel} ({proposer}: {reason})",
                                   actor=proposer, trail=f"{proposer} 제안 → {reviewer} 승인")
             self.proposals.remove(p.id)
+            moved = self._proposal_inbox(p)
+            self._mark_inbox_done(self._links([x for x in moved if not self._sent_back(x)]), PurePosixPath(rel).stem,
+                                  Agent(p.author, "draft", via=p.via))
             for other in self.proposals.for_note(rel):  # 같은 노트의 다른 대기 제안: 겹치지 않으면 그대로 둔다
                 if other.state == "pending" and self.proposal_target(other)[1] is None:
                     other.state, other.decided_by, other.decided = "stale", reviewer, now
                     other.comment = "다른 제안이 먼저 반영돼 같은 곳이 바뀌었습니다. 다시 읽고 제안하세요."
                     self.proposals.save(other)
+                    moved += self._proposal_inbox(other)
+            self._settle_inbox(moved)
         return {"ok": True, "path": rel, "state": "applied", "version": version,
                 "status": n.properties.get("status")}
