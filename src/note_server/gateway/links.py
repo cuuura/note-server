@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from datetime import date
 from typing import Any
 
 from ..core.errors import NoteError
@@ -36,7 +37,7 @@ def target(vault: Any, params: Mapping[str, str], path_key: str = "path") -> str
     return legacy
 
 
-_FLASH = re.compile(r"^(?:#(\d+)|@(k[0-9a-f]{12}))(?=:)")
+_FLASH = re.compile(r"^((?:완료\. (?:이미 있는 다음 회차|다음 회차를 만들었어요): )?)(?:#(\d+)|@(k[0-9a-f]{12}))(?=:| · )")
 
 
 def flash_ref(vault: Any, path: str) -> str:
@@ -45,13 +46,24 @@ def flash_ref(vault: Any, path: str) -> str:
     return f"#{ref}" if ref.isdigit() else f"@{ref}"
 
 
+def next_ref(vault: Any, out: dict[str, Any]) -> str:
+    """완료·완료 취소 결과(update_task)에서 반복 일정에 대해 알릴 말. 없으면 빈 글."""
+    if n := out.get("next"):
+        d = date.fromisoformat(str(n.get("due") or n.get("date"))[:10])
+        when = f"{'추정 ' if n.get('estimated') else ''}{d.month}/{d.day}({'월화수목금토일'[d.weekday()]})"
+        return f"{'이미 있는 다음 회차' if n.get('existing') else '다음 회차를 만들었어요'}: {flash_ref(vault, n['path'])} · {when}"
+    if out.get("next_removed"):
+        return "만들어 둔 다음 회차는 휴지통으로 옮겼어요"
+    return str(out.get("next_failed") or "")
+
+
 def flash_text(vault: Any, text: str) -> str:
-    """알림 글 앞의 #12·@열쇠를 노트 제목으로 바꾼다. 못 찾으면 그대로."""
-    m = _FLASH.match(text)
-    if not m:
-        return text
-    try:
-        path = vault.path_of_ref(m.group(1) or m.group(2))
-    except NoteError:
-        return text
-    return path.rsplit("/", 1)[-1].removesuffix(".md") + text[m.end():]
+    """알림 글의 노트 표시(맨 앞이나 '다음 회차…: ' 뒤의 #12·@열쇠)를 노트 제목으로 바꾼다. 못 찾으면 그대로."""
+    def rep(m: re.Match) -> str:
+        try:
+            path = vault.path_of_ref(m.group(2) or m.group(3))
+        except NoteError:
+            return m.group(0)
+        return m.group(1) + path.rsplit("/", 1)[-1].removesuffix(".md")
+
+    return _FLASH.sub(rep, text, count=1)

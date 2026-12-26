@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date as date_type
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -41,6 +41,9 @@ from .daylist import POSTPONED_MIN, postponed_count, postponed_to
 from .schedule_settings import ScheduleSettings, holiday_map, holidays_between
 from .space_profile import SpaceProfile
 from .templates import Template, TemplateSet, check_new
+from .repeat import FORMS as REPEAT_FORMS
+from .repeat import Rule, next_title, retitle, rule_ko, rule_of
+from .repeat import parse as parse_repeat
 from .schedule import (
     DONE_MARK,
     RANGES,
@@ -121,7 +124,10 @@ def _parse(data: bytes, rel: str) -> Note:
 
 MAX_CHAIN = 10  # 한 화면에 이어 보일 앞뒤 일의 수
 TASK_EXTRA = ("area", "priority", "category", "related", "follows", "links", "internal_due", "condition", "done_check", "due_basis",
-              "estimated", "project", "customer", "form")
+              "estimated", "project", "customer", "form", "repeat")
+REPEAT_KEEP = ("project", "customer", "area", "owner", "priority", "category", "remind", "links", "condition", "done_check",
+               "hubs", "tags", "people", "form", "summary")  # 다음 회차가 물려받는 속성
+REPEAT_SECTIONS = ("내용", "요청 내용", "완료 조건")  # 다음 회차가 물려받는 본문 항목
 
 
 def _same(old: Any, new: Any) -> bool:
@@ -1742,8 +1748,9 @@ class Vault(AskMixin):
         *,
         message: str = "create_note",
         template: Template | None = None,
+        repeat_day: date_type | None = None,
     ) -> dict[str, Any]:
-        """잠금 안에서 부른다."""
+        """잠금 안에서 부른다. repeat_day는 반복 일정에서 규칙이 정한 날(서버가 다음 회차를 만들 때)."""
         spec = TYPES.get(type)
         if spec is None:
             raise NoteError("unknown_type", f"알 수 없는 종류입니다: {type}", details={"types": sorted(TYPES)})
@@ -1772,6 +1779,9 @@ class Vault(AskMixin):
             if not props.get("state"):
                 props["state"] = "todo"
                 filled["state"] = "todo"
+            if props.get("repeat"):
+                props["repeat"] = self._repeat_rule(props["repeat"], props.get("estimated"))
+                self._set_repeat_day(props, repeat_day)
 
         if type in DATED_RECORDS and props.get("date") in (None, ""):
             props["date"] = filled["date"] = now.date().isoformat()
@@ -2442,7 +2452,8 @@ class Vault(AskMixin):
         """일정의 상태·날짜·담당·알림을 바꾼다. 일정은 진행 상황이라 작성자·검증 여부와 상관없이
         draft 등급이면 바꿀 수 있다. 값을 ""로 주면 지운다(end, due, owner, date).
         extra: 그 밖의 일정 값(priority, category, related, links, internal_due, condition, done_check,
-        due_basis, estimated, project, customer, follows=앞선 일). project·customer·related는 링크 괄호 없이 줘도 된다.
+        due_basis, estimated, project, customer, follows=앞선 일, repeat=반복 규칙). project·customer·related는 링크 괄호 없이 줘도 된다.
+        반복 일정을 끝내면 다음 회차를 만들어 결과의 next에 넣고, 끝낸 것을 되돌리면 손대지 않은 다음 회차를 거둔다.
         sections: 고쳐 쓸 본문 항목 {이름: 고친 뒤 내용 전체}(null이면 지움). '진행 기록'은 서버가 쓴다.
         요청·장애(form=issue)의 memo는 '경과' 맨 위에 날짜·작성자·자료(inbox)와 함께 들어가고, 기한이 바뀌면 그 문장도 들어간다.
         via: 어디서 바꿨는지(예: "일정 페이지에서"). '진행 기록'에만 남긴다.
@@ -2474,6 +2485,9 @@ class Vault(AskMixin):
             raise NoteError("bad_request", "'진행 기록'은 서버가 씁니다.", fix="남길 말은 memo로 주세요.")
         if state is not None and state not in TASK_STATES:
             raise NoteError("bad_property", f"state는 {', '.join(TASK_STATES)} 중 하나입니다.")
+        if changes.get("repeat"):
+            changes["repeat"] = self._repeat_rule(changes["repeat"], changes.get("estimated"))
+        undo: tuple[str, str] | None = None  # 완료를 되돌려 거둘 다음 회차
         with self._write_lock():
             names = self._inbox_refs(inbox)
             rel = self.locate(task)
@@ -2495,6 +2509,10 @@ class Vault(AskMixin):
                     raise Problems(cat_errs)
             # 실제로 바뀌는 값만 남긴다(편집 화면은 모든 칸을 보낸다)
             changes = {k: v for k, v in changes.items() if _same(note.properties.get(k), v) is False}
+            main = "due" if note.properties.get("due") else "date"
+            if (main in changes and note.properties.get("repeat") and note.properties.get("estimated") is True
+                    and "estimated" not in changes and not (agent.via and (extra or {}).get("estimated"))):
+                changes["estimated"] = ""  # 추정한 날짜를 고쳤으면 확인한 것이다
             self._add_sources(note, names, original)
             if not changes and not memo.strip() and not sections and note.render() == original:
                 out = {"ok": True, "path": rel, "version": version_hash(full.read_bytes()), "unchanged": True,
@@ -2504,19 +2522,23 @@ class Vault(AskMixin):
                     self.add_asks(out, rel, self.check_asks(unsure, words_of(note), agent), replace=not unsure)
                 return out
             before = {k: note.properties.get(k) for k in changes}
+            before_done = str(_fmt(note.properties.get("completed")) or "")
             for k, v in changes.items():
                 if v == "":
                     note.properties.pop(k, None)
                 else:
                     note.properties[k] = v
             _normalize_dates(note.properties)
+            if "repeat" in changes:
+                self._set_repeat_day(note.properties)
             now = self._now()
             if "state" in changes:
                 if note.properties.get("state") == "done":
                     note.properties["completed"] = now.isoformat(timespec="minutes")
                 else:
                     note.properties.pop("completed", None)  # 완료 취소: 이전 완료는 진행 기록에 남는다
-            desc = ", ".join(f"{k}: {_plain(before[k])} → {_plain(note.properties.get(k))}" for k in changes)
+            say = lambda k, v: rule_ko(v) if k == "repeat" and v else _plain(v)  # noqa: E731
+            desc = ", ".join(f"{k}: {say(k, before[k])} → {say(k, note.properties.get(k))}" for k in changes)
             for name, text in (sections or {}).items():
                 old = note.section(name)
                 if text is None or not str(text).strip():
@@ -2559,8 +2581,15 @@ class Vault(AskMixin):
             note.properties["updated"] = now.isoformat(timespec="seconds")
             self._validate(note)
             asks = self.check_asks(unsure, words_of(note), agent)
+            following: dict[str, Any] = {}
+            if "state" in changes and note.properties.get("state") == "done":
+                following = self._make_next(rel, note, agent)
+            elif "state" in changes and before["state"] == "done" and note.properties.get("repeat_next"):
+                undo = self._untouched_next(note, before_done)
+                if undo:
+                    note.properties.pop("repeat_next")
             version = self._write(rel, full, note.render(), agent, f"update_task{logged}: {rel}")
-            out = {"ok": True, "path": rel, "version": version,
+            out = {"ok": True, "path": rel, "version": version, **following,
                    "properties": {k: _fmt(note.properties.get(k))
                                   for k in ("state", "date", "end", "due", "owner", "remind", *changes)
                                   if note.properties.get(k) not in (None, "")}}
@@ -2572,7 +2601,122 @@ class Vault(AskMixin):
                 checked = self._sync_meeting_checkbox(note, PurePosixPath(rel).stem, note.properties.get("state") == "done")
                 if checked:
                     out["meeting_updated"] = checked
+        if undo:
+            try:
+                self.delete(replace(agent, grade="full"), note=undo[0], base_hash=undo[1], reason="완료를 되돌려 다음 회차를 거둠")
+                out["next_removed"] = undo[0]
+            except NoteError:
+                pass  # 그사이 바뀌었으면 남겨 둔다
         return out
+
+    # --- 반복 일정 ---
+    @staticmethod
+    def _repeat_rule(value: Any, estimated: Any = None) -> str:
+        """반복 규칙을 저장 형식으로. 날짜를 추정했다고 하면 회차마다 확인받는 규칙(?)으로 적는다."""
+        try:
+            rule = parse_repeat(value)
+        except ValueError as e:
+            raise NoteError("bad_property", str(e), fix=f"이렇게 씁니다: {REPEAT_FORMS}", details={"property": "repeat"}) from None
+        return str(replace(rule, check=True) if estimated is True else rule)
+
+    @staticmethod
+    def _set_repeat_day(props: dict[str, Any], slot: date_type | None = None) -> None:
+        """규칙이 정한 날을 적는다. slot을 안 주면 지금 날짜에 가장 가까운 번으로 본다."""
+        rule = rule_of(props)
+        if rule is None:
+            props.pop("repeat_day", None)
+            return
+        day = day_of(props.get("due")) or day_of(props.get("date"))
+        if not day:
+            raise NoteError("bad_date", "반복 일정에는 날짜가 있어야 합니다.", fix="첫 회차의 due나 date를 함께 주세요.")
+        props["repeat_day"] = slot or rule.nearest(day)
+
+    def _make_next(self, rel: str, note: Note, agent: Agent) -> dict[str, Any]:
+        """끝낸 반복 일정의 다음 회차를 만들고, 그 번호를 끝낸 일정에 적는다(파일은 부른 쪽이 쓴다). 잠금 안에서 부른다.
+        이미 만들어 둔 회차가 있으면 또 만들지 않는다. 만들지 못해도 완료는 막지 않는다."""
+        pr = note.properties
+        rule = rule_of(pr)
+        main = "due" if pr.get("due") else "date"
+        day = day_of(pr.get(main))
+        if rule is None or not day:
+            return {}
+        if pr.get("repeat_next"):
+            try:
+                self.locate(f"#{pr['repeat_next']}")
+                return {}
+            except NoteError:
+                pass  # 만들었던 회차를 지웠다
+        today = self._now().date()
+        slot = day_of(pr.get("repeat_day"))
+        if not slot or rule.nearest(slot) != slot:
+            slot = rule.nearest(day)
+        view = self.areas()
+        area = view.area_of(rel)
+        personal = bool(area) and view.root_of(area) == PERSONAL
+        far = max(slot, today) + timedelta(days=366 * rule.every + rule.after)
+        slot2, day2 = rule.following(slot, today, holiday_map(self.sched.country, min(slot, today), far), personal)
+        old, new = (slot, day), (slot2, day2)
+        title = PurePosixPath(rel).stem
+        props: dict[str, Any] = {"state": "todo"}
+        for k in DATE_PROPS:
+            v = pr.get(k)
+            if v in (None, ""):
+                continue
+            w = parse_when(v)
+            props[k] = ((datetime.fromisoformat(w) + (day2 - day)).strftime("%Y-%m-%dT%H:%M") if isinstance(w, str)
+                        else w + (day2 - day))
+        props.update({k: pr[k] for k in REPEAT_KEEP if pr.get(k) not in (None, "", [])})
+        if props.get("summary"):
+            props["summary"] = retitle(str(props["summary"]), rule, old, new, same_month=True)
+        props["repeat"], props["due_basis"] = str(rule), "rule"
+        if rule.check:
+            props["estimated"] = True
+        # 지난 회차들은 잇지 않고 바로 앞 회차만 잇는다
+        rest = [t for t in link_targets(pr.get("related"))
+                if (p := self.index.path_of(t)) and (self.index.get_meta(p) or {}).get("type") != "task"]
+        props["related"] = [f"[[{t}]]" for t in [title, *rest]]
+        sections = {s.name: retitle(s.content, rule, old, new, same_month=True) for s in note.sections
+                    if s.name in REPEAT_SECTIONS and s.content.strip()}
+        name = next_title(title, rule, old, new)
+        try:
+            made = self._adopt_next(name, rel, rule, slot2, day2, agent)
+            if made is None:
+                made = self._create_locked(agent, "task", name, props, sections, "", message="반복 일정의 다음 회차",
+                                           repeat_day=slot2)
+        except (NoteError, Problems) as e:
+            why = e.items[0].message if isinstance(e, Problems) else e.message
+            return {"next_failed": f"다음 회차를 만들지 못했습니다: {why}"}
+        pr["repeat_next"] = made["number"]
+        return {"next": {"path": made["path"], "title": made["title"], "number": made["number"], main: day2.isoformat(),
+                         **({"estimated": True} if rule.check else {}), **({"existing": True} if made.get("existing") else {})}}
+
+    def _adopt_next(self, name: str, rel: str, rule: Rule, slot: date_type, day: date_type, agent: Agent) -> dict[str, Any] | None:
+        """다음 회차로 이미 만들어 둔 일정(AI나 사람이 미리 등록)이 있으면 그것에 반복을 이어 준다. 날짜는 그대로 둔다."""
+        path = self.index.path_of(name)
+        if not path or path == rel or not (note := self._task_at(path)):
+            return None
+        pr = note.properties
+        at = day_of(pr.get("due")) or day_of(pr.get("date"))
+        if pr.get("state") == "done" or not at or abs((at - day).days) > 15 or not pr.get("number"):
+            return None
+        if not pr.get("repeat"):
+            pr["repeat"], pr["repeat_day"] = str(rule), slot
+            pr["updated"] = self._now().isoformat(timespec="seconds")
+            self._validate(note)
+            self._write(path, self._resolve(path)[1], note.render(), agent, f"반복 이어 적음: {path}")
+        return {"path": path, "title": PurePosixPath(path).stem, "number": pr["number"], "existing": True}
+
+    def _untouched_next(self, note: Note, completed: str) -> tuple[str, str] | None:
+        """이 일정을 끝낼 때 만들고 그 뒤로 아무도 손대지 않은 다음 회차의 (경로, 버전)."""
+        try:
+            path = self.locate(f"#{note.properties['repeat_next']}")
+        except NoteError:
+            return None
+        nxt = self._task_at(path)
+        if (nxt is None or nxt.properties.get("state") != "todo" or nxt.section("진행 기록") or self._backlinks(PurePosixPath(path).stem)
+                or not completed or str(_fmt(nxt.properties.get("updated")))[:16] != completed[:16]):
+            return None
+        return path, version_hash(self._resolve(path)[1].read_bytes())
 
     def set_categories(self, agent: Agent, categories: list[dict[str, str]], rename: dict[str, str]) -> dict[str, Any]:
         """업무 구분 목록을 바꾼다. rename(옛→새)은 그 구분을 쓰던 일정도 바꾼다. 끝나지 않은 일정이 쓰는 구분은
@@ -2745,7 +2889,7 @@ class Vault(AskMixin):
             row = {
                 "title": m["title"], "path": m["path"], "state": st,
                 **{k: _fmt(pr.get(k)) for k in ("date", "end", "due", "owner", "number", "priority", "category",
-                                                 "internal_due", "estimated", "completed")
+                                                 "internal_due", "estimated", "completed", "repeat")
                    if pr.get(k) not in (None, "", False)},
                 **{k: link_targets(pr.get(k))[0] for k in ("customer", "project") if link_targets(pr.get(k))},
                 "status": pr.get("status"),

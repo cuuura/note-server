@@ -403,6 +403,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         done_check: str | None = None,
         due_basis: str | None = None,
         estimated: bool | None = None,
+        repeat: str | None = None,
         area: str | None = None,
         form: str | None = None,
         sections: dict[str, str] | None = None,
@@ -420,13 +421,17 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         "#63" 목록. 남은 일을 새 기한으로 만들거나 끝난 일이 다시 생겼을 때), links(웹 주소 목록, 'https://…' 또는 '[이름](https://…)', 10개까지),
         internal_due(내부 취합 마감 날짜), condition(마감 조건), done_check(완료 확인 문구),
         due_basis(user=사용자 지정, source=원문 명시, rule=반복 규칙, unknown=출처 미확인), estimated(기한을 추정했으면 true).
+        repeat는 반복 규칙: weekly:mon,thu · monthly:28 · monthly:4thu(넷째 목요일) · monthly:lastfri · monthly:lastday ·
+        monthly:lastworkday · yearly:03-02 · after:30d(끝낸 날부터 30일 뒤). 간격은 weekly/2·monthly/3처럼 쓴다.
+        회차마다 날짜가 바뀔 수 있으면 끝에 ?를 붙인다(일주일 전에 서버가 사용자에게 날짜를 확인받는다).
+        첫 회차 하나만 만들면 끝낼 때 서버가 다음 회차를 만든다.
         area는 영역 이름(개인 일정이면 '개인'이나 그 아래 주제, 업무면 소속). project·customer가 있으면 비워 둔다(물려받음).
         unsure(헷갈린 곳)는 create_note와 같다(예: 날짜를 두 가지로 들었으면 property="due", options=["2027-01-06", "2027-01-16"]).
         업무 번호(number)는 서버가 붙인다."""
         props: dict[str, Any] = {"state": state}
         for k, v in (("date", date), ("end", end), ("due", due), ("owner", owner), ("remind", remind),
                      ("priority", priority), ("category", category), ("internal_due", internal_due),
-                     ("condition", condition), ("done_check", done_check), ("due_basis", due_basis)):
+                     ("condition", condition), ("done_check", done_check), ("due_basis", due_basis), ("repeat", repeat)):
             if v:
                 props[k] = v
         if estimated is not None:
@@ -472,6 +477,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         done_check: str | None = None,
         due_basis: str | None = None,
         estimated: bool | None = None,
+        repeat: str | None = None,
         project: str | None = None,
         customer: str | None = None,
         area: str | None = None,
@@ -483,11 +489,14 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         """일정의 상태·날짜·담당을 바꾼다. "A사 점검 끝났어"면 list_schedule이나 search(type="task")로 찾아
         state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
         remind는 알림 시점(create_task 설명과 같음). 바뀐 내용은 일정 노트의 '진행 기록'에 남는다.
-        priority·category·related·follows·links·internal_due·condition·done_check·due_basis·estimated·project·customer는
+        priority·category·related·follows·links·internal_due·condition·done_check·due_basis·estimated·repeat·project·customer는
         create_task 설명과 같다(area는 영역 이름). ""(목록은 [])를 주면 지운다. related·follows·links는 목록 전체를 새 값으로 바꾼다.
         sections는 고쳐 쓸 본문 항목 {이름: 고친 뒤 내용 전체}(null이면 지움). 요청·장애는 바뀔 때마다 memo에
         무엇을 했고 무엇을 알았는지 1~2문장으로 준다(서버가 날짜·작성자를 붙여 '경과' 맨 위에 넣는다). 끝낼 때는 무엇을 해서
         해결됐는지 적는다. 기한 변경은 서버가 경과에 적는다. form="issue"면 보통 일정을 요청·장애로 바꾼다.
+        반복 일정(repeat)을 done으로 바꾸면 서버가 다음 회차를 만들어 결과의 next로 준다. 따로 만들지 말고 그 날짜를 알려 준다.
+        날짜를 바꾸면 이번 회차만 옮겨진다. 앞으로 계속 바꾸는 말이면 repeat도 바꾸고, 그만두면 repeat="".
+        사용자가 추정한 날짜가 맞다고 하면 estimated=false.
         snooze는 "1시간 뒤에 다시 알려줘" 같은 한 번짜리 다시 알림: '30m'·'2h'·'1d' 또는 'tomorrow'(내일 아침 9시).
         일정 날짜는 바꾸지 않는다(날짜를 미루려면 date·due). snooze만 줘도 된다.
         수집함 노트의 내용을 반영했으면 inbox에 그 이름이나 번호("#88") 목록을 넣는다: 출처에 덧붙고 정리됨이 된다.
@@ -498,7 +507,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         a, vault, space = ctx("draft")
         extra = {k: v for k, v in (("priority", priority), ("category", category), ("related", related), ("follows", follows),
                                    ("links", links), ("internal_due", internal_due), ("condition", condition),
-                                   ("done_check", done_check), ("due_basis", due_basis), ("estimated", estimated),
+                                   ("done_check", done_check), ("due_basis", due_basis), ("estimated", estimated), ("repeat", repeat),
                                    ("project", project), ("customer", customer), ("area", area), ("form", form)) if v is not None}
         out: dict[str, Any] = {}
         if any(v is not None for v in (state, date, end, due, owner, remind)) or extra or memo.strip() or sections or inbox or unsure is not None:
