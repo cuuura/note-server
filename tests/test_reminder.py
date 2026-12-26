@@ -281,3 +281,46 @@ def test_shared_note_sensitive_alert(vault, full, tmp_path):
     assert [k for k in run_once(vault, c, store, "main", now) if k.startswith("share")]
     [a] = [a for a in store.alerts("main") if a["kind"] == "share"]
     assert a["body"] == "전화번호 1곳. 공개 링크 1개가 열려 있어요." and a["url"] == f"/notes/n/{r['number']}"
+
+
+def test_reminder_opens_read_only_space_with_inbox_left(vault_dir, tmp_path, monkeypatch):
+    """알림 컨테이너는 볼트를 읽기 전용으로 붙인다. 정리 안 한 수집함 노트나 번호 없는 노트가 있어도 알림이 나가야 한다."""
+    from contextlib import contextmanager
+
+    from note_server.core.vault import Vault
+    from note_server.reminder import loop_spaces
+
+    (vault_dir / "00-inbox").mkdir(exist_ok=True)
+    (vault_dir / "00-inbox" / "받은 글.md").write_text("---\ntype: inbox\nstatus: new\n---\n\n## 넣은 글\n\nx\n", encoding="utf-8")
+    soon = (datetime.now(TZ) + timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M")
+    (vault_dir / "50-schedule").mkdir(exist_ok=True)
+    (vault_dir / "50-schedule" / "점검.md").write_text(f"---\ntype: task\nstate: todo\ndate: '{soon}'\n---\n\n## 내용\n\nx\n",
+                                                     encoding="utf-8")
+
+    @contextmanager
+    def read_only(self):
+        raise OSError(30, "Read-only file system")
+        yield
+
+    monkeypatch.setattr(Vault, "_write_lock", read_only)
+
+    class Spaces:
+        default = "main"
+
+        def names(self):
+            return ["main"]
+
+        def vault(self, name, **kw):
+            return Vault(vault_dir, tmp_path / "i.db", **kw)
+
+    class Stop(Exception):
+        pass
+
+    def stop(_):
+        raise Stop
+
+    monkeypatch.setattr("note_server.reminder._time.sleep", stop)
+    c = cfg(state_path=tmp_path / "s.json", push_db=tmp_path / "p.db", daily=(datetime.now(TZ) + timedelta(hours=5)).time())
+    with pytest.raises(Stop):
+        loop_spaces(Spaces(), c, 60)
+    assert [a["body"] for a in PushStore(tmp_path / "p.db").alerts("main")] == ["점검"]

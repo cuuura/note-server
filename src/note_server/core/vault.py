@@ -162,6 +162,7 @@ class Vault(AskMixin):
         secret_hashes: Path | None = None,
         reject_sensitive: bool = False,
         private_root: Path | None = None,
+        readonly: bool = False,  # 볼트에 아무것도 쓰지 않고 연다(알림 컨테이너)
     ):
         self.root = root.resolve()
         self.index = Index(self.root, index_path)
@@ -197,6 +198,8 @@ class Vault(AskMixin):
         self._refs_lock = threading.Lock()
         self.index.sync()
         self._last_sync = time.monotonic()
+        if readonly:
+            return  # 볼트를 읽기 전용으로 붙인 곳(알림)에서는 아래 정리를 할 수 없다. 창구와 점검이 한다
         self.fill_numbers()
         self.move_old_reviews()
         self.settle_merged_inbox()
