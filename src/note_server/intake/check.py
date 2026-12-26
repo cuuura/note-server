@@ -4,6 +4,8 @@
 - 1차 정리(제목·요약·종류·프로젝트·할 일·지시)는 로컬 AI가 가린 사본만 보고 만들어 원본 폴더의 `.check/<열쇠>.json`에 둔다.
   PC가 꺼져 있으면 비워 두고, 켜지면 채운다. 비어 있어도 사람은 정리를 누를 수 있다.
 - '정리'를 누르면 노트 맨 앞에 '확인한 내용'을 넣고 status를 new로 바꾼다. 요청문은 화면이 복사해 준다.
+- 내 Claude를 연결한 회원이면 요청문 대신 그 회원의 예약 작업을 바로 실행한다(core/claude_link.py). 실행 기록은 `.tidy.json`.
+  보내는 것은 노트 번호뿐이고, 실행하지 못하거나 오래 끝나지 않으면 요청문으로 할 수 있게 둔다.
 - 사람이 고친 글도 노트와 같은 번호로 가린다. '더 가리기'는 노트·1차 정리·파일 이름을 함께 가리고 비밀 노트에 적는다.
 """
 
@@ -15,6 +17,7 @@ import html
 import json
 import re
 import threading
+import time
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 
@@ -22,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
+from ..core.claude_link import FireFailed, fire
 from ..core.errors import NoteError
 from ..core.note import link_targets, version_hash
 from ..core.schema import CHECK, INBOX
@@ -34,6 +38,8 @@ SECTION = "확인한 내용"
 SECTION_NOTE = "사용자가 훑어보고 정리를 맡긴 것. 요약은 로컬 AI가 만들어 틀릴 수 있으니 원문과 다르면 원문을 따름"
 SHOW = 30  # 한 번에 보이는 카드 수
 TRIES = 3
+RUN_WAIT = 30 * 60  # 내 Claude에 맡긴 뒤 이 시간(초)이 지나도 그대로면 끝나지 않은 것으로 본다
+RUN_KEEP = 7 * 86400
 FIELDS = ("title", "kind", "project", "todos", "order")
 MASK_KINDS = ("password", "ip", "account", "id", "key")
 ASK = ("NeuroNote 수집함의 {n} 노트를 정리해 줘. get_guidelines를 먼저 읽고, 각 노트의 '확인한 내용'에 적힌 "
@@ -366,8 +372,9 @@ class CheckDesk:
             self._save_card(raw, card)
 
     # --- 화면 ---
-    def check_html(self, csrf: str, notice: str = "") -> str:
-        """알림 화면의 '확인 대기' 구획."""
+    def check_html(self, csrf: str, notice: str = "", user: str = "") -> str:
+        """알림 화면의 '확인 대기' 구획. 내 Claude를 연결한 회원에게는 요청문을 복사하지 않는다(data-auto)."""
+        auto = " data-auto" if user and self.accounts.claude(user) else ""
         esc = html.escape
         notes = self._check_notes()
         if not notes:
@@ -441,29 +448,85 @@ class CheckDesk:
                 '<button type="button" class="linkbtn" data-ck="orig">원문 보기</button>'
                 f'<button type="button" class="linkbtn mut" data-ck="drop">버리기</button></div><pre class="orig" hidden></pre>{edit}</div></div>')
         more = f'<p class="none">나머지 {len(notes) - SHOW}건은 위의 것을 처리하면 이어서 나와요.</p>' if len(notes) > SHOW else ""
-        return (f'<div id="ckbox" data-n="{len(notes)}" data-csrf="{csrf}" data-ask="{esc(ASK)}"{" data-live" if live else ""}>'
+        return (f'<div id="ckbox" data-n="{len(notes)}" data-csrf="{csrf}" data-ask="{esc(ASK)}"{auto}{" data-live" if live else ""}>'
                 f'<div class="ckh"><span>훑어보고 맞으면 정리를 눌러 주세요. 누르기 전에는 외부 AI가 볼 수 없어요.</span>'
                 f'<button type="button" class="linkbtn" data-ck="all">모두 고르기</button></div>{notice}{"".join(cards)}{more}'
                 '<div class="ckbar"><span><b>0건</b> 고름</span><button type="button" class="ckgo" data-ck="go" disabled>정리</button></div></div>')
 
-    @staticmethod
-    def _asked(nums: list[str]) -> str:
-        """정리를 누른 뒤: 요청문을 붙여 넣으라는 안내."""
+    def _asked(self, user: str, nums: list[str]) -> str:
+        """정리를 누른 뒤: 내 Claude가 시작했다는 알림, 아니면 요청문을 붙여 넣으라는 안내."""
+        got, why = self.tidy(user, nums), ""
+        if got:
+            if not got["error"]:
+                return f'<p class="flash">내 Claude가 정리하고 있어요. 끝나면 아래 넣기 처리의 ‘끝남’에 나와요{self._watch(got["url"])}</p>'
+            why = f'<p class="flash err">{html.escape(got["error"])}</p>'
         ask = html.escape(ASK.format(n=", ".join(nums)))
-        return (f'<div class="okbox asked"><b>요청문을 AI에 붙여 넣어 주세요.</b> <span class="cpmsg">Claude나 ChatGPT의 새 대화면 돼요.</span>'
+        tip = "" if got else '<p class="tiny"><a href="/notes/settings?at=claude#claude">내 Claude를 연결하면</a> 붙여 넣지 않아도 바로 정리해요.</p>'
+        return (f'{why}<div class="okbox asked"><b>요청문을 AI에 붙여 넣어 주세요.</b> <span class="cpmsg">Claude나 ChatGPT의 새 대화면 돼요.</span>'
                 f'<textarea readonly rows="3" aria-label="요청문">{ask}</textarea>'
-                f'<button type="button" class="linkbtn" data-copy="{ask}">요청문 복사</button></div>')
+                f'<button type="button" class="linkbtn" data-copy="{ask}">요청문 복사</button>{tip}</div>')
 
-    def ready_rows(self) -> tuple[list[str], list[tuple[str, str]]]:
-        """확인을 마치고 AI를 기다리는 수집함 노트: 번호 목록, (제목, 주소)."""
-        nums, rows = [], []
+    # --- 내 Claude로 정리 ---
+    @staticmethod
+    def _watch(url: str) -> str:
+        return f' · <a href="{html.escape(url)}" target="_blank" rel="noopener noreferrer">Claude에서 보기</a>' if url else ""
+
+    def _runs(self) -> dict[str, dict]:
+        """노트 번호("#88") → 마지막 실행 {at, by, url, error}."""
+        try:
+            d = json.loads((self.raw / ".tidy.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {k: v for k, v in d.items() if time.time() - v["at"] < RUN_KEEP}
+
+    def _set_run(self, nums: list[str], run: dict) -> None:
+        with self._run_lock:
+            _atomic_json(self.raw / ".tidy.json", {**self._runs(), **{n: {**run, "made": self._made(n)} for n in nums}})
+
+    def _made(self, no: str) -> int:
+        """이 수집함 노트로 만든 노트 수. 맡길 때와 달라졌으면 그 실행은 끝난 것이다(그 뒤 '다시 정리 요청'으로 돌아온 노트)."""
+        try:
+            text = (self.vault.root / self.vault.path_of_ref(no[1:])).read_text(encoding="utf-8")
+            return len(link_targets(_split(text)[1].get("notes")))
+        except (NoteError, OSError):
+            return 0
+
+    @staticmethod
+    def _running(run: dict | None) -> bool:
+        return bool(run and not run["error"] and time.time() - run["at"] < RUN_WAIT)
+
+    def tidy(self, user: str, nums: list[str]) -> dict | None:
+        """누른 회원의 Claude 예약 작업을 실행한다. 연결하지 않았으면 None, 했으면 {at, by, url, error}."""
+        acc = self.accounts.claude(user)
+        if not acc or not nums:
+            return None
+        run = {"at": time.time(), "by": user, "url": "", "error": ""}
+        self._set_run(nums, run)  # 답을 기다리는 동안 한 번 더 눌러도 두 번 실행되지 않게 먼저 적는다
+        try:
+            run["url"] = fire(acc["routine"], acc["token"], ", ".join(nums))
+        except FireFailed as e:
+            run["error"] = str(e)
+        self._set_run(nums, run)
+        self.accounts.claude_ran(user, run["error"])
+        return run
+
+    def tidy_again(self, user: str) -> None:
+        """'정리할 차례'에 있는 것을 모두 내 Claude에 맡긴다."""
+        with self._again_lock:  # 동시에 눌러도 한 번만
+            self.tidy(user, [r["no"] for r in self.ready_rows() if not self._running(r["run"])])
+
+    def ready_rows(self) -> list[dict]:
+        """확인을 마치고 AI를 기다리는 수집함 노트: 번호, 제목, 주소, 마지막 실행."""
+        rows, runs = [], self._runs()
         for m in self.vault.index.list(folder=INBOX):
             if m["status"] == "new":
                 ref = self.vault.ref_of(m["path"])
                 name = (self.vault.index.get_meta(m["path"]) or {}).get("summary") or m["title"]
-                nums.append(f"#{ref}")
-                rows.append((name, f"/notes/n/{ref}"))
-        return nums, rows
+                run = runs.get(f"#{ref}")
+                if run and run["made"] != self._made(f"#{ref}"):
+                    run = None
+                rows.append({"no": f"#{ref}", "name": name, "href": f"/notes/n/{ref}", "run": run})
+        return rows
 
     async def check(self, request: Request) -> Response:
         user = self._user(request)
@@ -477,7 +540,7 @@ class CheckDesk:
                 if not found:
                     return PlainTextResponse("이미 정리했거나 버린 자료예요.", status_code=404, headers=head)
                 return PlainTextResponse(self.flow._plain(found[3]).strip(), headers=head)
-            return HTMLResponse(await run_in_threadpool(self.check_html, csrf), headers=head)
+            return HTMLResponse(await run_in_threadpool(self.check_html, csrf, "", user.username), headers=head)
         form = await request.form()
         if not hmac.compare_digest(str(form.get("csrf", "")), csrf):
             return JSONResponse({"error": "요청이 만료됐어요. 새로고침해 주세요."}, status_code=403)
@@ -485,7 +548,7 @@ class CheckDesk:
         try:
             if action == "approve":
                 nums = await run_in_threadpool(self.check_approve, user.username, ids)
-                notice = self._asked(nums) if nums else '<p class="flash err">이미 정리했거나 버린 자료예요.</p>'
+                notice = await run_in_threadpool(self._asked, user.username, nums) if nums else '<p class="flash err">이미 정리했거나 버린 자료예요.</p>'
             elif action == "drop" and ids:
                 if await run_in_threadpool(self.check_drop, user.username, ids[0]):
                     notice = '<p class="flash">버렸어요. 30일 안에 <a href="/notes/trash">휴지통</a>에서 되돌릴 수 있어요.</p>'
@@ -494,4 +557,4 @@ class CheckDesk:
                 await run_in_threadpool(self.check_edit, user.username, ids[0], {**data, "todos": [str(x) for x in form.getlist("todo")]})
         except NoteError as e:
             return JSONResponse({"error": e.message}, status_code=400)
-        return HTMLResponse(await run_in_threadpool(self.check_html, csrf, notice), headers=head)
+        return HTMLResponse(await run_in_threadpool(self.check_html, csrf, notice, user.username), headers=head)
