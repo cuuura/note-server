@@ -254,7 +254,7 @@ def test_area_request_review_page(vault, full, drafter, tmp_path):
     c = _client(vault, tmp_path)
     c.post("/review/login", data={"username": "me", "password": PW, "next": "/review"})
     s = c.get("/review").text
-    assert "영역 변경 요청 1건" in s and f"/review/areas?id={req['id']}" in s
+    assert "영역 변경<i>1</i>" in s and f"/review/areas?id={req['id']}" in s
     d = c.get(f"/review/areas?id={req['id']}").text
     assert "영역 만들기: 업무/J회사" in d and "기본 소속: J회사" in d and "새 소속" in d
     csrf = re.search(r'name="csrf" value="([^"]+)"', d).group(1)

@@ -87,7 +87,7 @@ def test_today_covers_personal_and_work(busy):
     assert _titles(out, "today_tasks") == ["치과 예약"]
     assert _titles(out, "upcoming") == ["A사 로그인 후 빈 화면"]
     assert _titles(out, "stale") == ["A사 계정 정리"] and out["stale"][0]["days_unchanged"] == 25
-    assert out["waiting_for_user"]["tasks_on_hold"] == 1 and out["waiting_for_user"]["drafts"] >= 1
+    assert out["waiting_for_user"]["tasks_on_hold"] == 1 and "unsure" not in out["waiting_for_user"]
 
 
 def test_long_lists_say_how_much_was_cut(busy):

@@ -18,7 +18,7 @@ number: 3
 | `get_context` | read | 상황 모으기. 노트 번호면 그 일의 본문과 이어진 일·지식, 고객사·프로젝트 이름이면 끝나지 않은 일과 마지막 경과, 비우면 오늘 할 일 |
 | `create_note` | draft | 새 노트를 draft로 생성. 폴더·날짜·작성자는 서버가 정함 |
 | `append_section` | draft | 섹션 끝에 덧붙이기 |
-| `edit_draft` | draft | 검증 전 노트의 섹션을 통째로 다시 쓰기. 검토 의견을 반영했으면 `review_note`에 한 줄. 초안 등급은 자기가 만든 초안만 |
+| `edit_draft` | draft | 검증 전 노트의 섹션을 통째로 다시 쓰기. 검토 의견을 반영했으면 `review_note`에 한 줄. 누가 만들었든 고칠 수 있다. `unsure`에 헷갈린 곳을 적으면 승인 화면의 AI 보정에 오른다 |
 | `set_properties` | draft | 속성 변경, outdated 표시 |
 | `propose_edit` | draft | 검증된(verified) 노트 수정 제안. 노트는 그대로 두고, 사람이 `/review`에서 바뀐 부분을 보고 반영·반려한다. 제안은 볼트의 `.note-server/proposals/`(git·WebDAV 밖) |
 | `delete_note` | draft | 노트·일정을 휴지통으로 옮김(30일 보관). 일정과 검증 전 노트만, 검증된 노트는 웹에서 사람이 지운다 |
@@ -157,7 +157,7 @@ Remotely Save: 서버 주소 `https://<도메인>/dav`, 아이디·WebDAV 비밀
 ## 승인 화면과 수집 페이지 (2단계)
 
 - `/notes/history`: 노트 화면 '작성·수정 이력'의 '바뀐 내용'. 그 수정에서 바뀐 부분을 비교하고, 사람이 그 수정 전 내용으로 되돌린다(뒤의 수정도 함께 되돌아간다. 번호·만든이·검증 여부는 그대로). 되돌린 것도 이력에 남아 다시 되돌릴 수 있다. AI 도구에는 없다.
-- `/review`: 초안 승인. 검토자 계정만 들어간다 (`note-server user add <아이디> full --reviewer --space <공간>` 또는 `note-server user reviewer <아이디> on`). 승인하면 verified, 의견은 본문이 아니라 검토 기록(볼트의 `.note-server/reviews/`, git·WebDAV 밖)에 남고 노트 화면 '작성·수정 이력'의 비고에 보인다. 에이전트는 `read_note`의 `review_comments`로 읽고 고친 뒤 `edit_draft`의 `review_note`로 무엇을 고쳤는지 적는다. 예전 노트의 '검토 의견' 섹션은 서버가 처음 뜰 때 한 번 이 기록으로 옮긴다.
+- `/review`: 승인. 노트는 승인 없이 바로 쓰이고, 여기에는 **AI 보정**(AI가 저장할 때 `unsure`로 알린 헷갈린 곳), **수정 제안**(검증된 노트), **영역 변경**만 올라온다. AI 보정은 종류별로 묶여 있고, 답을 누르면 서버가 노트의 그 자리에 넣는다. 여러 노트의 같은 질문은 한 번만 답한다. 모두 답하면 verified가 된다(일정 제외). 답한 직후에는 되돌릴 수 있다. 질문은 볼트의 `.note-server/asks/`에 있고 알림으로 보내지 않는다. 처음 보는 위험한 명령은 서버가 질문으로 올린다. 검증 전 노트는 어느 AI든 고칠 수 있고, 사람이 노트 화면의 '확인했어요'를 누르면 verified가 된다. 검토자 계정만 들어간다 (`note-server user add <아이디> full --reviewer --space <공간>` 또는 `note-server user reviewer <아이디> on`). 의견은 본문이 아니라 검토 기록(볼트의 `.note-server/reviews/`, git·WebDAV 밖)에 남고 노트 화면 '작성·수정 이력'의 비고에 보인다. 에이전트는 `read_note`의 `review_comments`로 읽고 고친 뒤 `edit_draft`의 `review_note`로 무엇을 고쳤는지 적는다. 예전 노트의 '검토 의견' 섹션은 서버가 처음 뜰 때 한 번 이 기록으로 옮긴다.
 - `/collect`: 수집 페이지(`note-intake` 컨테이너, `note-server intake`). 메모·로그·설정 파일·사진을 넣으면
   - 원본은 `NOTE_RAW_DIR`에만 남는다.
   - 파일은 한 번에 10개, 각 5MB(녹음 파일은 100MB, 합계 200MB). 글 파일은 UTF-8·CP949·UTF-16을 읽는다.

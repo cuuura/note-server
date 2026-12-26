@@ -262,7 +262,7 @@ def _day(vault: Vault, rows: dict[str, dict]) -> dict[str, Any]:
     for k, items in groups.items():
         _put(out, k, items)
     counts = {
-        "drafts": len(vault.drafts()), "edit_proposals": len(vault.pending_proposals()),
+        "unsure": len(vault.ask_groups()), "edit_proposals": len(vault.pending_proposals()),
         "area_requests": len(vault.area_requests.pending()),
         "inbox_to_check": sum(1 for r in vault.index.list(folder=INBOX) if r["status"] == "check"),
         "inbox_to_organize": sum(1 for r in vault.index.list(folder=INBOX) if r["status"] == "new"),

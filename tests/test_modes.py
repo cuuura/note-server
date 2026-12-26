@@ -65,10 +65,10 @@ def test_opening_a_note_follows_its_mode(web):
         return f"/notes/open?title={quote(title)}"
     page = c.get(url("지민과 통화")).text
     assert 'data-mode="personal"' in page and "함께한 사람" in page
-    # 바로 저장되는 개인 기록은 초안 표시도 승인 안내도 없다. 지식은 있다
-    assert "승인 화면에서 보기" not in page and ">초안</span>" not in page
-    assert "승인 화면에서 보기" in c.get(url("고윳값")).text
-    assert "승인 화면에서 보기" in c.get(url("A사 통화")).text
+    # 헷갈린 곳이 없는 노트는 업무든 개인이든 바로 쓰인다. 사람이 '확인했어요'를 누를 수는 있다
+    for title in ("지민과 통화", "고윳값", "A사 통화"):
+        page = c.get(url(title)).text
+        assert "AI 보정" not in page and ">초안</span>" not in page and "확인했어요" in page
     assert 'data-mode="work"' in c.get("/notes").text
 
 
