@@ -28,6 +28,7 @@ INSTRUCTIONS = """\
 - 먼저 search로 기존 노트를 찾으세요. 있으면 새로 만들지 말고 갱신합니다.
 - 저장이 거부되면 problems의 fix대로 고쳐 다시 보내세요.
 - 저장 결과에 link_hints가 있으면 관련 노트·제품·사람 링크가 빠졌다는 뜻입니다. 후보를 확인해 맞는 것만 이으세요.
+  same_task는 끝나지 않은 같은 일이 이미 있다는 뜻입니다. 같은 일이면 그 일정에 update_task로 옮기고 새로 만든 노트를 지우세요.
 - 수정할 때는 read_note가 준 version을 base_hash로 보내세요.
 - 노트마다 번호(number)가 있습니다. 사용자가 "#12", "12번 노트"처럼 번호로 말하면 노트를 가리키는 자리(note·path·task)에
   "#12"를 그대로 넣으면 됩니다. 결과를 알려 줄 때도 "#12 제목"처럼 번호를 함께 쓰세요.
@@ -297,7 +298,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
     @tool
     def delete_note(note: str, reason: str, base_hash: str | None = None) -> dict:
         """노트나 일정을 지운다(휴지통으로 옮김, 30일 안에 restore_note로 되돌릴 수 있음).
-        note는 경로·제목·별칭·번호("#12"). 사용자가 지우라고 했을 때만 쓰고, 지울 노트가 맞는지 read_note로
+        note는 경로·제목·별칭·번호("#12"). 사용자가 지우라고 했을 때와, 방금 만든 노트가
+        이미 있는 일과 같아 그쪽에 옮겼을 때만 쓴다. 지울 노트가 맞는지 read_note로
         확인한 뒤 그 version을 base_hash로 보낸다. reason에 왜 지우는지 한 줄(휴지통 화면에 보인다).
         일정은 누구 것이든 지울 수 있다. 그 밖의 노트는 자기가 만든 검증 전 노트만 지울 수 있고, 검증된 노트·남이 만든 노트·
         영역 노트는 거부되니 사용자에게 웹에서 지우라고 안내한다.
@@ -345,8 +347,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         sections: dict[str, str] | None = None,
     ) -> dict:
         """일정·할 일을 만든다(50-schedule). 약속·작업일은 date(시작, 여러 날이면 end까지), 기한이 있는 할 일은 due.
-        기한을 모르는 할 일은 둘 다 비운다. form="issue"면 요청·장애: sections에 '지금 상황'과 '요청 내용'(필수), '원인'·'다음 할 일'·
-        '경과'·'완료 조건'을 넣는다(get_guidelines("issue")). 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM.
+        기한을 모르는 할 일은 둘 다 비운다. form="issue"면 요청·장애: sections에 '요청 내용'(필수), '원인'·'다음 할 일'·'경과'·
+        '완료 조건'을 넣는다(get_guidelines("issue")). 날짜는 YYYY-MM-DD, 시각이 있으면 YYYY-MM-DDTHH:MM.
         state는 todo·doing·done·hold. project·customer는 노트 이름(링크 괄호 없이 써도 된다).
         만들기 전에 list_schedule(query=...)로 같은 일정이 있는지 본다.
         remind는 알림(휴대폰 웹앱·브라우저 푸시) 시점: 비우면 기본(시각 있는 일정은 30분 전, 기한은 전날 저녁),
@@ -415,8 +417,9 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         remind는 알림 시점(create_task 설명과 같음). 바뀐 내용은 일정 노트의 '진행 기록'에 남는다.
         priority·category·related·links·internal_due·condition·done_check·due_basis·estimated·project·customer는
         create_task 설명과 같다(area는 영역 이름). ""(목록은 [])를 주면 지운다. related·links는 목록 전체를 새 값으로 바꾼다.
-        sections는 고쳐 쓸 본문 항목 {이름: 고친 뒤 내용 전체}(null이면 지움). 요청·장애는 바뀔 때마다 '지금 상황'을 여기로 고치고,
-        memo에 한 일을 1~2문장으로 준다(서버가 날짜를 붙여 '경과' 맨 위에 넣는다). form="issue"면 보통 일정을 요청·장애로 바꾼다.
+        sections는 고쳐 쓸 본문 항목 {이름: 고친 뒤 내용 전체}(null이면 지움). 요청·장애는 바뀔 때마다 memo에
+        무엇을 했고 무엇을 알았는지 1~2문장으로 준다(서버가 날짜·작성자를 붙여 '경과' 맨 위에 넣는다). 끝낼 때는 무엇을 해서
+        해결됐는지 적는다. 기한 변경은 서버가 경과에 적는다. form="issue"면 보통 일정을 요청·장애로 바꾼다.
         snooze는 "1시간 뒤에 다시 알려줘" 같은 한 번짜리 다시 알림: '30m'·'2h'·'1d' 또는 'tomorrow'(내일 아침 9시).
         일정 날짜는 바꾸지 않는다(날짜를 미루려면 date·due). snooze만 줘도 된다.
         수집함 노트의 내용을 반영했으면 inbox에 그 이름이나 번호("#88") 목록을 넣는다: 출처에 덧붙고 정리됨이 된다.

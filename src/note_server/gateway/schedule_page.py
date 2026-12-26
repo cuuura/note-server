@@ -507,10 +507,10 @@ class SchedulePage:
         vault = self.r.vault_for(user)
         try:
             if action in ("done", "doing", "todo", "hold"):
-                r = vault.update_task(who, task=path, state=action, memo="일정 페이지에서")
+                r = vault.update_task(who, task=path, state=action, via="일정 페이지에서")
             elif action in ("later1", "later7"):
                 days = 1 if action == "later1" else 7
-                r = vault.postpone_task(who, task=path, days=days, memo=f"일정 페이지에서 {days}일 미룸")
+                r = vault.postpone_task(who, task=path, days=days, via=f"일정 페이지에서 {days}일 미룸")
             else:
                 return "!알 수 없는 동작입니다."
         except NoteError as e:
@@ -717,7 +717,7 @@ class SchedulePage:
         if path:
             r = vault.update_task(who, task=path, state=vals["state"], date=vals["date"], end=vals["end"],
                                   due=vals["due"], owner=vals["owner"], remind=vals["remind"],
-                                  memo=vals["memo"] or "일정 화면에서 편집", extra=extra, base_hash=version or None)
+                                  memo=vals["memo"], via="일정 화면에서 편집", extra=extra, base_hash=version or None)
             return f"{flash_ref(vault, r['path'])}: {'바뀐 것 없음' if r.get('unchanged') else '저장'}"
         if not vals["title"]:
             raise NoteError("bad_request", "제목을 넣어 주세요.")

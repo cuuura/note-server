@@ -62,6 +62,7 @@ from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import _split
+from . import issue_view
 from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
@@ -962,7 +963,7 @@ details.hist table{width:100%;border-collapse:collapse;font-size:13px;margin:0 0
 details.hist th,details.hist td{text-align:left;padding:6px 16px;border-top:1px solid var(--line);vertical-align:top}
 details.hist th{color:var(--mut);font-weight:500}details.hist td.hw{white-space:nowrap;color:var(--mut)}
 details.hist .who{white-space:nowrap}
-details.hist td.hwhat{white-space:nowrap}details.hist td.hmemo{width:55%;overflow-wrap:anywhere}
+details.hist td.hwhat{white-space:nowrap}details.hist.long td.hwhat{white-space:normal;overflow-wrap:anywhere}details.hist td.hmemo{width:55%;overflow-wrap:anywhere}
 details.hist td.hmemo p,.rvlog li p{margin:0 0 4px}details.hist td.hmemo ul,details.hist td.hmemo ol{margin:0;padding-left:18px}
 .rvlog>ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px;font-size:14px;overflow-wrap:anywhere}
 @media(max-width:760px){details.hist table.noted thead{display:none}details.hist table.noted tr{display:block;padding:8px 16px;border-top:1px solid var(--line)}
@@ -1532,7 +1533,7 @@ color:#cfd8d2;max-width:150px}
 padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 .cb .cbc:hover{background:#ffffff22}.cb .cbc.ok{color:#8fd6b0;border-color:#8fd6b055}
 .body .cb pre{margin:0;border-radius:0}
-""" + code_css() + "\n"
+""" + issue_view.CSS + code_css() + "\n"
 
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
@@ -2448,7 +2449,24 @@ class Viewer:
         kind = self._link_kind(user, vault)
         props_d = data["properties"]
         props = self.props_html(props_d, kind)
-        rendered, toc = self.body_html(user, vault, data["body"], kind)
+        issue = issue_view.is_issue(props_d)
+        logs: dict[str, str] | None = None
+        top = ""
+        if issue:  # 요청·장애는 마지막 경과를 맨 위에, 경과부터 차례로
+            md, entries, logs = issue_view.split(data["body"])
+            rendered, toc = self.body_html(user, vault, md, kind)
+            ref, csrf = vault.ref_of(path), _csrf(request.cookies.get(COOKIE, ""))
+
+            def small(text: str) -> str:
+                return _mark_links(md_render(text), kind)
+
+            top = issue_view.card(props_d, entries, ref, csrf, small)
+            if entries is not None:
+                rendered = rendered.replace(f"<p>{issue_view.SLOT}</p>", issue_view.timeline(
+                    entries, ref, csrf, small, lambda w: "나" if w == user.username else self._display(w),
+                    lambda n: self._source_link(vault, n)), 1)
+        else:
+            rendered, toc = self.body_html(user, vault, data["body"], kind)
         status = str(props_d.get("status") or "")
         typ = str(props_d.get("type") or "")
         parts = path.split("/")
@@ -2495,11 +2513,15 @@ class Viewer:
         if origs:
             merged += (f'<details class="props"><summary>원본 보기 {len(origs)}</summary>' + "".join(
                 f'<p style="margin:0;padding:0 16px 12px"><a href="{note_url(vault, p)}">{html.escape(self._note_label(vault, p))}</a></p>' for p in origs) + "</details>")
+        props_html = (f'<details class="props"{"" if issue else " data-open-wide"}><summary>속성</summary><dl>{props}</dl></details>'
+                      if props else "")
+        notice = request.query_params.get("err", "")[:200]
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
-                f'<h1 class="title">{self.no_html(data.get("number"))}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{merged}{sens}'
-                + (f'<details class="props" data-open-wide><summary>속성</summary><dl>{props}</dl></details>'
-                   if props else "")
-                + f'<article class="body">{rendered}</article>{self._history_html(vault, path, kind)}</div>')
+                + (f'<p class="flash err">{html.escape(notice)}</p>' if issue and notice else "")
+                + f'<h1 class="title">{self.no_html(data.get("number"))}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{merged}{sens}'
+                + ("" if issue else props_html) + top
+                + f'<article class="body">{rendered}</article>{props_html if issue else ""}'
+                f'{self._history_html(vault, path, kind, logs)}</div>')
         metas = {p: (vault.index.get_meta(p) or {}) for p in bl[:50]}
         cards = [(note_url(vault, p), p.rsplit("/", 1)[-1].removesuffix(".md"),
                   KIND_KO.get(metas[p].get("type") or "", "") or FOLDER_KO.get(p.split("/", 1)[0], "")) for p in bl[:50]]
@@ -2535,6 +2557,44 @@ class Viewer:
                 + (backlinks or '<p class="empty">아직 없어요.</p>') + "</section></aside>"
                 '<script src="/notes/viewer.js" defer></script>')
 
+    def _display(self, who: str) -> str:
+        """사람 계정이면 화면 이름, 아니면 적힌 그대로(AI 앱 이름)."""
+        try:
+            u = self.r.accounts.get_user(who) if getattr(self.r, "accounts", None) else None
+        except Exception:  # noqa: BLE001 - 이름 표시는 계정 조회가 안 돼도 보여 준다
+            u = None
+        return u.display if u is not None and u.reviewer else who
+
+    def _source_link(self, vault, number: int) -> str:
+        """경과가 나온 자료(수집함 노트) 링크. 지워졌으면 빈 글."""
+        try:
+            p = vault.path_of_ref(str(number))
+        except NoteError:
+            return ""
+        orig = "?orig=1" if vault.merged_into(p) else ""  # 병합된 원본은 합친 노트로 넘어가지 않고 원문이 열리게
+        return f'<a href="{note_url(vault, p)}{orig}">{html.escape(p.rsplit("/", 1)[-1].removesuffix(".md"))}</a>'
+
+    async def progress(self, request: Request) -> Response:
+        """요청·장애 화면의 상태 버튼과 '직접 적기'."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes")
+        vault = self.r.vault_for(user)
+        form = await request.form()
+        back = "/notes"
+        try:
+            path = vault.path_of_ref(str(form.get("n", "")))
+            back = note_url(vault, path)
+            if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
+                raise NoteError("bad_request", "요청이 만료됐습니다. 다시 시도해 주세요.")
+            vault.update_task(Agent(user.username, "full"), task=path, state=str(form.get("state") or "") or None,
+                              memo=str(form.get("memo") or "")[:2000], via="노트 화면에서")
+        except NoteError as e:
+            return RedirectResponse(f"{back}?{urlencode({'err': e.message})}", status_code=303)
+        except Problems as e:
+            return RedirectResponse(f"{back}?{urlencode({'err': e.items[0].message})}", status_code=303)
+        return RedirectResponse(back, status_code=303)
+
     def _who_html(self, who: str, cache: dict[str, str]) -> str:
         """이력의 '누가': 사람 계정이면 👤 화면 이름, 아니면 🤖 AI 앱 이름."""
         if who not in cache:
@@ -2549,11 +2609,14 @@ class Viewer:
                 cache[who] = f'<span class="who ai" title="AI">🤖 {html.escape(who)}</span>'
         return cache[who]
 
-    def _history_html(self, vault, path: str, kind) -> str:
-        """노트 아래 '작성·수정 이력' 표. 서버가 git 기록에서 만든다(노트 본문에는 넣지 않는다)."""
+    def _history_html(self, vault, path: str, kind, logs: dict[str, str] | None = None) -> str:
+        """logs(요청·장애의 진행 기록)를 주면 무엇이 바뀌었는지도 함께 적는다.
+        노트 아래 '작성·수정 이력' 표. 서버가 git 기록에서 만든다(노트 본문에는 넣지 않는다)."""
         if path.startswith(PRIVATE + "/"):
             return ""
         rows = vault.history(path)
+        if logs:
+            rows = self._with_logs(rows, logs)
         if not rows:
             return ""
         cache: dict[str, str] = {}
@@ -2570,10 +2633,27 @@ class Viewer:
             when = f"{w[:10].replace('-', '.')} {w[11:16]}" if len(w) >= 16 else html.escape(w)
             trs.append(f'<tr><td class="hw">{when}</td><td>{who_html}</td><td class="hwhat">{html.escape(r["what"])}</td>'
                        + (f'<td class="hmemo">{self._history_note(r, kind)}</td>' if noted else "") + "</tr>")
-        return (f'<details class="props hist"><summary>작성·수정 이력 {len(rows)}</summary>'
+        return (f'<details class="props hist{" long" if logs is not None else ""}"><summary>작성·수정 이력 {len(rows)}</summary>'
                 f'<table{" class=noted" if noted else ""}><thead><tr><th>언제</th><th>누가</th><th>무엇</th>'
                 + ("<th>비고</th>" if noted else "") + "</tr></thead><tbody>"
                 + "".join(trs) + "</tbody></table></details>")
+
+    @staticmethod
+    def _with_logs(rows: list[dict], logs: dict[str, str]) -> list[dict]:
+        """진행 기록의 줄을 같은 시각의 이력에 붙인다. 짝이 없는 줄(오래됐거나 git 기록이 없는 것)은 따로 한 줄로."""
+        left = {k: issue_view.say_change(v, PROP_KO, TASK_VALUE_KO) for k, v in logs.items()}
+        out = []
+        for r in rows:
+            at = r["when"][:16].replace("T", " ")
+            key = next((k for k in left if k == f"{at}\t{r['account']}"), None)
+            if key and r["what"] in ("일정 바꿈", "경과 추가"):
+                more = left.pop(key)
+                r = {**r, "what": more if r["what"] == "일정 바꿈" else f"경과 추가; {more}"}
+            out.append(r)
+        for k, v in left.items():
+            at, who = k.split("\t", 1)
+            out.append({"when": at.replace(" ", "T"), "who": who, "what": v, "account": "", "commit": "", "note": "", "open": ""})
+        return sorted(out, key=lambda r: r["when"][:16], reverse=True)
 
     @staticmethod
     def _history_note(r: dict, kind) -> str:
@@ -3742,6 +3822,7 @@ class Viewer:
         server.custom_route("/notes/static/{name}", methods=["GET"], include_in_schema=False)(self.static_file)
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
         server.custom_route("/notes/again", methods=["GET", "POST"], include_in_schema=False)(self.again)
+        server.custom_route("/notes/progress", methods=["POST"], include_in_schema=False)(self.progress)
         server.custom_route("/notes/tidy", methods=["GET", "POST"], include_in_schema=False)(self.tidy)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
         server.custom_route("/notes/settings/avatar", methods=["POST"], include_in_schema=False)(self.avatar_save)

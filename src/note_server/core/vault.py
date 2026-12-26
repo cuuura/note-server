@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from . import progress
 from .actors import AI_OLD, SYSTEM_ACTORS, actor_of, stamp, what_of
 from .checks import check_note, check_title, note_too_large
 from .errors import NoteError, Problems
@@ -30,6 +31,7 @@ from .numbers import is_key, number_ref, numbered, read_number, title_key, with_
 from .reviews import REVIEW_DIR, Entry, ReviewLog, close, cut_section, parse_section, pending, reply_text
 from .reviews import SECTION as REVIEW_SECTION
 from .risky import risky_commands
+from .sametask import OpenTask, cause_hint, same_task_hint
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .area_requests import RequestStore
 from .areas import PERSONAL, AreaSettings, AreaView
@@ -1446,7 +1448,39 @@ class Vault:
                 if tasks:
                     out["tasks"] = tasks
                     out["version"] = version_hash(full.read_bytes())
-            self._add_link_hints(out, out["title"], _parse(self._resolve(out["path"])[1].read_bytes(), out["path"]))
+            made = _parse(self._resolve(out["path"])[1].read_bytes(), out["path"])
+            self._add_link_hints(out, out["title"], made)
+            if strict:  # AI가 쓸 때만: 같은 일을 두 노트로 나누지 않게 알린다
+                same = same_task_hint(out["title"], made, self._open_tasks(skip=out["path"])) + cause_hint(made)
+                if same:
+                    out["link_hints"] = same + out.get("link_hints", [])
+        return out
+
+    def _open_tasks(self, skip: str = "") -> list[OpenTask]:
+        """끝나지 않은 일정(같은 일 알림의 후보)."""
+        out = []
+        for m in self.index.list(type="task"):
+            if m["path"] == skip:
+                continue
+            try:
+                note = _parse(self._resolve(m["path"])[1].read_bytes(), m["path"])
+            except (NoteError, OSError):
+                continue
+            pr = note.properties
+            if pr.get("state") == "done":
+                continue
+            out.append(OpenTask(m["path"], m["title"], m["number"], str(pr.get("state") or "todo"), str(_fmt(pr.get("due")) or ""),
+                                link_targets(pr.get("customer")), link_targets(pr.get("project")), note))
+        return out
+
+    def _inbox_numbers(self, names: list[str]) -> list[int]:
+        """수집함 노트 이름 → 번호(경과에 적는 '자료')."""
+        out = []
+        for name in names:
+            rel = self.index.path_of(name)
+            n = (self.index.get_meta(rel) or {}).get("number") if rel and rel.startswith(INBOX + "/") else None
+            if n:
+                out.append(n)
         return out
 
     def _add_link_hints(self, out: dict[str, Any], title: str, note: Note) -> None:
@@ -1557,6 +1591,9 @@ class Vault:
             "created": now.date().isoformat(), "updated": now.isoformat(timespec="seconds"),
         })
         secs = dict(sections or {})
+        if props.get("form") == "issue" and str(secs.get(progress.SECTION) or "").strip():
+            secs[progress.SECTION] = progress.sign_all(secs[progress.SECTION], agent.actor,
+                                                       self._inbox_numbers(link_targets(props.get("source"))))
         order = [x.name for x in template.sections] if template else spec.required_sections
         sec_list = [Section(n, secs.pop(n)) for n in order if n in secs]
         sec_list += [Section(n, c) for n, c in secs.items()]
@@ -2120,6 +2157,7 @@ class Vault:
         owner: str | None = None,
         remind: str | None = None,
         memo: str = "",
+        via: str = "",
         extra: dict[str, Any] | None = None,
         base_hash: str | None = None,
         sections: dict[str, str | None] | None = None,
@@ -2130,7 +2168,8 @@ class Vault:
         extra: 그 밖의 일정 값(priority, category, related, links, internal_due, condition, done_check,
         due_basis, estimated, project, customer). project·customer·related는 링크 괄호 없이 줘도 된다.
         sections: 고쳐 쓸 본문 항목 {이름: 고친 뒤 내용 전체}(null이면 지움). '진행 기록'은 서버가 쓴다.
-        요청·장애(form=issue)의 memo는 '경과' 맨 위에 날짜와 함께 들어간다.
+        요청·장애(form=issue)의 memo는 '경과' 맨 위에 날짜·작성자·자료(inbox)와 함께 들어가고, 기한이 바뀌면 그 문장도 들어간다.
+        via: 어디서 바꿨는지(예: "일정 페이지에서"). '진행 기록'에만 남긴다.
         base_hash를 주면 그사이 다른 곳에서 바뀌었을 때 거부한다(웹 편집 화면)."""
         agent.require("draft")
         changes = {k: v for k, v in (("state", state), ("date", date), ("end", end), ("due", due), ("owner", owner),
@@ -2207,17 +2246,28 @@ class Vault:
                 else:
                     note.sections.append(Section(name, str(text).strip()))
             note_ = memo.strip()
-            if note_ and note.properties.get("form") == "issue":
+            issue = note.properties.get("form") == "issue"
+            logged = ""
+            if issue:
                 # 요청·장애의 경과는 최근 것이 위로 온다
-                entry = f"- {now.month}월 {now.day}일: {note_}"
-                sec = note.section("경과")
-                if sec:
-                    sec.content = (entry + "\n" + sec.content.strip()).strip()
-                else:
-                    log = next((i for i, x in enumerate(note.sections) if x.name in ("완료 조건", "진행 기록")), len(note.sections))
-                    note.sections.insert(log, Section("경과", entry))
-                note_ = ""
+                key = "due" if "due" in changes else "date"
+                moved = progress.due_sentence(before.get(key), note.properties.get(key),
+                                              "기한" if key == "due" else "날짜") if key in changes else ""
+                entries = [progress.line(now.date(), note_, agent.actor, self._inbox_numbers(names))] if note_ else []
+                if moved:
+                    entries.append(progress.line(now.date(), moved, agent.actor))
+                if entries:
+                    entry = "\n".join(entries)
+                    sec = note.section(progress.SECTION)
+                    if sec:
+                        sec.content = (entry + "\n" + sec.content.strip()).strip()
+                    else:
+                        at = next((i for i, x in enumerate(note.sections) if x.name in ("완료 조건", "진행 기록")), len(note.sections))
+                        note.sections.insert(at, Section(progress.SECTION, entry))
+                logged, note_ = (" 경과" if note_ else ""), ""
             what = "; ".join(x for x in (desc, "고쳐 씀: " + ", ".join(sections) if sections else "", note_) if x)
+            if via.strip() and not memo.strip():
+                what = "; ".join(x for x in (what, via.strip()) if x)
             if what:
                 line = f"- {now.strftime('%Y-%m-%d %H:%M')} {agent.name}: {what}"
                 sec = note.section("진행 기록")
@@ -2227,7 +2277,7 @@ class Vault:
                     note.sections.append(Section("진행 기록", line))
             note.properties["updated"] = now.isoformat(timespec="seconds")
             self._validate(note)
-            version = self._write(rel, full, note.render(), agent, f"update_task: {rel}")
+            version = self._write(rel, full, note.render(), agent, f"update_task{logged}: {rel}")
             out = {"ok": True, "path": rel, "version": version,
                    "properties": {k: _fmt(note.properties.get(k))
                                   for k in ("state", "date", "end", "due", "owner", "remind", *changes)
@@ -2270,10 +2320,10 @@ class Vault:
         except ValueError as e:
             raise NoteError("bad_request", str(e)) from None
         for path, new in moved:
-            self.update_task(agent, task=path, extra={"category": new}, memo="구분 이름 변경")
+            self.update_task(agent, task=path, extra={"category": new}, via="구분 이름 변경")
         return {"ok": True, "categories": saved, "renamed_tasks": len(moved)}
 
-    def postpone_task(self, agent: Agent, *, task: str, days: int, memo: str = "") -> dict[str, Any]:
+    def postpone_task(self, agent: Agent, *, task: str, days: int, memo: str = "", via: str = "") -> dict[str, Any]:
         """일정을 미룬다. 기준(기한, 없으면 시작)이 이미 지났으면 오늘부터 센다.
         시작·끝·기한을 같은 만큼 옮기고 시각은 그대로 둔다."""
         if not 1 <= days <= 366:
@@ -2298,8 +2348,7 @@ class Vault:
                 moved[k] = (datetime.fromisoformat(w) + shift).strftime("%Y-%m-%dT%H:%M")
             else:
                 moved[k] = (w + shift).isoformat()
-        note = memo.strip() or f"{days}일 미룸"
-        return self.update_task(agent, task=rel, memo=note, **moved)
+        return self.update_task(agent, task=rel, memo=memo, via=via.strip() or f"{days}일 미룸", **moved)
 
     def _sync_meeting_checkbox(self, task: Note, title: str, done: bool) -> str | None:
         """일정을 뽑아낸 회의록 줄이 체크박스면 완료 여부를 맞춘다. 잠금 안에서 부른다."""
