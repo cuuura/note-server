@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import jwt
@@ -66,6 +66,9 @@ def test_quiet_and_snooze_helpers():
     assert snooze_until("60", now) == now + timedelta(hours=1)
     assert snooze_until("2h", now) == now + timedelta(hours=2)
     assert snooze_until("tomorrow", now) == datetime(2026, 12, 17, 9, 0, tzinfo=TZ)
+    thu = datetime(2026, 12, 31, 18, 0, tzinfo=TZ)  # 다음 날은 신정, 그다음은 주말
+    assert snooze_until("tomorrow", thu, rest={date(2027, 1, 1): "신정"}) == datetime(2027, 1, 4, 9, 0, tzinfo=TZ)
+    assert snooze_until("tomorrow", thu) == datetime(2027, 1, 1, 9, 0, tzinfo=TZ)
 
 
 def test_run_once_quiet_hold_then_summary_and_snooze(vault, full, tmp_path):

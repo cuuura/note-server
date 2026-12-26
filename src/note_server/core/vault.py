@@ -37,8 +37,8 @@ from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .area_requests import RequestStore
 from .areas import PERSONAL, AreaSettings, AreaView
 from .areas import build as build_areas
-from .daylist import POSTPONED_MIN, postponed_count
-from .schedule_settings import ScheduleSettings, holidays_between
+from .daylist import POSTPONED_MIN, postponed_count, postponed_to
+from .schedule_settings import ScheduleSettings, holiday_map, holidays_between
 from .space_profile import SpaceProfile
 from .templates import Template, TemplateSet, check_new
 from .schedule import (
@@ -2605,8 +2605,23 @@ class Vault(AskMixin):
             self.update_task(agent, task=path, extra={"category": new}, via="구분 이름 변경")
         return {"ok": True, "categories": saved, "renamed_tasks": len(moved)}
 
+    def rest_days(self, path: str, start: date_type) -> dict[date_type, str] | None:
+        """그 일정의 날짜를 정할 때 피할 공휴일(start부터 석 달). 쉬는 날을 피하지 않는 개인 일정이면 None."""
+        view = self.areas()
+        area = view.area_of(path)
+        if area and view.root_of(area) == PERSONAL:
+            return None
+        return holiday_map(self.sched.country, start, start + timedelta(days=92))
+
+    def postpone_day(self, path: str, *, due: date_type | None, start: date_type | None, days: int) -> date_type:
+        """그만큼 미루면 옮겨 갈 날(기한, 없으면 시작 날짜)."""
+        today = self._now().date()
+        base = max(due or start, today)
+        return postponed_to(due=due, start=start, today=today, days=days,
+                            holidays=self.rest_days(path, base + timedelta(days=days)))
+
     def postpone_task(self, agent: Agent, *, task: str, days: int, memo: str = "", via: str = "") -> dict[str, Any]:
-        """일정을 미룬다. 기준(기한, 없으면 시작)이 이미 지났으면 오늘부터 센다.
+        """일정을 미룬다. 기준(기한, 없으면 시작)이 이미 지났으면 오늘부터 센다. 업무는 쉬는 날을 피해 다음 근무일로.
         시작·끝·기한을 같은 만큼 옮기고 시각은 그대로 둔다."""
         if not 1 <= days <= 366:
             raise NoteError("bad_request", "미룰 날 수는 1~366입니다.")
@@ -2615,11 +2630,10 @@ class Vault(AskMixin):
         pr = _parse(full.read_bytes(), rel).properties
         if pr.get("type") != "task":
             raise NoteError("not_task", "일정(task) 노트가 아닙니다.")
-        anchor = day_of(pr.get("due")) or day_of(pr.get("date"))
-        if anchor is None:
+        due, start = day_of(pr.get("due")), day_of(pr.get("date"))
+        if not due and not start:
             raise NoteError("bad_date", "미룰 날짜가 없습니다.")
-        today = self._now().date()
-        shift = timedelta(days=(max(anchor, today) + timedelta(days=days) - anchor).days)
+        shift = self.postpone_day(rel, due=due, start=start, days=days) - (due or start)
         moved: dict[str, str] = {}
         for k in DATE_PROPS:
             v = pr.get(k)

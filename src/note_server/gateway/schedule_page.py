@@ -29,6 +29,7 @@ from .viewer import _json_attr
 STATE_KO = {"todo": "할 일", "doing": "진행 중", "hold": "보류", "done": "끝남"}
 ACTIONS = {"done": "완료", "doing": "진행 중", "todo": "할 일로", "hold": "보류",
            "later1": "하루 미룸", "later7": "일주일 미룸"}
+LATER = {"later1": 1, "later7": 7}  # 미룰 날 수. 업무는 쉬는 날에 걸리면 다음 근무일로 간다
 VIEWS = {"month": "월간", "week": "주간", "day": "일간", "board": "칸반"}
 PERIODS = {"w1": "1주", "m1": "한 달", "m3": "3달", "all": "전체"}  # 칸반에 앞으로 언제 일정까지 보일지
 PERIOD = "m1"
@@ -187,7 +188,7 @@ class SchedulePage:
             keys = ["todo"]
         if edit:
             keys = [a for a in keys if a not in ("done", "todo") or (a == "todo" and st != "done")]
-        btns = "".join(f'<button class="{"pri" if a == "done" else "gh"}" name="action" value="{a}">{ACTIONS[a]}</button>'
+        btns = "".join(f'<button class="{"pri" if a == "done" else "gh"}" name="action" value="{a}">{ACTIONS[a]}{self._to(it, a)}</button>'
                        for a in keys)
         if edit:
             btns += f'<a href="/schedule/edit?{ref_q(self._vault, it["path"])}&amp;back={quote(back)}">편집</a>'
@@ -195,6 +196,13 @@ class SchedulePage:
         if compact:
             return f'<details class="mv"><summary aria-label="옮기기·미루기">⋯</summary>{form}</details>'
         return form
+
+    def _to(self, it: dict, action: str) -> str:
+        """미룸 버튼에 붙일, 옮겨 갈 날짜."""
+        if action not in LATER:
+            return ""
+        d = self._vault.postpone_day(it["path"], due=_d(it.get("due")), start=_d(it.get("date")), days=LATER[action])
+        return f' <i class="to">{_md(d.isoformat())}</i>'
 
     def _link(self, it: dict) -> str:
         return note_url(self._vault, it["path"])
@@ -575,9 +583,10 @@ class SchedulePage:
         try:
             if action in ("done", "doing", "todo", "hold"):
                 r = vault.update_task(who, task=path, state=action, via="일정 페이지에서")
-            elif action in ("later1", "later7"):
-                days = 1 if action == "later1" else 7
-                r = vault.postpone_task(who, task=path, days=days, via=f"일정 페이지에서 {days}일 미룸")
+            elif action in LATER:
+                r = vault.postpone_task(who, task=path, days=LATER[action], via=f"일정 페이지에서 {ACTIONS[action]}")
+                to = r["properties"].get("due") or r["properties"].get("date")
+                return f"{flash_ref(vault, r['path'])}: {ACTIONS[action]} → {_md(str(to))}"
             else:
                 return "!알 수 없는 동작입니다."
         except NoteError as e:
