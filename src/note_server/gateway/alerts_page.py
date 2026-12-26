@@ -17,7 +17,7 @@ import json
 import re
 import time
 from datetime import datetime
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -26,19 +26,11 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from ..core.errors import NoteError
 from ..core.vault import Agent
 from ..push import PushStore, quiet_window, send_test_message, snooze_until
+from .accounts import device_label
 from .review import COOKIE, ReviewApp, _csrf
 
 NOW_HOURS = 24  # 이보다 오래된 안 읽은 알림은 '놓친 알림'
 STATUS_KO = {"held": "조용한 시간", "held_sent": "조용한 시간", "none": "받을 기기 없음", "failed": "보내기 실패"}
-
-
-def device_label(ua: str) -> str:
-    ua = ua or ""
-    os_ = next((n for k, n in (("iPhone", "아이폰"), ("iPad", "아이패드"), ("Android", "안드로이드"),
-                                ("Windows", "Windows"), ("Mac OS", "Mac"), ("Linux", "Linux")) if k in ua), "기기")
-    br = next((n for k, n in (("Edg/", "Edge"), ("SamsungBrowser", "삼성 인터넷"), ("Firefox", "Firefox"),
-                               ("Chrome", "Chrome"), ("Safari", "Safari")) if k in ua), "브라우저")
-    return f"{os_} · {br}"
 
 
 def _code_ko(code: int) -> str:
@@ -137,6 +129,35 @@ class AlertsPage:
                 '<button class="gh" name="action" value="quiet">저장</button></div>'
                 '<p class="tiny">이 시간에는 알림을 보내지 않고 알림함에만 쌓아 두었다가, 끝나면 한 번에 묶어 보내요.</p></form>')
 
+    def _logins(self, rows: list[dict], csrf: str, now: float) -> str:
+        """안 읽은 로그인 알림(새 기기·새 AI 앱). 맨 위에 보인다."""
+        if not rows:
+            return ""
+        cards = "".join(
+            f'<div class="card alert unread"><div class="row"><b>{html.escape(a["title"])}</b>'
+            f'<span class="pills"><span class="tiny">{_when(a["created"], now, self.tz)}</span></span></div>'
+            f'<div class="sm">{html.escape(a["body"])}</div>'
+            f'<form method="post" action="/alerts" class="acts"><input type="hidden" name="csrf" value="{csrf}">'
+            f'<input type="hidden" name="id" value="{a["id"]}">'
+            '<button class="pri" name="action" value="read">내가 했어요</button>'
+            '<button class="gh" name="action" value="notme">내가 아니에요</button></form></div>' for a in rows)
+        return f'<section class="ablk" id="logins"><h2>로그인 알림</h2>{cards}</section>'
+
+    def _not_me(self, user, a: dict, sid: str) -> tuple[str, str]:
+        """'내가 아니에요': 그 기기나 AI 앱을 바로 끊고 비밀번호 바꾸기로 보낸다."""
+        _, kind, key = a["key"].split("|", 2)
+        acc = self.r.accounts
+        if kind == "dev":
+            if key == acc.device_key(sid):
+                return "!지금 쓰고 있는 이 기기예요. 다른 기기에서 눌러 주세요.", ""
+            acc.drop_device(user.username, key)
+            self.store.drop_device(user.username, key)
+        else:
+            acc.drop_app(user.username, key)
+        self.store.mark_read(self.space(user), alert_id=a["id"])
+        q = urlencode({"at": "security", "pw": "1", "ok": "연결을 끊었어요. 이제 비밀번호를 바꿔 주세요."})
+        return "", f"/notes/settings?{q}#security"
+
     async def index(self, request: Request) -> Response:
         user = self.r._user(request)
         if not user:
@@ -152,7 +173,7 @@ class AlertsPage:
                 notice = '<p class="flash err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
             else:
                 # 푸시 발송·볼트 쓰기는 기기마다 최대 20초 걸릴 수 있어 이벤트 루프를 막지 않게 따로 돌린다
-                msg, go = await run_in_threadpool(self._act, user, form)
+                msg, go = await run_in_threadpool(self._act, user, form, sid)
                 if go:
                     return RedirectResponse(go, status_code=303)
                 if not msg.startswith("!"):
@@ -163,7 +184,9 @@ class AlertsPage:
 
         now = time.time()
         self.tz = self.r.vault_for(user).tz
-        rows = self.store.alerts(space)
+        every = self.store.alerts(space, username=user.username)
+        logins = [a for a in every if a["kind"] == "login" and a["read_at"] is None]
+        rows = [a for a in every if a["kind"] != "login"]
         unread = [a for a in rows if a["read_at"] is None]
         fresh = [a for a in unread if a["status"] not in ("held", "held_sent") and now - a["created"] < NOW_HOURS * 3600]
         missed = [a for a in unread if a not in fresh]
@@ -183,10 +206,11 @@ class AlertsPage:
                 f'<div class="card"><div class="row"><b>{html.escape(s["title"])}</b>'
                 f'<span class="tiny">{_when(s["until"], now, self.tz)}에 다시</span></div></div>' for s in snoozed)
         readall = (f'<form method="post" action="/alerts"><input type="hidden" name="csrf" value="{csrf}">'
-                   '<button class="gh" name="action" value="read_all">모두 확인</button></form>') if unread else ""
-        head = (f'<div class="shead"><div class="st"><h1>알림</h1><span class="sum">안 읽은 알림 {len(unread)}건</span>'
+                   '<button class="gh" name="action" value="read_all">모두 확인</button></form>') if unread or logins else ""
+        head = (f'<div class="shead"><div class="st"><h1>알림</h1><span class="sum">안 읽은 알림 {len(unread) + len(logins)}건</span>'
                 f'</div>{readall}</div>')
         main = (f'<div class="inner alerts">{head}{notice}'
+                + self._logins(logins, csrf, now)
                 + '<section class="ablk" id="check"><h2>확인 대기<span id="cksum"></span></h2><div id="ckbox"><p class="none">불러오는 중…</p></div></section>'
                 # 수집 컨테이너(/collect)가 그 공간의 처리 상황을 HTML 조각으로 준다
                 + '<section class="ablk" id="put"><h2>넣기 처리</h2><div id="cstat"><p class="none">불러오는 중…</p></div></section>'
@@ -203,11 +227,11 @@ class AlertsPage:
                 '<script src="/notes/push.js" defer></script><script src="/collect/status.js" defer></script>')
         return self.r.ui(request, user, "알림", main, tab="alerts")
 
-    def _act(self, user, form) -> tuple[str, str]:
+    def _act(self, user, form, sid: str = "") -> tuple[str, str]:
         space = self.space(user)
         action = str(form.get("action", ""))
         if action == "read_all":
-            n = self.store.mark_read(space)
+            n = self.store.mark_read(space, username=user.username)
             return f"{n}건 확인", ""
         if action == "quiet":
             vals = {"quiet": "on" if form.get("quiet") == "on" else "off"}
@@ -235,9 +259,11 @@ class AlertsPage:
             aid = int(str(form.get("id", "")))
         except ValueError:
             return "!알 수 없는 알림입니다.", ""
-        a = next((x for x in self.store.alerts(space, 500) if x["id"] == aid), None)
+        a = next((x for x in self.store.alerts(space, 500, user.username) if x["id"] == aid), None)
         if a is None:
             return "!지난 알림입니다.", ""
+        if action == "notme" and a["kind"] == "login":
+            return self._not_me(user, a, sid)
         if action == "read":
             self.store.mark_read(space, task=a["task"]) if a["task"] else self.store.mark_read(space, alert_id=aid)
             return "확인", ""
@@ -269,7 +295,8 @@ class AlertsPage:
                 n = self.store.unsubscribe(endpoint=str(sub.get("endpoint") or data.get("endpoint") or ""))
                 return JSONResponse({"ok": True, "removed": n})
             sid_ = self.store.subscribe(self.space(user), user.username, sub,
-                                        device_label(request.headers.get("user-agent", "")))
+                                        device_label(request.headers.get("user-agent", "")),
+                                        device=self.r.accounts.device_key(sid))
         except (ValueError, AttributeError) as e:
             return JSONResponse({"error": str(e) or "bad"}, status_code=400)
         return JSONResponse({"ok": True, "id": sid_})

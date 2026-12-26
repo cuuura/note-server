@@ -23,7 +23,8 @@ from ..core.risky import risky_commands
 from ..core.spaces import Spaces
 from ..core.templates import TYPE_LABELS
 from ..core.vault import Vault
-from .accounts import DEVICE_COOKIE, Accounts, User, client_ip, set_device_cookie
+from .accounts import DEVICE_COOKIE, Accounts, User, client_ip
+from .logins import open_session
 from .links import note_url, ref_q, target
 from .obsidian_md import render as md_render
 
@@ -179,6 +180,18 @@ def login_page(where: str, action: str, *, error: str = "", status: int = 200, n
                       "노트 보기 · 승인 · 일정 · 수집이 같은 계정을 써요", status, script=bool(passkey))
 
 
+def new_password_page(token: str, *, error: str = "", status: int = 200, next_: str = "") -> HTMLResponse:
+    """관리자가 정해 준 비밀번호로 처음 들어온 회원: 새 비밀번호를 정해야 로그인된다(수집 컨테이너도 창구로 보낸다)."""
+    form = f"""<form method="post" action="/review/login"><input type="hidden" name="next" value="{html.escape(next_)}">
+<input type="hidden" name="newpw" value="{html.escape(token)}">
+<label for="p">새 비밀번호</label><input id="p" name="password" type="password" autocomplete="new-password" minlength="12" required autofocus>
+<p class="hint">12자 이상</p>
+<label for="p2">새 비밀번호 확인</label><input id="p2" name="password2" type="password" autocomplete="new-password" minlength="12" required>
+<button>정하고 시작하기</button></form>"""
+    return _auth_card("새 비밀번호", "받은 비밀번호 대신 쓸 새 비밀번호를 정해 주세요", error, form,
+                      "앞으로 노트 화면과 AI 앱 연결에 이 비밀번호를 써요. 10분 안에 정해 주세요", status)
+
+
 def setup_page(*, error: str = "", username: str = "", status: int = 200) -> HTMLResponse:
     """새로 설치한 서버에 계정이 하나도 없을 때: 처음 들어온 사람이 관리자 계정을 만든다."""
     form = f"""<form method="post" action="/setup">
@@ -204,6 +217,7 @@ class ReviewApp:
 
         self.rp = rp_of(public_url)  # (rp_id, origin) 패스키를 쓸 수 있는 주소일 때만
         self.shell = None  # 노트 보기(Viewer)가 자기를 넣는다. 사람 화면이 모두 같은 틀을 쓴다.
+        self.logins = None  # 새 기기·새 AI 앱 알림(LoginAlerts). mcp_app이 넣는다
         self.push = None  # 알림함(AlertsPage)이 넣는다. 화면 틀의 알림 배지에 쓴다.
 
     def ui(self, request: Request, user, title: str, main: str, *, tab: str, status: int = 200,
@@ -242,10 +256,7 @@ class ReviewApp:
         return self.set_session(RedirectResponse(nxt, status_code=303), request, user)
 
     def set_session(self, r: Response, request: Request, user: User) -> Response:
-        sid = self.accounts.new_session(user.username)
-        r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure, samesite="lax")
-        set_device_cookie(r, self.accounts, request, user.username, self.secure)
-        return r
+        return open_session(r, request, self.accounts, user, cookie=COOKIE, secure=self.secure, alerts=self.logins)
 
     def _check_csrf(self, sid: str, form) -> bool:
         return hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid))
@@ -590,7 +601,18 @@ class ReviewApp:
         nxt = str(form.get("next", "/review"))
         nxt = nxt if nxt in NEXT_PAGES else "/review"
         ip, dev = client_ip(request), request.cookies.get(DEVICE_COOKIE, "")
-        mfa = str(form.get("mfa", ""))
+        mfa, newpw = str(form.get("mfa", "")), str(form.get("newpw", ""))
+        if newpw:  # 마지막 단계: 임시 비밀번호를 본인 것으로 바꾼다
+            pw = str(form.get("password", ""))
+            if pw != str(form.get("password2", "")):
+                return new_password_page(newpw, error="두 비밀번호가 달라요.", status=400, next_=nxt)
+            try:
+                user = self.accounts.finish_new_password(newpw, pw)
+            except ValueError as e:
+                return new_password_page(newpw, error=str(e), status=400, next_=nxt)
+            if not user or not user.reviewer:
+                return self._login_page("시간이 지났어요. 받은 비밀번호로 다시 로그인해 주세요.", 401, nxt)
+            return self.start_session(request, user, nxt)
         if mfa:  # 2단계: 인증 앱 코드
             user, why = self.accounts.finish_mfa(mfa, "web", str(form.get("code", "")), ip, dev)
             if why == "expired":
@@ -609,6 +631,8 @@ class ReviewApp:
             msg = ("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
                    else "아이디나 비밀번호가 맞지 않거나, 검토 권한이 없는 계정입니다.")
             return self._login_page(msg, 401, nxt)
+        if user.must_change:
+            return new_password_page(self.accounts.begin_new_password(user.username), next_=nxt)
         return self.start_session(request, user, nxt)
 
     async def setup(self, request: Request) -> Response:
@@ -628,10 +652,7 @@ class ReviewApp:
             return setup_page(error=str(e), username=name, status=400)
         if not made:  # 그 사이 다른 사람이 먼저 만들었다
             return RedirectResponse("/notes", status_code=303)
-        sid = self.accounts.new_session(name)
-        r = RedirectResponse("/admin", status_code=303)
-        r.set_cookie(COOKIE, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure, samesite="lax")
-        return r
+        return self.start_session(request, self.accounts.get_user(name), "/admin")
 
     async def logout(self, request: Request) -> Response:
         sid = request.cookies.get(COOKIE, "")

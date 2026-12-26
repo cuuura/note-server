@@ -240,7 +240,7 @@ class AdminPage:
                 raise ValueError("등급을 골라 주세요.")
             space = self._resolve_space(str(form.get("space", "")), name)
             self.acc.add_user(name, pw, grade, reviewer=person, space=space,
-                              admin=person and form.get("admin") == "1")
+                              admin=person and form.get("admin") == "1", temporary=person)
         except ValueError as e:
             return self._back(err=str(e))
         dav = self.acc.set_dav(name) if person and form.get("webdav") == "1" else ""
@@ -254,7 +254,9 @@ class AdminPage:
                  if pw or dav else ""]
         if pw:
             parts.append(f'<div class="box"><h3>로그인 비밀번호</h3><div class="secret">{html.escape(pw)}</div>'
-                         + ("<p class=\"tiny\">노트 화면 로그인과 AI 앱(MCP) 연결에 같이 써요.</p>" if u.reviewer else
+                         + ("<p class=\"tiny\">노트 화면에 처음 로그인할 때 본인이 새 비밀번호를 정해요. AI 앱(MCP)은 그다음 새 비밀번호로 연결해요.</p>"
+                            if u.must_change else
+                            "<p class=\"tiny\">노트 화면 로그인과 AI 앱(MCP) 연결에 같이 써요.</p>" if u.reviewer else
                             "<p class=\"tiny\">AI 앱에서 MCP를 연결할 때 나오는 로그인 화면에 이 아이디와 비밀번호를 넣어요.</p>")
                          + "</div>")
         if dav:
@@ -333,7 +335,7 @@ class AdminPage:
 <select name="space" aria-label="공간" style="margin-top:10px">{self._space_options(self._space(u))}</select>
 <button class="go">옮기기</button></form>"""
         pw = f"""<form method="post" action="/admin/user" class="form box">{hid}<input type="hidden" name="action" value="password">
-<h3>비밀번호 재설정</h3><p class="tiny">바꾸면 연결된 앱과 로그인이 모두 끊겨요.</p>
+<h3>비밀번호 재설정</h3><p class="tiny">바꾸면 연결된 앱과 로그인이 모두 끊겨요.{"" if me_self or not u.reviewer else " 회원은 다음 로그인 때 새 비밀번호를 직접 정해요."}</p>
 <label for="pw">새 비밀번호 <small>비우면 만들어서 한 번 보여 줘요</small></label>
 <input id="pw" name="password" type="password" minlength="12" autocomplete="new-password">
 <button class="go">비밀번호 바꾸기</button></form>"""
@@ -532,7 +534,7 @@ class AdminPage:
                 pw = str(form.get("password", ""))
                 generated = not pw
                 pw = pw or _new_password()
-                self.acc.set_password(name, pw)
+                self.acc.set_password(name, pw, temporary=u.reviewer and name != me.username)
                 if not generated:
                     return self._back(ok="비밀번호를 바꾸고 연결을 모두 끊었어요.", u=name)
                 return self._done(request, me, self.acc.get_user(name), f"비밀번호를 바꿨어요: {name}", pw)

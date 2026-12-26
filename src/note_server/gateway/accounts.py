@@ -80,6 +80,20 @@ create table if not exists passkeys (
   created real not null,
   last_used real
 );
+create table if not exists sessions (
+  token_hash text primary key,
+  device text not null,
+  label text not null,
+  created real not null,
+  last real not null
+);
+create table if not exists app_links (
+  username text not null references users(username) on delete cascade,
+  client_id text not null,
+  created real not null,
+  last real not null,
+  primary key (username, client_id)
+);
 """
 
 USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
@@ -96,6 +110,8 @@ SECRET_MINUTES = {1: "1분", 5: "5분", 15: "15분", 30: "30분", 60: "1시간",
 SECRET_DEFAULT = 15
 DEVICE_COOKIE = "note_dev"
 DEVICE_TTL = 90 * 24 * 3600
+NEW_PW_TTL = 600  # 임시 비밀번호로 들어온 회원이 새 비밀번호를 정하는 시간
+TOUCH_EVERY = 60  # 마지막으로 쓴 시각을 이 간격(초)보다 자주 적지 않는다
 
 
 def _public_ip(ip: str) -> bool:
@@ -109,10 +125,21 @@ def client_ip(request) -> str:
     return request.client.host if getattr(request, "client", None) else ""
 
 
-def set_device_cookie(response, accounts: "Accounts", request, username: str, secure: bool) -> None:
+def device_label(ua: str) -> str:
+    """브라우저가 밝힌 이름으로 만든 기기 이름. 예: Windows · Chrome."""
+    ua = ua or ""
+    os_ = next((n for k, n in (("iPhone", "아이폰"), ("iPad", "아이패드"), ("Android", "안드로이드"),
+                                ("Windows", "Windows"), ("Mac OS", "Mac"), ("Linux", "Linux")) if k in ua), "기기")
+    br = next((n for k, n in (("Edg/", "Edge"), ("SamsungBrowser", "삼성 인터넷"), ("Firefox", "Firefox"),
+                               ("Chrome", "Chrome"), ("Safari", "Safari")) if k in ua), "브라우저")
+    return f"{os_} · {br}"
+
+
+def set_device_cookie(response, accounts: "Accounts", request, username: str, secure: bool) -> str:
     """로그인에 성공한 기기를 기억한다. 남이 이 아이디를 잠가도 이 기기는 로그인할 수 있다."""
     tok = accounts.device_token(username, request.cookies.get(DEVICE_COOKIE, ""))
     response.set_cookie(DEVICE_COOKIE, tok, max_age=DEVICE_TTL, path="/", httponly=True, secure=secure, samesite="lax")
+    return tok
 
 
 def _h(s: str) -> str:
@@ -162,6 +189,8 @@ class User:
     totp_web: bool = True  # 웹 화면에 비밀번호로 로그인할 때도 TOTP를 묻는다(본인이 끌 수 있다)
     secret_lock: str = ""  # 비밀 노트를 열 때 다시 물을 방법(SECRET_METHODS를 쉼표로, 하나만 통과하면 된다). 비면 묻지 않는다
     secret_minutes: int = SECRET_DEFAULT  # 비밀 노트 인증을 유지하는 시간(SECRET_MINUTES 중 하나)
+    must_change: bool = False  # 관리자가 정해 준 임시 비밀번호: 웹에 처음 로그인할 때 본인이 새로 정한다
+    pw_changed: float = 0.0  # 비밀번호를 마지막으로 바꾼 때(모르면 0)
 
     @property
     def display(self) -> str:
@@ -178,6 +207,7 @@ class Accounts:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._lock = threading.Lock()
+        self._touched: dict[str, float] = {}  # 마지막 사용 시각을 적은 때(메모리에만)
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.execute("pragma foreign_keys = on")
         self.db.executescript(SCHEMA)
@@ -205,7 +235,8 @@ class Accounts:
             self.db.execute("alter table users add column totp_recovery text not null default '[]'")
             self.db.execute("alter table users add column webauthn_id text")
         for col, decl in (("secret_lock", "text not null default ''"),  # 비밀 노트 열 때 인증(기본 꺼짐)
-                          ("secret_minutes", f"integer not null default {SECRET_DEFAULT}")):
+                          ("secret_minutes", f"integer not null default {SECRET_DEFAULT}"),
+                          ("must_change", "integer not null default 0"), ("pw_changed", "real")):
             if col in cols:
                 continue
             try:
@@ -224,7 +255,8 @@ class Accounts:
 
     # --- 계정 ---
     def add_user(self, username: str, password: str, grade: str, agent: str | None = None,
-                 reviewer: bool = False, space: str = "", admin: bool = False) -> None:
+                 reviewer: bool = False, space: str = "", admin: bool = False, temporary: bool = False) -> None:
+        """temporary면 웹에 처음 로그인할 때 본인이 새 비밀번호를 정해야 한다."""
         if not USERNAME.match(username or ""):
             raise ValueError("아이디는 영문 소문자·숫자·.·-·_ 로 2~32자, 첫 글자는 영문 소문자나 숫자입니다.")
         if grade not in GRADES:
@@ -233,10 +265,10 @@ class Accounts:
             raise ValueError("비밀번호는 12자 이상이어야 합니다.")
         if self.get_user(username):
             raise ValueError(f"이미 있는 계정입니다: {username}")
-        self._x("insert into users (username, pw_hash, grade, agent, created, disabled, reviewer, space) "
-                "values (?,?,?,?,?,0,?,?)",
+        self._x("insert into users (username, pw_hash, grade, agent, created, disabled, reviewer, space, must_change) "
+                "values (?,?,?,?,?,0,?,?,?)",
                 (username, hash_password(password), grade, agent or username, time.time(), int(reviewer or admin),
-                 space))
+                 space, int(temporary)))
         if admin:
             self._x("update users set admin=1 where username=?", (username,))
 
@@ -316,13 +348,43 @@ class Accounts:
     def revoke_app_tokens(self, username: str) -> None:
         """MCP로 연결한 앱의 토큰만 끊는다(화면 로그인은 그대로)."""
         self._x("delete from tokens where username=? and kind in ('access','refresh')", (username,))
+        self._x("delete from codes where json_extract(data, '$.subject')=?", (username,))
+        self._x("delete from app_links where username=?", (username,))
 
-    def set_password(self, username: str, password: str) -> None:
+    def set_password(self, username: str, password: str, temporary: bool = False) -> None:
+        """비밀번호를 정하고 모든 연결을 끊는다. temporary면 다음 웹 로그인 때 본인이 새로 정해야 한다."""
+        self._store_password(username, password, temporary)
+        self.revoke_user_tokens(username)
+
+    def _store_password(self, username: str, password: str, temporary: bool) -> None:
         if len(password) < 12:
             raise ValueError("비밀번호는 12자 이상이어야 합니다.")
         self._require(username)
-        self._x("update users set pw_hash=? where username=?", (hash_password(password), username))
-        self.revoke_user_tokens(username)
+        self._x("update users set pw_hash=?, must_change=?, pw_changed=? where username=?",
+                (hash_password(password), int(temporary), time.time(), username))
+
+    def change_password(self, username: str, password: str, sid: str = "", device: str = "") -> None:
+        """본인이 바꾼다. 지금 쓰는 로그인(sid)과 기기만 남기고 다른 기기와 AI 앱은 끊는다."""
+        r = self._x("select pw_hash from users where username=?", (username,))
+        if r and check_password(password, r[0][0]):
+            raise ValueError("지금 비밀번호와 다른 비밀번호를 넣어 주세요.")
+        self._store_password(username, password, False)
+        self.revoke_user_tokens(username, keep=(sid, "secret:" + sid, device) if sid else ())
+
+    # 임시 비밀번호로 들어온 회원: 새 비밀번호를 정하기 전에는 로그인(세션)을 주지 않는다
+    def begin_new_password(self, username: str) -> str:
+        tok = secrets.token_urlsafe(32)
+        self.save_token(tok, "newpw", "web", username, [], None, time.time() + NEW_PW_TTL, None)
+        return tok
+
+    def finish_new_password(self, token: str, password: str) -> User | None:
+        """새 비밀번호를 정한 계정. 표가 만료됐으면 None."""
+        d = self.load_token(token, "newpw") if token else None
+        u = self.get_user(d["username"]) if d else None
+        if not u or u.disabled:
+            return None
+        self.change_password(u.username, password)  # 표도 같이 지워진다
+        return self.get_user(u.username)
 
     def set_grade(self, username: str, grade: str) -> None:
         if grade not in GRADES:
@@ -336,13 +398,13 @@ class Accounts:
         self._x("delete from users where username=?", (username,))
 
     _COLS = ("username, grade, agent, disabled, reviewer, space, admin, created, mcp_grade, avatar_ver, nickname, "
-             "totp_secret is not null, totp_web, secret_lock, secret_minutes")
+             "totp_secret is not null, totp_web, secret_lock, secret_minutes, must_change, pw_changed")
 
     @staticmethod
     def _row(r: tuple) -> User:
         return User(r[0], r[1], r[2], bool(r[3]), bool(r[4]), r[5] or "", bool(r[6]), r[7] or 0.0, r[8] or "draft",
                     r[9] or 0, r[10] or "", bool(r[11]), bool(r[12]), r[13] or "",
-                    r[14] or SECRET_DEFAULT)
+                    r[14] or SECRET_DEFAULT, bool(r[15]), r[16] or 0.0)
 
     def get_user(self, username: str) -> User | None:
         r = self._x(f"select {self._COLS} from users where username=?", (username,))
@@ -488,15 +550,110 @@ class Accounts:
         return tok
 
     # --- 승인 화면 세션 ---
-    def new_session(self, username: str, ttl: int = SESSION_TTL) -> str:
-        sid = secrets.token_urlsafe(32)
-        self.save_token(sid, "session", "review", username, [], None, time.time() + ttl, None)
+    def new_session(self, username: str, ttl: int = SESSION_TTL, label: str = "", device: str = "") -> str:
+        """device는 기기 쿠키 값. 같은 기기의 로그인을 한 줄로 묶고 함께 끊는 데 쓴다."""
+        sid, now = secrets.token_urlsafe(32), time.time()
+        self.save_token(sid, "session", "review", username, [], None, now + ttl, None)
+        self._x("delete from sessions where token_hash not in (select token_hash from tokens where kind='session')")
+        self._x("insert into sessions values (?,?,?,?,?)", (_h(sid), _h(device) if device else _h(sid), label, now, now))
         return sid
 
     def session_user(self, sid: str) -> User | None:
         d = self.load_token(sid, "session") if sid else None
         u = self.get_user(d["username"]) if d else None
-        return u if u and u.reviewer and not u.disabled else None
+        if not u or not u.reviewer or u.disabled:
+            return None
+        if self._due("s:" + _h(sid)):
+            self._x("update sessions set last=? where token_hash=?", (time.time(), _h(sid)))
+        return u
+
+    def _due(self, key: str) -> bool:
+        """마지막 사용 시각을 다시 적을 때가 됐나. 요청마다 쓰지 않게 한다."""
+        now = time.time()
+        if now - self._touched.get(key, 0) < TOUCH_EVERY:
+            return False
+        if len(self._touched) > 1000:
+            self._touched.clear()
+        self._touched[key] = now
+        return True
+
+    # --- 로그인한 기기와 AI 앱 목록 ---
+    def knows_device(self, username: str, device: str) -> bool:
+        d = self.load_token(device, "device") if device else None
+        return bool(d and d["username"] == username)
+
+    def has_devices(self, username: str) -> bool:
+        return bool(self._x("select 1 from tokens where username=? and kind='device' and expires > ? limit 1",
+                            (username, time.time())))
+
+    def device_key(self, sid: str) -> str:
+        """이 로그인이 속한 기기의 열쇠(목록에서 '지금 이 기기'를 고를 때)."""
+        r = self._x("select device from sessions where token_hash=?", (_h(sid),))
+        return r[0][0] if r else _h(sid)
+
+    def devices(self, username: str) -> list[dict]:
+        """로그인이 살아 있는 기기. 같은 기기의 로그인은 하나로 묶고, 최근에 쓴 것부터."""
+        out: dict[str, dict] = {}
+        for h, dev, label, created, last in self._x(
+                "select t.token_hash, s.device, s.label, s.created, s.last from tokens t "
+                "left join sessions s on s.token_hash=t.token_hash "
+                "where t.username=? and t.kind='session' and (t.expires is null or t.expires > ?) "
+                "order by s.last desc", (username, time.time())):
+            d = out.setdefault(dev or h, {"key": dev or h, "label": label or "", "created": created or 0.0,
+                                          "last": last or 0.0})
+            d["created"] = max(d["created"], created or 0.0)
+        return list(out.values())
+
+    def drop_device(self, username: str, key: str) -> bool:
+        """기기 하나의 로그인을 모두 끊고, 아는 기기에서도 뺀다. key는 devices()의 key."""
+        hit = any(d["key"] == key for d in self.devices(username))
+        self._x("delete from tokens where username=? and kind='session' and (token_hash=? or token_hash in "
+                "(select token_hash from sessions where device=?))", (username, key, key))
+        self._x("delete from tokens where username=? and kind='device' and token_hash=?", (username, key))
+        return hit
+
+    def apps(self, username: str) -> list[dict]:
+        """이 계정으로 연결된 AI 앱(MCP). 최근에 쓴 것부터. created·last는 모르면 0."""
+        rows = self._x("select t.client_id, max(l.created), max(l.last), c.info from tokens t "
+                       "left join app_links l on l.username=t.username and l.client_id=t.client_id "
+                       "left join clients c on c.client_id=t.client_id "
+                       "where t.username=? and t.kind in ('access','refresh') and (t.expires is null or t.expires > ?) "
+                       "group by t.client_id", (username, time.time()))
+        out = [{"id": cid, "name": self._app_name(info), "created": created or 0.0, "last": last or 0.0}
+               for cid, created, last, info in rows]
+        return sorted(out, key=lambda a: -a["last"])
+
+    @staticmethod
+    def _app_name(info: str | None) -> str:
+        name = (json.loads(info).get("client_name") if info else "") or ""
+        return " ".join(str(name).split())[:40] or "이름 없는 앱"
+
+    def app_name(self, client_id: str) -> str:
+        r = self._x("select info from clients where client_id=?", (client_id,))
+        return self._app_name(r[0][0] if r else None)
+
+    def link_app(self, username: str, client_id: str) -> bool:
+        """AI 앱이 로그인해 연결됐다. 처음 보는 연결이면 True."""
+        known = bool(self._x("select 1 from app_links where username=? and client_id=?", (username, client_id))
+                     or self._x("select 1 from tokens where username=? and client_id=? and kind in ('access','refresh')",
+                                (username, client_id)))
+        now = time.time()
+        self._x("insert into app_links values (?,?,?,?) on conflict(username, client_id) do update set last=excluded.last",
+                (username, client_id, now, now))
+        return not known
+
+    def touch_app(self, username: str, client_id: str) -> None:
+        if self._due(f"a:{username}|{client_id}"):  # 이 기능 전에 연결한 앱은 연결한 날을 모른다(0)
+            self._x("insert into app_links values (?,?,0,?) on conflict(username, client_id) do update set last=excluded.last",
+                    (username, client_id, time.time()))
+
+    def drop_app(self, username: str, client_id: str) -> bool:
+        hit = any(a["id"] == client_id for a in self.apps(username))
+        self._x("delete from tokens where username=? and client_id=? and kind in ('access','refresh')", (username, client_id))
+        self._x("delete from codes where json_extract(data, '$.subject')=? and json_extract(data, '$.client_id')=?",
+                (username, client_id))
+        self._x("delete from app_links where username=? and client_id=?", (username, client_id))
+        return hit
 
     # --- 2단계 인증: TOTP(인증 앱 6자리) ---
     MFA_TTL = 300  # 비밀번호 단계를 지나고 코드를 넣기까지
@@ -766,5 +923,10 @@ class Accounts:
         if r and r[0][0]:
             self._x("delete from tokens where token_hash=?", (r[0][0],))
 
-    def revoke_user_tokens(self, username: str) -> None:
-        self._x("delete from tokens where username=?", (username,))
+    def revoke_user_tokens(self, username: str, keep: tuple[str, ...] = ()) -> None:
+        """이 계정의 로그인·기기·AI 앱을 모두 끊는다. keep에 든 토큰만 남긴다."""
+        hashes = [_h(k) for k in keep if k]
+        self._x(f"delete from tokens where username=? and token_hash not in ({','.join('?' * len(hashes))})",
+                (username, *hashes))
+        self._x("delete from codes where json_extract(data, '$.subject')=?", (username,))
+        self._x("delete from app_links where username=?", (username,))

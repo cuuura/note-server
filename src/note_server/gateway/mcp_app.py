@@ -121,7 +121,10 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         from .schedule_page import SchedulePage
         from .viewer import Viewer
 
+        from .logins import LoginAlerts
+
         review = ReviewApp(spaces, accounts, settings.public_url)
+        review.logins = provider.logins = LoginAlerts(push, spaces.default, settings.tz)
         review.mount(server)
         from .passkey import PasskeyApp
         from .secret_lock import SecretLock

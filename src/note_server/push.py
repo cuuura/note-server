@@ -144,6 +144,11 @@ class PushStore:
         create table if not exists prefs (space text not null, k text not null, v text not null,
             primary key (space, k));
         """)
+        try:  # 구독한 기기(로그인 기기의 열쇠). 기기를 끊을 때 푸시도 같이 끊는다
+            self.db.execute("alter table subs add column device text not null default ''")
+        except sqlite3.OperationalError as e:  # 이미 있거나 다른 컨테이너가 먼저 넣었다
+            if "duplicate column" not in str(e):
+                raise
         self.db.commit()
 
     def _x(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
@@ -191,17 +196,18 @@ class PushStore:
         return data if data.get("x", 0) >= time.time() else None
 
     # --- 구독 ---
-    def subscribe(self, space: str, username: str, sub: dict[str, Any], label: str = "") -> int:
+    def subscribe(self, space: str, username: str, sub: dict[str, Any], label: str = "",
+                  device: str = "") -> int:
         endpoint = str(sub.get("endpoint") or "")
         keys = sub.get("keys") or {}
         p256dh, auth = str(keys.get("p256dh") or ""), str(keys.get("auth") or "")
         if not endpoint.startswith("https://") or not p256dh or not auth:
             raise ValueError("구독 정보가 올바르지 않습니다.")
         unb64u(p256dh), unb64u(auth)  # 형식 확인
-        self._x("insert into subs (space, username, endpoint, p256dh, auth, label, created) values (?,?,?,?,?,?,?) "
+        self._x("insert into subs (space, username, endpoint, p256dh, auth, label, created, device) values (?,?,?,?,?,?,?,?) "
                 "on conflict(endpoint) do update set space=excluded.space, username=excluded.username, "
-                "p256dh=excluded.p256dh, auth=excluded.auth, label=excluded.label, fails=0",
-                (space, username, endpoint, p256dh, auth, label[:80], time.time()))
+                "p256dh=excluded.p256dh, auth=excluded.auth, label=excluded.label, device=excluded.device, fails=0",
+                (space, username, endpoint, p256dh, auth, label[:80], time.time(), device))
         return self._x("select id from subs where endpoint=?", (endpoint,)).fetchone()["id"]
 
     def subs(self, space: str | None = None, username: str | None = None) -> list[Sub]:
@@ -219,6 +225,14 @@ class PushStore:
         if endpoint:
             return self._x("delete from subs where endpoint=?", (endpoint,)).rowcount
         return self._x("delete from subs where id=? and username=?", (sub_id, username)).rowcount
+
+    def drop_device(self, username: str, device: str) -> int:
+        """끊은 기기로 알림이 계속 가지 않게 한다."""
+        return self._x("delete from subs where username=? and device=? and device!=''", (username, device)).rowcount
+
+    def keep_device(self, username: str, device: str) -> int:
+        """이 기기 말고 끊은 기기들의 구독을 지운다. 어느 기기인지 모르는 옛 구독은 둔다."""
+        return self._x("delete from subs where username=? and device!=? and device!=''", (username, device)).rowcount
 
     # --- 보내기 ---
     def _vapid_header(self, endpoint: str) -> str:
@@ -279,14 +293,19 @@ class PushStore:
         self._x("delete from alerts where space=? and id not in "
                 "(select id from alerts where space=? order by created desc limit ?)", (space, space, MAX_ROWS))
 
-    def alerts(self, space: str, limit: int = 200) -> list[dict[str, Any]]:
-        return [dict(r) for r in self._x("select * from alerts where space=? order by created desc limit ?",
-                                         (space, limit))]
+    # 로그인 알림(kind='login')은 공간이 아니라 본인 것이다. key가 '아이디|'로 시작하는 사람에게만 보인다.
+    _MINE = "(kind!='login' or substr(key, 1, length(?)+1)=?||'|')"
 
-    def unread(self, space: str) -> int:
-        return self._x("select count(*) n from alerts where space=? and read_at is null", (space,)).fetchone()["n"]
+    def alerts(self, space: str, limit: int = 200, username: str = "") -> list[dict[str, Any]]:
+        return [dict(r) for r in self._x(f"select * from alerts where space=? and {self._MINE} "
+                                         "order by created desc limit ?", (space, username, username, limit))]
 
-    def mark_read(self, space: str, *, alert_id: int | None = None, task: str | None = None) -> int:
+    def unread(self, space: str, username: str = "") -> int:
+        return self._x(f"select count(*) n from alerts where space=? and read_at is null and {self._MINE}",
+                       (space, username, username)).fetchone()["n"]
+
+    def mark_read(self, space: str, *, alert_id: int | None = None, task: str | None = None,
+                  username: str = "") -> int:
         now = time.time()
         if alert_id is not None:
             return self._x("update alerts set read_at=? where space=? and id=? and read_at is null",
@@ -294,7 +313,8 @@ class PushStore:
         if task is not None:
             return self._x("update alerts set read_at=? where space=? and task=? and read_at is null",
                            (now, space, task)).rowcount
-        return self._x("update alerts set read_at=? where space=? and read_at is null", (now, space)).rowcount
+        return self._x(f"update alerts set read_at=? where space=? and read_at is null and {self._MINE}",
+                       (now, space, username, username)).rowcount
 
     def held(self, space: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self._x("select * from alerts where space=? and status='held' order by created",

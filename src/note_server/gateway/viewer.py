@@ -2173,7 +2173,7 @@ class Viewer:
         badge = f'<span class="badge">{drafts}</span>' if drafts else ""
         push = getattr(self.r, "push", None)
         try:
-            unread = push.unread(user.space or self.r.spaces.default) if push else 0
+            unread = push.unread(user.space or self.r.spaces.default, user.username) if push else 0
         except Exception:  # noqa: BLE001
             unread = 0
         try:  # 확인을 기다리는 수집물도 챙길 일이다
@@ -3582,10 +3582,11 @@ class Viewer:
                 f'<label for="nick">닉네임</label><input id="nick" name="nickname" value="{e(user.nickname)}" maxlength="20" '
                 f'placeholder="{e(user.username)}"><button class="pri">저장</button></form>'
                 '<p class="tiny">화면에 보이는 이름이에요. 비워 두면 아이디가 보여요. 로그인은 계속 아이디로 해요.</p></section>')
-        from .security_page import security_box
+        from .security_page import connections_box, security_box
 
         sec = security_box(self.r, request, user, notice if qp.get("at") == "security" else "")
-        if qp.get("at") in ("profile", "security"):
+        sec += connections_box(self.r, request, user, notice if qp.get("at") == "connections" else "")
+        if qp.get("at") in ("profile", "security", "connections"):
             notice = ""
         main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}{sec}
 <section class="setbox sched-set" id="areas"><h2>영역</h2><p class="lead">노트·일정을 개인/업무와 그 아래 소속·주제로 나눠요.</p>

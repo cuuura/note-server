@@ -454,8 +454,10 @@ class IntakeApp(SecretWorkshop, CheckDesk):
 
     async def login(self, request: Request) -> Response:
         form = await request.form()
-        from ..gateway.accounts import DEVICE_COOKIE, client_ip, set_device_cookie
-        from ..gateway.review import totp_page
+        from ..gateway.accounts import DEVICE_COOKIE, client_ip
+        from ..gateway.logins import LoginAlerts, open_session
+        from ..gateway.review import new_password_page, totp_page
+        from ..push import PushStore
 
         ip, dev = client_ip(request), request.cookies.get(DEVICE_COOKIE, "")
         mfa = str(form.get("mfa", ""))
@@ -475,13 +477,14 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         if not user or not user.reviewer:
             return self._login("로그인 실패가 많아 10분 동안 잠겼습니다." if why == "locked"
                                else "아이디나 비밀번호가 맞지 않거나, 수집 권한이 없는 계정입니다.", 401)
-        sid = self.accounts.new_session(user.username)
+        if user.must_change:  # 새 비밀번호는 창구(/review/login)가 받고 여기로 돌려보낸다
+            return new_password_page(self.accounts.begin_new_password(user.username), next_="/collect")
         r = RedirectResponse("/collect", status_code=303)
-        # 노트 보기·승인·일정과 같은 로그인으로 둔다(같은 계정 파일의 세션)
-        r.set_cookie(SHARED, sid, max_age=12 * 3600, path="/", httponly=True, secure=self.secure, samesite="lax")
         r.delete_cookie(COOKIE, path="/collect")
-        set_device_cookie(r, self.accounts, request, user.username, self.secure)
-        return r
+        # 노트 보기·승인·일정과 같은 로그인으로 둔다(같은 계정 파일의 세션). 알림 파일도 창구와 같은 것
+        s = self.settings
+        return open_session(r, request, self.accounts, user, cookie=SHARED, secure=self.secure,
+                            alerts=LoginAlerts(PushStore(s.push_path, s.public_url), s.default_space, s.tz))
 
     async def logout(self, request: Request) -> Response:
         sid = _sid(self.accounts, request)

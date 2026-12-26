@@ -57,6 +57,7 @@ class LocalOAuthProvider:
     def __init__(self, accounts: Accounts, public_url: str):
         self.accounts = accounts
         self.public_url = public_url.rstrip("/")
+        self.logins = None  # 새 AI 앱 알림(LoginAlerts). mcp_app이 넣는다
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         info = self.accounts.load_client(client_id)
@@ -85,6 +86,9 @@ class LocalOAuthProvider:
 
     async def exchange_authorization_code(self, client, authorization_code: AuthorizationCode) -> OAuthToken:
         self.accounts.drop_code(authorization_code.code)
+        user = self.accounts.get_user(authorization_code.subject or "")
+        if user and self.accounts.link_app(user.username, client.client_id) and user.reviewer and self.logins:
+            self.logins.app(user, client.client_id, self.accounts.app_name(client.client_id))
         return self._issue(client.client_id, authorization_code.subject or "", authorization_code.scopes,
                            authorization_code.resource)
 
@@ -105,6 +109,7 @@ class LocalOAuthProvider:
         d = self.accounts.load_token(token, "access")
         if not d or not self._active(d["username"]):
             return None
+        self.accounts.touch_app(d["username"], d["client_id"])
         return AccessToken(token=token, client_id=d["client_id"], scopes=d["scopes"],
                            expires_at=int(d["expires"]) if d["expires"] else None,
                            resource=d["resource"], subject=d["username"])
@@ -149,6 +154,9 @@ class LocalOAuthProvider:
                 return self._page(pid, msg, status=401)
             if self.accounts.needs_totp(user, mcp=True):
                 return self._page(pid, "", mfa=self.accounts.begin_mfa(user.username, f"mcp:{pid}"))
+        if user.must_change:  # 임시 비밀번호로는 AI 앱을 연결하지 않는다
+            return self._page(pid, f"먼저 {self.public_url}/notes 에 로그인해 새 비밀번호를 정한 뒤, "
+                              "여기에 새 비밀번호를 넣어 주세요.", status=403)
         code = secrets.token_urlsafe(32)
         self.accounts.save_code(code, {
             "scopes": params.get("scopes") or [],
