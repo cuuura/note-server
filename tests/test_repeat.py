@@ -100,7 +100,7 @@ def test_done_makes_next_and_undo_takes_it_back(vault, full, clock):
     q = nxt["properties"]
     assert (q["state"], q["priority"], q["owner"], q["due_basis"]) == ("todo", "high", "나", "rule")
     assert str(q["internal_due"]) == "2027-02-23" and "completed" not in q and "2월 보고서를 낸다" in nxt["body"]
-    assert q["related"] == ["[[1월 보고서 제출]]"] and props(vault, r["path"])["repeat_next"] == n["number"]
+    assert q["related"] == ["[[1월 보고서 제출]] 바로 앞 회차"] and props(vault, r["path"])["repeat_next"] == n["number"]
     # 다시 '끝남'을 눌러도 하나만
     assert "next" not in vault.update_task(full, task=r["path"], state="done")
     # 되돌리면 손대지 않은 다음 회차는 휴지통으로, 다시 끝내면 다시 만든다

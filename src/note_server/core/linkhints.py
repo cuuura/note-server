@@ -7,13 +7,18 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .graph_check import suggest
 from .note import Note, body_links, code_spans, link_targets
+from .relate import reason_of
 from .schema import CONCEPTS, LOGS, NOTES
 
 MAX_RELATED = 3
+MAX_CANDIDATES = 5
+HOW_TO_RELATE = (f"후보를 읽어 보고 정말 관련 있는 것만 related에 최대 {MAX_RELATED}개, 링크 뒤에 이유를 40자 안팎으로 붙여 넣으세요"
+                 "(예: \"[[노트 이름]] 같은 원인. 그때 고친 방법 참고\"). 억지로 잇지 마세요.")
 # 다른 내용 노트와 이어 볼 종류
 LINKED_TYPES = {"howto", "troubleshooting", "decision", "reference", "meeting", "log"}
 PEOPLE_TYPES = LINKED_TYPES | {"task", "project", "talk", "interview", "diary", "lesson"}
@@ -66,9 +71,11 @@ def _related(title: str, note: Note, rows: list[NoteRow], texts: dict[str, dict]
 
 
 def link_hints(title: str, note: Note, rows: list[NoteRow], texts: dict[str, dict],
-               incoming: list[str] = ()) -> list[dict]:
+               incoming: list[str] = (), alike: Callable[[set[str]], list[tuple[str, str]]] | None = None,
+               new: bool = False) -> list[dict]:
     """texts: Index.texts(). 제목·본문을 견줘 관련 노트 후보를 찾는 데만 쓴다.
-    incoming: 이 노트를 가리키는 노트 경로. 저쪽에서 이미 이었으면 이어진 것으로 친다."""
+    incoming: 이 노트를 가리키는 노트 경로. 저쪽에서 이미 이었으면 이어진 것으로 친다.
+    alike: 경로들을 주면 그 가운데 뜻이 비슷한 노트와 그 대목을 준다(core.semantic). new: AI가 방금 만든 노트."""
     pr = note.properties
     ntype = pr.get("type")
     if ntype == "hub":
@@ -98,15 +105,29 @@ def link_hints(title: str, note: Note, rows: list[NoteRow], texts: dict[str, dic
     def ref(r: NoteRow) -> dict:
         return {"number": r.number, "title": r.title, "summary": r.summary[:120]}
 
+    def candidates() -> list[dict]:
+        pool = {r.path: r for r in rows if r.folder in CANDIDATE_FOLDERS and r.status != "outdated" and r.path not in skip}
+        near = [(pool[p], f"뜻이 비슷한 대목: {text[:120]}") for p, text in (alike(set(pool)) if alike else [])]
+        have = {r.path for r, _ in near}
+        near += [(r, why) for r, why in _related(title, note, rows, texts, skip) if r.path not in have]
+        return [{**ref(r), "why": why} for r, why in near[:MAX_CANDIDATES]]
+
+    if ntype == "task" and new and alike and not link_targets(pr.get("related")):
+        if cand := candidates():
+            hints.append({"code": "maybe_related", "message": "뜻이 비슷한 지식 노트나 기록이 있습니다.", "fix": HOW_TO_RELATE,
+                          "candidates": cand})
+    bare = [t for x in (pr["related"] if isinstance(pr.get("related"), list) else [pr.get("related")])
+            for t in link_targets(x)[:1] if not reason_of(str(x))]
+    if bare:
+        hints.append({"code": "no_reason", "message": f"왜 이었는지 이유가 없는 관련 노트: {', '.join(bare)}",
+                      "fix": "related 항목에서 링크 뒤에 이유를 짧게 쓰세요. 예: \"[[노트 이름]] 같은 원인. 그때 고친 방법 참고\""})
     if ntype in LINKED_TYPES:
         content = [r for r in rows if (r.path in linked or r.path in incoming) and r.folder in CANDIDATE_FOLDERS]
         if not content:
-            cand = _related(title, note, rows, texts, skip)
             hints.append({
                 "code": "no_related", "message": "소속(허브·고객사·프로젝트) 말고 이어진 지식 노트나 기록이 없습니다.",
-                "fix": f"후보와 search 결과를 읽어 보고, 정말 관련 있으면 related에 최대 {MAX_RELATED}개 넣고 본문에 이유를 "
-                       "한 줄 쓰세요. 없으면 억지로 잇지 말고 보고에 '관련 노트 없음'이라고 적으세요.",
-                "candidates": [{**ref(r), "why": why} for r, why in cand],
+                "fix": HOW_TO_RELATE + " 없으면 보고에 '관련 노트 없음'이라고 적으세요.",
+                "candidates": candidates(),
             })
         if len(link_targets(pr.get("related"))) > MAX_RELATED:
             hints.append({"code": "many_related", "message": f"related가 {MAX_RELATED}개를 넘습니다.",

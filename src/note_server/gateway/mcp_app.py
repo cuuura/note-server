@@ -417,7 +417,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         remind는 알림(휴대폰 웹앱·브라우저 푸시) 시점: 비우면 기본(시각 있는 일정은 30분 전, 기한은 전날 저녁),
         '2h'·'1d'처럼 기준 시각 전 간격(쉼표로 여럿), 'none'이면 알림 안 함. 사용자가 말할 때만 준다.
         선택 값: priority(low·normal·high·urgent = 낮음·일반·중요·매우 중요), category(업무 구분: list_categories의
-        이름만), related(관련 노트 이름 목록: 기존 노트), follows(앞선 일: 이 일이 이어받은 일정의 이름이나
+        이름만), related(관련 기존 노트 목록: "[[노트 이름]] 이은 이유 한 줄", 3개까지), follows(앞선 일: 이 일이 이어받은 일정의 이름이나
         "#63" 목록. 남은 일을 새 기한으로 만들거나 끝난 일이 다시 생겼을 때), links(웹 주소 목록, 'https://…' 또는 '[이름](https://…)', 10개까지),
         internal_due(내부 취합 마감 날짜), condition(마감 조건), done_check(완료 확인 문구),
         due_basis(user=사용자 지정, source=원문 명시, rule=반복 규칙, unknown=출처 미확인), estimated(기한을 추정했으면 true).
@@ -439,7 +439,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         if links:
             props["links"] = list(links)
         if related:
-            props["related"] = [x if x.startswith("[[") else f"[[{x}]]" for x in related]
+            props["related"] = [x if x.lstrip().startswith("[[") else f"[[{x}]]" for x in related]
         if follows:
             props["follows"] = list(follows)
         for k, v in (("project", project), ("customer", customer), ("source", source), ("area", area)):

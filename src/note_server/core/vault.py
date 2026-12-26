@@ -25,6 +25,7 @@ from .asks import ASK_DIR, AskMixin, AskStore, words_of
 from .checks import check_note, check_title, note_too_large
 from .errors import NoteError, Problems
 from .index import Hit, Index
+from .relate import LINK_FILE, LinkStore, RelateMixin, cut_between, items_of
 from .semantic import Meaning
 from .linkhints import link_hints
 from .note import Note, Section, body_links, link_targets, version_hash
@@ -74,6 +75,7 @@ from .schema import (
 GRADES = ("read", "draft", "full")
 TRASH_DIR = ".note-server/trash"
 TRASH_DAYS = 30
+ALIKE = 0.6  # 저장할 때 관련 노트 후보로 줄 만큼 뜻이 비슷한 점수
 MERGED_FLAG = ".note-server/inbox-merged"  # 예전 정리됨을 병합됨으로 나눴는지
 
 
@@ -155,7 +157,7 @@ def _normalize_dates(props: dict[str, Any]) -> None:
             pass
 
 
-class Vault(AskMixin):
+class Vault(AskMixin, RelateMixin):
     def __init__(
         self,
         root: Path,
@@ -192,6 +194,7 @@ class Vault(AskMixin):
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
         self.reviews = ReviewLog(self.root / REVIEW_DIR)  # 검토 의견과 반영 내용(본문 밖)
+        self.links = LinkStore(self.root / LINK_FILE)  # 누가 이었는지, 사람이 끊은 연결
         self.asks = AskStore(self.root / ASK_DIR)  # AI 보정: AI가 헷갈려서 묻는 곳(본문 밖)
         self._asks_cache: tuple[Any, dict[str, list]] = (None, {})
         self.profile = SpaceProfile(self.root)  # 공간 설정: 필터 정책·작성 요령
@@ -941,6 +944,11 @@ class Vault(AskMixin):
             text, n = self.link_secrets(text)
             if n:
                 message += f" (비밀 값 {n}곳을 비밀 노트 링크로)"
+        relate = None
+        if "\nrelated:" in text and rel.endswith(".md"):
+            relate = (read_number(text), self._related_in(full.read_text(encoding="utf-8")) if full.exists() else None,
+                      self._related_in(text))
+            self.check_cuts(*relate, agent)
         full.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=full.parent, prefix=".tmp-", suffix=".md")
         try:
@@ -951,9 +959,18 @@ class Vault(AskMixin):
             Path(tmp).unlink(missing_ok=True)
             raise
         self.index.update(rel)
+        if relate:
+            self._note_links(*relate, agent)
         if self.git:
             self._commit(rel, agent, message, actor=trail or actor)
         return version_hash(text.encode("utf-8"))
+
+    @staticmethod
+    def _related_in(text: str) -> Any:
+        try:
+            return Note.parse(text).properties.get("related")
+        except ValueError:
+            return None
 
     @staticmethod
     def _trailer(message: str, actor: str | None) -> str:
@@ -1640,7 +1657,7 @@ class Vault(AskMixin):
             if agent.via or strict or asks:  # AI가 쓴 노트만. 사람이 웹에서 만든 것은 묻지 않는다
                 self.add_asks(out, out["path"], asks)
                 self.unsure_hint(out, link_targets(made.properties.get("source")), bool(asks))
-            self._add_link_hints(out, out["title"], made)
+            self._add_link_hints(out, out["title"], made, new=strict)
             if strict:  # AI가 쓸 때만: 같은 일을 두 노트로 나누지 않게 알린다
                 tasks = self._near_tasks(skip=out["path"])
                 same = same_task_hint(out["title"], made, tasks) + cause_hint(made)
@@ -1731,9 +1748,17 @@ class Vault(AskMixin):
                 out.append(n)
         return out
 
-    def _add_link_hints(self, out: dict[str, Any], title: str, note: Note) -> None:
-        """연결 규칙에서 빠진 것을 결과에 붙인다. 저장은 막지 않는다."""
-        hints = link_hints(title, note, self.index.note_rows(), self.index.texts(), self._backlinks(title))
+    def _add_link_hints(self, out: dict[str, Any], title: str, note: Note, new: bool = False) -> None:
+        """연결 규칙에서 빠진 것을 결과에 붙인다. 저장은 막지 않는다. new면 AI가 방금 만든 노트."""
+        def alike(paths: set[str]) -> list[tuple[str, str]]:
+            """뜻이 비슷한 노트와 그 대목. 사람이 끊은 짝은 빼고."""
+            d, number = self.links.load(), note.properties.get("number")
+            pool = {p for p in paths if not cut_between(d, number, (self.index.get_meta(p) or {}).get("number"))}
+            text = f"{title}. {note.properties.get('summary') or note.lead or note.body}"
+            return [(n.path, n.piece.text) for n in self.meaning.near(text, pool) if n.score >= ALIKE]
+
+        hints = link_hints(title, note, self.index.note_rows(), self.index.texts(), self._backlinks(title),
+                           alike=alike, new=new)
         if hints:
             out["link_hints"] = hints
 
@@ -2594,6 +2619,8 @@ class Vault(AskMixin):
                                   for k in ("state", "date", "end", "due", "owner", "remind", *changes)
                                   if note.properties.get(k) not in (None, "")}}
             self._merged(out, names, rel, agent)
+            if "related" in changes:
+                self._add_link_hints(out, PurePosixPath(rel).stem, note)
             if agent.via or unsure is not None:
                 self.add_asks(out, rel, asks, replace=unsure == [])
                 self.unsure_hint(out, names, unsure is not None)
@@ -2672,9 +2699,9 @@ class Vault(AskMixin):
         if rule.check:
             props["estimated"] = True
         # 지난 회차들은 잇지 않고 바로 앞 회차만 잇는다
-        rest = [t for t in link_targets(pr.get("related"))
+        rest = [x for x in items_of(pr.get("related")) for t in link_targets(x)[:1]
                 if (p := self.index.path_of(t)) and (self.index.get_meta(p) or {}).get("type") != "task"]
-        props["related"] = [f"[[{t}]]" for t in [title, *rest]]
+        props["related"] = [f"[[{title}]] 바로 앞 회차", *rest]
         sections = {s.name: retitle(s.content, rule, old, new, same_month=True) for s in note.sections
                     if s.name in REPEAT_SECTIONS and s.content.strip()}
         name = next_title(title, rule, old, new)
@@ -3049,6 +3076,8 @@ class Vault(AskMixin):
                     n.properties.pop(k, None)
                 else:
                     n.properties[k] = v
+            self.check_cuts(n.properties.get("number"), _parse(data, rel).properties.get("related"),
+                            n.properties.get("related"), agent)
             self._add_sources(n, names, before)
             self._validate(n)
             after = n.render()

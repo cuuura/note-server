@@ -43,6 +43,7 @@ from ..core.errors import NoteError, Problems
 from ..core.note import body_links, link_targets
 from ..core.numbers import title_key
 from ..core.repeat import rule_ko
+from ..core.relate import as_links
 from ..core.schema import (
     AREAS,
     CHECK,
@@ -1564,6 +1565,16 @@ kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-bottom-
 .box{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:0 0 22px}
 .up{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:11px 16px;color:var(--fg);border-top:1px solid var(--line)}
 .up:first-child{border-top:0}.up:hover{background:var(--soft);text-decoration:none}.up time{color:var(--mut);font-size:13px}
+.cn{position:relative;padding:0;margin:0 0 8px}.cn>a{display:block;padding:12px 14px;color:inherit;text-decoration:none}
+.cn b{display:block;font-size:14px;line-height:1.45;overflow-wrap:anywhere}.cn>a:not(:last-child) b{padding-right:42px}
+.cn .why{display:block;margin:6px 0 0;padding-left:10px;border-left:3px solid var(--line);font-size:13px;line-height:1.55}
+.cn .why mark{background:none;color:inherit;font-weight:700}.cn .tiny{display:block;margin-top:6px}.cn form{margin:0}
+.cn .cut{position:absolute;top:6px;right:6px;border:0;background:none;color:var(--mut);font:inherit;font-size:12.5px;padding:6px 8px;border-radius:8px;
+text-decoration:underline;text-underline-offset:3px;cursor:pointer}.cn .cut:hover{color:var(--fg)}
+.cn.gone{padding:12px 14px;border-style:dashed;background:none;box-shadow:none;font-size:13px;color:var(--mut)}.cn.gone b{font-weight:500}.cn.gone form{display:inline}
+.cn .undo{border:0;background:none;color:var(--acc);font:inherit;font-weight:600;padding:4px 2px;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+#related{scroll-margin-top:72px}
+@media(max-width:900px){.cn b{font-size:15.5px}.cn>a:not(:last-child) b{padding-right:54px}.cn .why{font-size:14.5px}.cn .cut{font-size:14px;padding:10px}.cn.gone{font-size:14.5px}.cn .undo{padding:8px 4px}}
 .found mark{background:none;color:var(--acc)}.found .psg mark{font-weight:700}h2.sim{font-size:14px;color:var(--mut);font-weight:500;margin:20px 0 8px}
 .psg{margin-top:8px;padding:2px 0 2px 10px;border-left:3px solid var(--line);font-size:14px;line-height:1.55}.psg small{display:block;font-size:12px;color:var(--mut)}
 .moreline{display:flex;justify-content:space-between;align-items:center;min-height:48px;padding:0 16px;border:1px dashed var(--line);border-radius:12px;font-weight:500;margin-top:16px}
@@ -1763,6 +1774,12 @@ def _marked(text: str, words: list[str]) -> str:
         out += [html.escape(text[at:m.start()]), f"<mark>{html.escape(m.group())}</mark>"]
         at = m.end()
     return "".join(out) + html.escape(text[at:])
+
+
+def _josa(name: str) -> str:
+    """이름 뒤의 이/가. 한글이 아니면 '가'(Claude가, ChatGPT가)."""
+    c = ord(name[-1]) - 0xAC00 if name else -1
+    return "이" if 0 <= c < 11172 and c % 28 else "가"
 
 
 def _when(v: str) -> str:
@@ -2080,7 +2097,7 @@ class Viewer:
             return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
 
         props = "".join(
-            f"<dt>{html.escape(PROP_KO.get(k, k))}</dt><dd>{_links(html.escape(_val(k, v)))}</dd>"
+            f"<dt>{html.escape(PROP_KO.get(k, k))}</dt><dd>{_links(html.escape(_val(k, as_links(v) if k == "related" else v)))}</dd>"
             for k, v in props_d.items() if k not in ("type", "status", "repeat_day")
         )
         # 속성 값 안의 [[링크]]도 누를 수 있게: 이스케이프한 뒤 마크다운 링크 대신 a 태그로 바꾼다
@@ -2755,10 +2772,8 @@ class Viewer:
                 + ("" if issue else props_html) + top
                 + f'<article class="body">{rendered}</article>{props_html if issue else ""}'
                 f'{self._history_html(vault, path, kind, logs)}</div>')
-        metas = {p: (vault.index.get_meta(p) or {}) for p in bl[:50]}
-        cards = [(note_url(vault, p), p.rsplit("/", 1)[-1].removesuffix(".md"),
-                  KIND_KO.get(metas[p].get("type") or "", "") or FOLDER_KO.get(p.split("/", 1)[0], "")) for p in bl[:50]]
-        right = self._side([self._subgraph(user, vault, path, depth=d) for d in (1, 2)], nq, toc, cards, len(bl))
+        right = self._side([self._subgraph(user, vault, path, depth=d) for d in (1, 2)], nq, toc,
+                           self._connections(request, vault, path))
         for p in origs:  # 합친 노트에서 원본을 누르면 되돌아오지 않고 원문이 열리게
             here = f'href="{note_url(vault, p)}"'
             main, right = (x.replace(here, here[:-1] + '?orig=1"') for x in (main, right))
@@ -2769,26 +2784,89 @@ class Viewer:
                            mhead=mhead, mode=mode)
 
     @staticmethod
-    def _side(graphs: list[dict], gq: str, toc: list[tuple[int, str, str]], cards: list[tuple[str, str, str]],
-              total: int) -> str:
-        """노트 오른쪽 칸: 연결 그래프(PC, 1·2단계), 목차, 백링크.
-        gq: 그래프 화면에 넘길 노트 열쇠(n=.. 또는 k=..), cards: (주소, 제목, 종류)."""
+    def _side(graphs: list[dict], gq: str, toc: list[tuple[int, str, str]], links: str) -> str:
+        """노트 오른쪽 칸: 연결 그래프(PC, 1·2단계), 목차, 이어진 노트.
+        gq: 그래프 화면에 넘길 노트 열쇠(n=.. 또는 k=..), links: 이어진 노트 구역(HTML)."""
         minis = "".join(
             f'<div class="gbox mini" data-graph="mini" data-depth="{d}"{"" if d == 1 else " hidden"}>'
             f'<script type="application/json" class="gdata">{_json_attr(g)}</script></div>'
             for d, g in enumerate(graphs, 1))
         toc_html = "".join(f'<a class="l{lv}" href="#{hid}">{html.escape(tx)}</a>' for lv, hid, tx in toc if lv <= 3)
-        backlinks = "".join(f'<a class="card" href="{url}"><b>{html.escape(t)}</b><div class="tiny">{html.escape(k)}</div></a>'
-                            for url, t, k in cards)
         return ('<aside class="side">'
                 '<section class="gmini"><h3>연결 그래프</h3><div class="mbar"><span class="seg" role="group" aria-label="거리">'
                 '<button type="button" class="on" data-md="1" aria-pressed="true" title="바로 이어진 노트">1단계</button>'
                 '<button type="button" data-md="2" aria-pressed="false" title="이어진 노트와 다시 이어진 노트까지">2단계</button></span>'
                 f'<a class="more" href="/notes/graph?{gq}">크게 보기</a></div>{minis}</section>'
                 + (f'<section class="toc"><h3>목차</h3>{toc_html}</section>' if toc_html else "")
-                + f'<section><h3>이 노트를 가리키는 노트 {total}</h3>'
-                + (backlinks or '<p class="empty">아직 없어요.</p>') + "</section></aside>"
+                + links + "</aside>"
                 '<script src="/notes/viewer.js" defer></script>')
+
+    def _connections(self, request: Request, vault, path: str) -> str:
+        """이어진 노트: 관련 노트(이유와 끊기), 이 노트를 언급한 노트(그 문장). ?cut=번호면 방금 끊은 자리에 되돌리기를 보인다."""
+        got = vault.connections(path)
+        csrf = html.escape(_csrf(request.cookies.get(COOKIE, "")))
+        here = html.escape(str(vault.ref_of(path)))
+
+        def form(to: str, act: str, label: str, cls: str, aria: str) -> str:
+            return (f'<form method="post" action="/notes/unlink"><input type="hidden" name="csrf" value="{csrf}">'
+                    f'<input type="hidden" name="n" value="{here}"><input type="hidden" name="to" value="{html.escape(to)}">'
+                    f'<button class="{cls}" name="act" value="{act}" aria-label="{html.escape(aria)}">{label}</button></form>')
+
+        def card(p: str, why: str, by: str = "", cut: bool = False) -> str:
+            m = vault.index.get_meta(p) or {}
+            title = p.rsplit("/", 1)[-1].removesuffix(".md")
+            tiny = [f'#{m["number"]}' if m.get("number") else "",
+                    KIND_KO.get(m.get("type") or "", "") or FOLDER_KO.get(p.split("/", 1)[0], ""),
+                    f"{self._display(by)}{_josa(self._display(by))} 이음" if by else ""]
+            return (f'<div class="card cn"><a href="{note_url(vault, p)}"><b>{html.escape(title)}</b>'
+                    + (f'<span class="why">{why}</span>' if why else "")
+                    + f'<span class="tiny">{html.escape(" · ".join(x for x in tiny if x))}</span></a>'
+                    + (form(str(vault.ref_of(p)), "cut", "끊기", "cut", f"{title} 연결 끊기") if cut else "") + "</div>")
+
+        def can_cut(p: str) -> bool:
+            return (p.split("/", 1)[0] not in (SEALED_FOLDERS | READ_ONLY_FOLDERS)
+                    and bool((vault.index.get_meta(p) or {}).get("number")))
+
+        rows = "".join(card(x["path"], html.escape(x["why"]), x["by"], cut=can_cut(path) and can_cut(x["path"])) for x in got["related"])
+        gone, just = "", request.query_params.get("cut", "")
+        if just.isdigit() and int(just) in got["cut"]:
+            try:
+                p = vault.path_of_ref(just)
+                gone = (f'<div class="card cn gone" role="status"><b>{html.escape(p.rsplit("/", 1)[-1].removesuffix(".md"))}</b>'
+                        f'연결을 끊었어요. AI가 다시 잇지 않아요. {form(just, "undo", "되돌리기", "undo", "끊은 연결 되돌리기")}</div>')
+            except NoteError:
+                pass
+        out = f'<section id="related"><h3>관련 노트 {len(got["related"])}</h3>{gone}{rows}'
+        out += ("" if rows or gone else '<p class="empty">아직 없어요.</p>') + "</section>"
+        if got["mentions"]:
+            def said(x: dict) -> str:
+                if not x["text"]:
+                    return html.escape("·".join(PROP_KO.get(k, k) for k in x["props"]))
+                return "“" + _marked(_around(x["text"], [x["label"]], 90), [x["label"]]) + "”"
+            out += (f'<section><h3>이 노트를 언급한 노트 {len(got["mentions"]) + got["more"]}</h3>'
+                    + "".join(card(x["path"], said(x)) for x in got["mentions"]) + "</section>")
+        return out
+
+    async def unlink(self, request: Request) -> Response:
+        """관련 노트의 '끊기'와 '되돌리기'."""
+        user = self.r._user(request)
+        if not user:
+            return self.r._login_page(next_="/notes")
+        vault = self.r.vault_for(user)
+        form = await request.form()
+        try:
+            path, other = vault.path_of_ref(str(form.get("n", ""))), vault.path_of_ref(str(form.get("to", "")))
+            url = note_url(vault, path)
+            if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
+                raise NoteError("expired", "요청이 만료됐습니다. 노트를 다시 열어 주세요.")
+            if form.get("act") == "undo":
+                vault.uncut_link(user.username, path, other)
+                return RedirectResponse(url + "#related", status_code=303)
+            vault.cut_link(user.username, path, other)
+            return RedirectResponse(f"{url}?cut={vault.ref_of(other)}#related", status_code=303)
+        except NoteError as e:
+            body = f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p><a href="/notes">← 노트</a></div>'
+            return self._shell(request, user, "연결 끊기", body, status=400)
 
     def _display(self, who: str) -> str:
         """사람 계정이면 화면 이름, 아니면 적힌 그대로(AI 앱 이름)."""
@@ -3594,7 +3672,9 @@ class Viewer:
         g, center, cards = self._secret_graph(user, vault, full)
         gq = _secret_url(full.stem).split("?", 1)[1]
         right = self._side([self._subgraph(user, vault, center, depth=d, g=g) for d in (1, 2)], gq, toc,
-                           cards[:50], len(cards))
+                           f'<section><h3>이 노트를 가리키는 노트 {len(cards)}</h3>'
+                           + ("".join(f'<a class="card" href="{url}"><b>{html.escape(t)}</b><div class="tiny">{html.escape(k)}</div></a>'
+                                      for url, t, k in cards[:50]) or '<p class="empty">아직 없어요.</p>') + "</section>")
         mhead = (f'<header class="mhead"><a href="/notes" aria-label="노트 목록으로">{I_BACK}</a>'
                  f'<div class="mt"><small>비밀 노트</small><b>{html.escape(full.stem)}</b></div>'
                  f'<a href="/notes/graph?{gq}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
@@ -4135,6 +4215,7 @@ class Viewer:
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
         server.custom_route("/notes/again", methods=["GET", "POST"], include_in_schema=False)(self.again)
         server.custom_route("/notes/progress", methods=["POST"], include_in_schema=False)(self.progress)
+        server.custom_route("/notes/unlink", methods=["POST"], include_in_schema=False)(self.unlink)
         server.custom_route("/notes/tidy", methods=["GET", "POST"], include_in_schema=False)(self.tidy)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
         server.custom_route("/notes/settings/avatar", methods=["POST"], include_in_schema=False)(self.avatar_save)

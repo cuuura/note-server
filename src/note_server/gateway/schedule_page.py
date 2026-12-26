@@ -19,6 +19,7 @@ from starlette.responses import RedirectResponse, Response
 from ..core.areas import PERSONAL, WORK
 from ..core.daylist import CONFIRM, DUE, GROUPS, LASTDAY, LATE, TODAY, group_of
 from ..core.errors import NoteError, Problems
+from ..core.relate import keep_reasons
 from ..core.repeat import rule_ko
 from ..core.schema import CUSTOMERS, DUE_BASIS_KO, PRIORITY_KO, PROJECTS, TASK_PRIORITIES
 from ..core.schedule_settings import country_name, holiday_map, supported_countries
@@ -816,6 +817,8 @@ class SchedulePage:
             extra["repeat"] = ""
         extra["links"] = vals["links"] or ""
         extra["related"] = vals["related"] or ""
+        if path and vals["related"]:  # 화면에는 이름만 보이므로 이은 이유를 지우지 않게
+            extra["related"] = keep_reasons(vals["related"], vault.read(path)["properties"].get("related"))
         if extra["priority"] == "normal":
             extra["priority"] = ""  # 일반은 따로 적지 않는다
         if path:
