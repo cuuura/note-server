@@ -92,7 +92,7 @@ TYPES: dict[str, TypeSpec] = {
             "state는 todo·doing·done·hold. 담당은 owner(본인은 \"나\"). 이름: 고객사 + 대상 + 할 일 명사형 (예: A사 정기 점검). "
             "선택 값: priority(low·normal·high·urgent), category(일의 구분: 회의·작업 등, list_categories의 이름), "
             "area(영역: 개인/업무·소속. project·customer가 있으면 물려받으니 비운다), "
-            "related(관련 노트 링크 목록), links(웹 주소 목록, 10개까지), internal_due(내부 취합 마감), "
+            "related(관련 노트 링크 목록), follows(앞선 일: 이 일이 이어받은 일정), links(웹 주소 목록, 10개까지), internal_due(내부 취합 마감), "
             "condition(마감 조건), done_check(완료 확인 문구), due_basis(user·source·rule·unknown), estimated(추정 기한이면 true). "
             "number(업무 번호)와 completed(완료 시각)는 서버가 넣는다. "
             "자료에서 일정을 뽑는 규칙은 get_guidelines의 일정 항목. "
@@ -179,6 +179,7 @@ SERVER_PROPS = {"type", "status", "created", "updated", "author", "completed", "
 # 에이전트가 쓸 수 있는 속성 (종류와 무관)
 AGENT_PROPS = {
     "summary", "aliases", "tags", "hubs", "applies_to", "related", "source",
+    "follows",  # 일정: 앞선 일(이 일이 이어받은 일정)
     "project", "customer", "area", "parent", "kind", "state", "period", "date", "end", "due", "owner", "remind", "credentials", "replaced_by",
     "people",  # 함께한 사람(이름이나 사람 노트 링크)
     "extras",  # 영역 노트: 그 영역의 노트에 함께 정리할 항목

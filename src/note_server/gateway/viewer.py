@@ -93,8 +93,8 @@ GRAPH_DEFAULT = frozenset({"log", "task", "missing", "orphan"})
 
 
 def _tucked(it: dict) -> bool:
-    """정리가 끝난(done·merged) 수집함 노트. 목록·트리·그래프에서는 숨기고, 수집함 화면의 '정리된 노트 보기'로만 본다."""
-    return it.get("status") in ("done", "merged") and it["path"].startswith(INBOX + "/")
+    """정리가 끝난(done·merged) 수집함 노트와, 다른 노트로 합쳐진 지난 내용. 목록·트리·그래프에서는 숨기고, 폴더 화면의 '정리된 노트 보기'로만 본다."""
+    return it.get("status") == "outdated" or it.get("status") in ("done", "merged") and it["path"].startswith(INBOX + "/")
 KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 노트"}
 # 노트 목록 '고객사·프로젝트로 묶기'에서 '지정 안 됨'에 넣을 종류. 허브·개념·사람·참고 자료·영역처럼
 # 고객사·프로젝트보다 위에 있어 소속될 필요가 없는 노트(일정 포함)는 빈 칸이어도 넣지 않는다(2026-12-21 사용자 요청).
@@ -964,13 +964,14 @@ details.props dt{color:var(--mut)}details.props dd{margin:0;overflow-wrap:anywhe
 details.hist table{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 6px}
 details.hist th,details.hist td{text-align:left;padding:6px 16px;border-top:1px solid var(--line);vertical-align:top}
 details.hist th{color:var(--mut);font-weight:500}details.hist td.hw{white-space:nowrap;color:var(--mut)}
-details.hist .who{white-space:nowrap}
+details.hist .who{white-space:nowrap}details.hist .hcmp{margin-left:6px;color:var(--mut);text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 details.hist td.hwhat{white-space:nowrap}details.hist.long td.hwhat{white-space:normal;overflow-wrap:anywhere}details.hist td.hmemo{width:55%;overflow-wrap:anywhere}
 details.hist td.hmemo p,.rvlog li p{margin:0 0 4px}details.hist td.hmemo ul,details.hist td.hmemo ol{margin:0;padding-left:18px}
 .rvlog>ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px;font-size:14px;overflow-wrap:anywhere}
 @media(max-width:760px){details.hist table.noted thead{display:none}details.hist table.noted tr{display:block;padding:8px 16px;border-top:1px solid var(--line)}
 details.hist table.noted td{display:inline-block;padding:0 8px 0 0;border:0}details.hist table.noted td.hmemo{display:block;width:auto;padding:4px 0 0}
-details.hist table.noted td.hmemo:empty{display:none}}
+details.hist table.noted td.hmemo:empty{display:none}
+details.hist table:not(.noted) th,details.hist table:not(.noted) td{padding:6px 8px}details.hist table:not(.noted) .hcmp{display:block;margin:4px 0 0}}
 .body{font-size:16px;line-height:1.8;overflow-wrap:anywhere}.body h1,.body h2{font-size:22px;margin:28px 0 8px}
 .body h3{font-size:18px;margin:22px 0 6px}.body p{margin:0 0 14px}
 .body pre{background:var(--code-bg);color:var(--code-fg);padding:14px 16px;border-radius:8px;overflow-x:auto;font-size:13px}
@@ -1556,7 +1557,7 @@ padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
-           "project": "프로젝트", "hubs": "허브", "related": "관련", "source": "출처", "secrets": "비밀 노트",
+           "project": "프로젝트", "hubs": "허브", "related": "관련", "follows": "앞선 일", "source": "출처", "secrets": "비밀 노트",
            "owner": "담당", "due": "기한", "date": "날짜", "end": "끝", "state": "상태", "author": "작성",
            "priority": "중요도", "category": "구분", "links": "링크", "internal_due": "내부 마감",
            "condition": "마감 조건", "done_check": "완료 확인 문구", "due_basis": "마감 근거", "estimated": "추정 기한",
@@ -2126,7 +2127,7 @@ class Viewer:
             topic = view.path_of(view.area_of(d["path"])).partition("/")[2]
         tiny = " · ".join(x for x in (f"#{d['number']}" if d.get("number") else "", kind or folder, topic,
                                       _day(d.get("updated") or "")) if x)
-        into = vault.merged_into(d["path"]) if d.get("status") == "merged" else []
+        into = vault.merged_into(d["path"]) if d.get("status") in ("merged", "outdated") else []
         if into:
             more = f" 외 {len(into) - 1}건" if len(into) > 1 else ""
             tiny = f"→ {self._note_label(vault, into[0])}{more} · {tiny}"
@@ -2483,12 +2484,16 @@ class Viewer:
             def small(text: str) -> str:
                 return _mark_links(md_render(text), kind)
 
-            top = issue_view.card(props_d, entries, ref, csrf, small)
+            chain = vault.chain(path)
+            top = issue_view.card(props_d, entries, ref, csrf, small, chain, lambda p: note_url(vault, p))
             if entries is not None:
                 rendered = rendered.replace(f"<p>{issue_view.SLOT}</p>", issue_view.timeline(
                     entries, ref, csrf, small, lambda w: "나" if w == user.username else self._display(w),
-                    lambda n: self._source_link(vault, n)), 1)
+                    lambda n: self._source_link(vault, n), props_d, chain, lambda p: note_url(vault, p)), 1)
         else:
+            chain = vault.chain(path) if props_d.get("type") == "task" else {}
+            if any(chain.values()):
+                top = f'<section class="wcard only">{issue_view.links(chain, lambda p: note_url(vault, p))}</section>'
             rendered, toc = self.body_html(user, vault, data["body"], kind)
         status = str(props_d.get("status") or "")
         typ = str(props_d.get("type") or "")
@@ -2656,7 +2661,10 @@ class Viewer:
                 who_html = self._who_html(who, cache)
             w = r["when"]
             when = f"{w[:10].replace('-', '.')} {w[11:16]}" if len(w) >= 16 else html.escape(w)
-            trs.append(f'<tr><td class="hw">{when}</td><td>{who_html}</td><td class="hwhat">{html.escape(r["what"])}</td>'
+            what = html.escape(r["what"])
+            if r["commit"]:
+                what += f' <a class="hcmp" href="/notes/history?{ref_q(vault, path)}&c={r["commit"]}">바뀐 내용</a>'
+            trs.append(f'<tr><td class="hw">{when}</td><td>{who_html}</td><td class="hwhat">{what}</td>'
                        + (f'<td class="hmemo">{self._history_note(r, kind)}</td>' if noted else "") + "</tr>")
         return (f'<details class="props hist{" long" if logs is not None else ""}"><summary>작성·수정 이력 {len(rows)}</summary>'
                 f'<table{" class=noted" if noted else ""}><thead><tr><th>언제</th><th>누가</th><th>무엇</th>'
@@ -3855,6 +3863,9 @@ class Viewer:
         from .security_page import SecurityPage
 
         SecurityPage(self.r).mount(server)
+        from .history_page import HistoryPage
+
+        HistoryPage(self).mount(server)
 
 
 # 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 점 끌기(놓은 자리 고정, 이웃이 따라옴)·정렬(단계별·계층), 빈 곳 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)

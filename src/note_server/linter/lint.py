@@ -31,11 +31,11 @@ REPORT_FILE = ".note-server/lint.json"
 EXCLUDE_PATH = f"{META}/자동 링크 제외어.md"
 
 PROP_ORDER = (
-    "type", "aliases", "tags", "hubs", "applies_to", "related", "project", "customer",
+    "type", "aliases", "tags", "hubs", "applies_to", "related", "follows", "project", "customer",
     "state", "period", "date", "end", "due", "owner", "remind", "source", "credentials", "replaced_by",
     "status", "author", "created", "updated", "created_by", "updated_by",
 )
-LIST_PROPS = ("aliases", "tags", "hubs", "applies_to", "related")
+LIST_PROPS = ("aliases", "tags", "hubs", "applies_to", "related", "follows")
 SKIP_FOLDERS = {INBOX, PRIVATE, META}
 CONCEPT_TYPES = {"concept", "entity", "person"}
 

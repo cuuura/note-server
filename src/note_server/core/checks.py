@@ -323,7 +323,7 @@ def check_note(
     # 속성에 넣은 링크는 본문에 다시 쓰지 않는다
     prop_links = set()
     for k, v in pr.items():
-        if k in ("related",):
+        if k in ("related", "follows"):
             continue
         prop_links.update(t.lower() for t in link_targets(v))
     linked = {t.lower() for t in body_links(note.body)}
