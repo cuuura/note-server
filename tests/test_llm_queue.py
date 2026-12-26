@@ -61,7 +61,10 @@ def test_one_call_at_a_time_and_front_goes_first():
             ck.find("가나다라")
 
     fr = _run("front", front)
-    time.sleep(0.1)
+    end = time.monotonic() + 5
+    while not gate._front and time.monotonic() < end:  # 느린 서버에서도 앞줄에 선 뒤에 풀어 준다
+        time.sleep(0.01)
+    assert gate._front == 1
     assert fake.active == 1  # 첫 호출이 끝나기 전에는 아무도 들어가지 못한다
     fake.release.set()
     for t in (first, bg, fr):
