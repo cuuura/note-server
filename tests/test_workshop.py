@@ -44,6 +44,8 @@ def test_edit_values_keeps_old_and_masks(vault, vault_dir, tmp_path):
     c = _client(app)
     lst = c.get("/collect/secret")
     assert NOTE in lst.text and lst.headers["cache-control"] == "no-store"
+    assert "<b>비밀 작업실</b>" in lst.text and "<b>새로 넣기</b>" not in lst.text  # 휴대폰 위쪽 제목
+    assert "<b>새로 넣기</b>" in c.get("/collect").text
     page, ver, csrf = _edit(c)
     assert 'type="password" value="10.20.3.15"' in page.text  # 값은 기본으로 가림
     # 비밀번호 추가, 계정 바꿈(appadmin -> appadmin2)
@@ -471,3 +473,61 @@ def test_links_follow_values_moved_before_empty_note_is_deleted(vault, vault_dir
     _, ver, csrf = _edit(c)
     assert act(csrf=csrf, version=ver, op="delete").status_code == 303
     assert "[[A사 새 접속|🔒IP]]" in note.read_text(encoding="utf-8")
+
+
+def _excluded(app, *values):
+    for v in values:
+        app.private.exclude(v, "일반 단어", "2026-12-26 14:00")
+
+
+def _act(c, csrf, op, value, **kw):
+    return c.post("/collect/secret/action", data={"csrf": csrf, "op": op, "t": "제외 목록", "value": value, **kw},
+                  follow_redirects=False)
+
+
+def test_ignore_excluded_value(vault, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    _, _, csrf = _edit(c)
+    _excluded(app, "portal1", "행정실7")
+    assert "확인할 값 2개" in c.get("/collect/secret").text
+    r = _act(c, csrf, "ignore", "portal1")
+    assert r.status_code == 303 and "ignored=1" in r.headers["location"]
+    page = c.get("/collect/secret").text
+    assert "확인할 값 1개" in page and "무시한 값 1개" in page
+    assert "portal1" in app.private.excluded()  # 계속 가리지 않는다
+    assert "portal1" not in (tmp_path / "private" / ".changes.jsonl").read_text(encoding="utf-8")
+    # AI가 다른 값을 더 빼도 무시한 표시는 남고, 다시 비밀로 돌리면 사라진다
+    _excluded(app, "another9")
+    assert "portal1" in app.private.reviewed_values()
+    assert _act(c, csrf, "unexclude", "portal1", kind="account", into=NOTE).status_code == 303
+    assert app.private.reviewed_values() == set()
+    assert _act(c, csrf, "ignore", "없는 값").status_code == 400
+
+
+def test_unexclude_into_new_note(vault, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    _, _, csrf = _edit(c)
+    _excluded(app, "행정실7")
+    # 이름이 비었거나 값이 들었거나 이미 있으면 거부하고, 값은 제외 목록에 그대로 둔다
+    for bad in ("", "행정실7 PC", NOTE):
+        assert _act(c, csrf, "unexclude", "행정실7", kind="account", into="+new", new=bad).status_code == 400
+        assert "행정실7" in app.private.excluded()
+    assert _act(c, csrf, "unexclude", "행정실7", kind="account", into="미분류").status_code == 400
+    r = _act(c, csrf, "unexclude", "행정실7", kind="account", into="+new", new="A사 원격 PC")
+    assert r.status_code == 303, r.text
+    assert app.private.find("행정실7") == "A사 원격 PC" and "행정실7" not in app.private.excluded()
+
+
+def test_unexclude_hides_value_already_in_notes(vault, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    _, _, csrf = _edit(c)
+    p = vault.root / "00-inbox" / "a.md"
+    p.parent.mkdir(exist_ok=True)
+    p.write_text("---\ntype: inbox\nstatus: done\n---\n\n| ID | 행정실7 |\n| --- | --- |\n| PW | x |\n", encoding="utf-8")
+    _excluded(app, "행정실7")
+    assert app.sweep.run(ai=False) == 0 and "행정실7" in p.read_text(encoding="utf-8")
+    assert _act(c, csrf, "unexclude", "행정실7", kind="account", into=NOTE).status_code == 303
+    assert app.sweep.run(ai=False) == 1 and f"[[{NOTE}|🔒계정 1]]" in p.read_text(encoding="utf-8")

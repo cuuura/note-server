@@ -42,6 +42,7 @@ from ..core.colors import SUGGEST_JS, candidates
 from ..core.errors import NoteError, Problems
 from ..core.note import body_links, link_targets
 from ..core.numbers import title_key
+from ..core.repeat import rule_ko
 from ..core.schema import (
     AREAS,
     CHECK,
@@ -1243,6 +1244,7 @@ background:var(--card);border:1px solid var(--line);border-radius:12px;box-shado
 padding:10px 10px 10px 12px;margin-bottom:6px}.daylist .it.late{border-left:3px solid #c2410c}.daylist .it.sending{opacity:.45}
 .daylist .tx{flex:1;min-width:0}.daylist .tx>a{color:var(--fg);font-weight:500;line-height:1.4;overflow-wrap:anywhere}
 .daylist .it.done .tx>a{text-decoration:line-through;color:var(--mut)}
+.daylist .it .two{flex-direction:column;gap:6px}.daylist .it .two>*{width:100%;text-align:center;box-sizing:border-box}
 .daylist .tiny{margin-top:3px}.daylist .tiny .pill{margin-right:5px}.daylist .it>.acts{margin:0;flex:none}
 @media (min-width:900px){.daylist:has(section+section){grid-template-columns:3fr 2fr}}
 @media (prefers-color-scheme:dark){.daylist h3.late{color:#f08a7a}}
@@ -1708,6 +1710,7 @@ PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "
            "owner": "담당", "due": "기한", "date": "날짜", "end": "끝", "state": "상태", "author": "작성",
            "priority": "중요도", "category": "구분", "links": "링크", "internal_due": "내부 마감",
            "condition": "마감 조건", "done_check": "완료 확인 문구", "due_basis": "마감 근거", "estimated": "추정 기한",
+           "repeat": "반복", "repeat_next": "다음 회차",
            "number": "번호", "completed": "완료 시각", "remind": "알림",
            "created_by": "만든이", "updated_by": "고친이", "area": "영역", "parent": "상위 영역", "kind": "영역 종류",
            "summary": "요약", "people": "함께한 사람", "extras": "덧붙이는 항목", "form": "틀", "applies_to": "적용 대상",
@@ -2063,15 +2066,17 @@ class Viewer:
                 v = TASK_VALUE_KO[k].get(v, v)
             if props_d.get("type") == "area" and k in AREA_VALUE_KO:
                 v = AREA_VALUE_KO[k].get(v, v)
-            if k == "number":
+            if k in ("number", "repeat_next"):
                 v = f"#{v}"
+            if k == "repeat":
+                v = rule_ko(v)
             if k == "form":
                 v = FORM_LABELS.get(str(v), v)
             return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
 
         props = "".join(
             f"<dt>{html.escape(PROP_KO.get(k, k))}</dt><dd>{_links(html.escape(_val(k, v)))}</dd>"
-            for k, v in props_d.items() if k not in ("type", "status")
+            for k, v in props_d.items() if k not in ("type", "status", "repeat_day")
         )
         # 속성 값 안의 [[링크]]도 누를 수 있게: 이스케이프한 뒤 마크다운 링크 대신 a 태그로 바꾼다
         props = re.sub(r"\[([^\]]+)\]\((/notes/open\?title=[^)]+)\)", r'<a href="\2">\1</a>', props)

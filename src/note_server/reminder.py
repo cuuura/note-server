@@ -28,7 +28,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from .core.areas import PERSONAL
-from .core.daylist import (GROUPS, DOING, LASTDAY, LATE, POSTPONED_MIN, TODAY, group_of, is_off, on_day_off,
+from .core.daylist import (CONFIRM, GROUPS, DOING, LASTDAY, LATE, POSTPONED_MIN, TODAY, confirm_day, group_of, is_off, on_day_off,
                            postponed_count, workday_on_or_before)
 from .core.note import Note, link_targets
 from .core.checks import sensitive_summary
@@ -103,6 +103,7 @@ class Task:
     issue: bool = False  # 요청·장애
     personal: bool = False  # 개인 영역. 영역이 없으면 업무로 본다
     postponed: int = 0  # 미룬 횟수
+    confirm: bool = False  # 날짜를 추정으로 둔 반복 일정
 
 
 def _at(v: Any, tz: ZoneInfo) -> datetime | None:
@@ -127,6 +128,7 @@ def task_from_props(path: str, title: str, pr: dict, tz: ZoneInfo, *, personal: 
         due_at=_at(pr.get("due"), tz) if pr.get("due") else None,
         remind=remind, customer=", ".join(link_targets(pr.get("customer"))),
         issue=pr.get("form") == "issue", personal=personal, postponed=postponed,
+        confirm=bool(pr.get("repeat")) and pr.get("estimated") is True,
     )
     return t if (t.start or t.due or t.issue or t.state == "doing") else None
 
@@ -181,6 +183,9 @@ def _line(t: Task, group: str) -> str:
     notes = []
     if group in (LATE, LASTDAY, DOING) and t.due:
         notes.append(f"기한 {_md(t.due)}")
+    if group == CONFIRM:
+        d = t.due or t.start
+        notes.append(f"추정 {_md(d)} {WEEKDAYS[d.weekday()]}요일")
     if t.postponed >= POSTPONED_MIN:
         notes.append(f"{t.postponed}번 미룸")
     return head + t.title + (f" ({', '.join(notes)})" if notes else "")
@@ -200,8 +205,11 @@ def _daily(open_: list[Task], today: date, hol: dict[date, str], cfg: RemindConf
         for t in open_:
             if t.personal != personal or (off and not personal and not on_day_off(t.start, t.end, today)):
                 continue
+            at = t.due or t.start
+            # 날짜 확인은 일주일 전 아침에 한 번만 알린다. 일정 화면에는 답할 때까지 남는다
+            ask = t.confirm and at is not None and confirm_day(at, personal, hol) == today
             g = group_of(state=t.state, start=t.start, end=t.end, due=t.due, issue=t.issue, personal=personal,
-                         day=today, holidays=hol)
+                         day=today, holidays=hol, confirm=ask)
             if g:
                 groups.setdefault(g, []).append(t)
         if groups:

@@ -177,7 +177,7 @@ def test_sensitive_values_accepted_by_default(vault_dir, tmp_path, full):
     from note_server.core.vault import Vault
 
     v = Vault(vault_dir, tmp_path / "idx2.sqlite3", sync_interval=0)
-    secs = {**HOWTO_SECTIONS, "절차": "원격 PC 계정명: 총무처2\n비밀번호: Hunter2!"}
+    secs = {**HOWTO_SECTIONS, "절차": "원격 PC 계정명: 행정실7\n비밀번호: Hunter2!"}
     r = v.create(full, type="howto", title="원격 접속 절차", properties=HOWTO_PROPS, sections=secs)
     assert r["ok"] and "Hunter2!" in (vault_dir / r["path"]).read_text(encoding="utf-8")
 
