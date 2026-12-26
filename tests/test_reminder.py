@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from note_server.core.daylist import next_workday
 from note_server.core.errors import Problems
 from note_server.core.schedule import parse_remind
 from note_server.push import PushStore
@@ -185,11 +186,33 @@ def test_postpone_from_today_when_overdue(vault, full):
     vault.create(full, type="task", title="늦은 일", properties={"due": (today - timedelta(days=3)).isoformat()},
                  sections={"내용": "x"})
     r = vault.postpone_task(full, task="늦은 일", days=1)
-    assert r["properties"]["due"] == (today + timedelta(days=1)).isoformat()
+    assert r["properties"]["due"] == next_workday(today, vault.rest_days("", today)).isoformat()
     vault.create(full, type="task", title="회의", properties={"date": "2099-01-05T10:00", "end": "2099-01-06"},
                  sections={"내용": "x"})
     r = vault.postpone_task(full, task="회의", days=7)
     assert r["properties"]["date"] == "2099-01-12T10:00" and r["properties"]["end"] == "2099-01-13"
+
+
+def test_postpone_avoids_days_off_for_work_only(vault, full, monkeypatch, tmp_path):
+    monkeypatch.setattr(type(vault), "_now", lambda self: at(2026, 12, 25, 17, 46))  # 금요일(성탄절)
+    vault.ensure_areas()
+    mk = lambda title, **pr: vault.create(full, type="task", title=title, properties=pr, sections={"내용": "x"})["path"]
+    due = lambda path, days: vault.postpone_task(full, task=path, days=days)["properties"]["due"]
+    assert due(mk("업무 1주", due="2026-12-23"), 7) == "2027-01-04"  # 신정(금) → 월요일
+    assert due(mk("업무 하루", due="2026-12-31"), 1) == "2027-01-04"
+    assert due(mk("업무 평일", due="2026-12-28"), 1) == "2026-12-29"
+    assert due(mk("개인", due="2026-12-23", area="개인"), 7) == "2027-01-01"
+    # 일부러 주말로 잡은 작업은 다음 주말로
+    r = vault.postpone_task(full, task=mk("토요일 작업", date="2026-12-26T22:00"), days=7)
+    assert r["properties"]["date"] == "2027-01-02T22:00"
+    mk("버튼", due="2026-12-24")
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/schedule"})
+    page = c.get("/schedule?view=day").text
+    assert '일주일 미룸 <i class="to">1/4(월)</i>' in page and '하루 미룸 <i class="to">12/28(월)</i>' in page
+    token = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    r = c.post("/schedule", data={"csrf": token, "path": "50-schedule/버튼.md", "action": "later7"})
+    assert "버튼: 일주일 미룸 → 1/4(월)" in r.text
 
 
 def test_schedule_page(vault, full, tmp_path):
@@ -211,7 +234,8 @@ def test_schedule_page(vault, full, tmp_path):
     n = vault.read("A사 점검")
     assert n["properties"]["state"] == "done" and "me: state: todo → done; 일정 페이지에서" in n["body"]
     c.post("/schedule", data={"csrf": token, "path": "50-schedule/늦은 일.md", "action": "later7"})
-    assert vault.read("늦은 일")["properties"]["due"] == today + timedelta(days=7)
+    to = vault.postpone_day("", due=today, start=None, days=7)
+    assert vault.read("늦은 일")["properties"]["due"] == to
     bad = c.post("/schedule", data={"csrf": "x", "path": "50-schedule/늦은 일.md", "action": "done"})
     assert "만료" in bad.text
     # 외부 주소로 돌려보내지 않는다

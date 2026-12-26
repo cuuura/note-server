@@ -372,11 +372,16 @@ def in_quiet(prefs: dict[str, str], now: datetime) -> bool:
     return a <= t < b if a < b else (t >= a or t < b)  # 자정을 넘기는 구간
 
 
-def snooze_until(choice: str, now: datetime, morning: dtime = dtime(9, 0)) -> datetime:
-    """'10m'·'1h'·'60'(분)·'tomorrow'(내일 아침 9시) → 다시 알릴 시각."""
+def snooze_until(choice: str, now: datetime, morning: dtime = dtime(9, 0),
+                 rest: dict | None = None) -> datetime:
+    """'10m'·'1h'·'60'(분)·'tomorrow'(내일 아침 9시) → 다시 알릴 시각.
+    rest(공휴일)를 주면 '내일 아침'이 쉬는 날일 때 다음 근무일 아침으로 간다."""
     c = (choice or "").strip().lower()
     if c in ("tomorrow", "내일", "내일 아침"):
-        return datetime.combine(now.date() + timedelta(days=1), morning, now.tzinfo)
+        from .core.daylist import next_workday
+
+        day = now.date() + timedelta(days=1) if rest is None else next_workday(now.date(), rest)
+        return datetime.combine(day, morning, now.tzinfo)
     if c.isdigit():
         return now + timedelta(minutes=int(c))
     from .core.schedule import parse_offset
