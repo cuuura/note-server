@@ -21,6 +21,7 @@ from .linkhints import NoteRow
 from .note import Note, body_links, link_targets
 from .query import Term, hit_words, parse
 from .schema import CONCEPTS, CUSTOMERS, HUBS, PROJECTS, SEALED_FOLDERS, tucked
+from .semantic import pieces
 
 SKIP_DIRS = {".git", ".obsidian", ".trash", ".note-server"}
 
@@ -89,6 +90,9 @@ class Hit:
     matched: list[str]
     number: int | None = None
     partial: bool = False  # 검색어의 일부만 맞음(모두 맞는 노트가 없을 때만 나온다)
+    meaning: bool = False  # 글자가 아니라 뜻이 비슷해서 나옴
+    section: str = ""  # 맞는 대목이 든 섹션과 그 글
+    passage: str = ""
 
     @property
     def old(self) -> bool:
@@ -98,6 +102,7 @@ class Hit:
         return {
             "path": self.path, "title": self.title, "number": self.number, "type": self.type, "status": self.status,
             "summary": self.summary, "score": round(self.score, 2), "matched_in": self.matched,
+            **({"passage": self.passage, "section": self.section} if self.passage else {}),
         }
 
 
@@ -282,6 +287,14 @@ class Index:
                  "aliases": al.split("\n") if al else [], "props": json.loads(props or "{}"), "body": body or ""}
                 for p, t, ty, st, sm, no, up, al, props, body in rows]
 
+    def bodies(self) -> list[tuple[str, str, str, str]]:
+        """(경로, 제목, 요약, 본문). 뜻으로 찾기(core.semantic)용. 비밀 노트와 정리가 끝난 노트는 빼고."""
+        q = ("SELECT m.path, m.title, m.summary, f.body, m.status FROM meta m JOIN fts f ON f.path = m.path "
+             "WHERE m.sealed = 0 ORDER BY m.path")
+        with self._lock:
+            rows = self._db.execute(q).fetchall()
+        return [(p, t, sm or "", b or "") for p, t, sm, b, st in rows if not tucked(p, st)]
+
     def texts(self) -> dict[str, dict]:
         """비밀 노트를 뺀 모든 노트의 제목·별칭·본문. 그래프 점검(이어 볼 노트 제안)용."""
         q = "SELECT m.path, m.title, f.aliases, f.body FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed = 0"
@@ -364,7 +377,18 @@ class Index:
         """paths를 주면 그 경로들 안에서만 찾는다(영역 필터)."""
         found = self._find(query, type=type, hub=hub, customer=customer, project=project, status=status,
                            updated_after=updated_after, paths=paths, hide=hide)
-        return [h for h, _ in found[: max(1, min(limit, 50))]]
+        terms = self._terms(query) if query.strip() else []
+        for h, body in found[: max(1, min(limit, 200))]:
+            if terms and "body" in h.matched:
+                got = [(sum(1 for t in terms if t.score(p.text.lower())), p) for p in pieces(body)]
+                n, best = max(got, key=lambda x: x[0], default=(0, None))
+                if n:
+                    h.section, h.passage = best.section, best.text
+        return [h for h, _ in found[: max(1, min(limit, 200))]]
+
+    def pool(self, **filters: Any) -> list[Hit]:
+        """필터에 맞는 노트 전부(지난 내용 제외). 뜻으로 찾기가 이 안에서 고른다."""
+        return [h for h, _ in self._find("", **filters) if not h.old]
 
     def peek(self, query: str, limit: int = 5, last: Callable[[str], bool] | None = None) -> tuple[int, list[tuple[Hit, str]], list[str]]:
         """검색창 미리보기: (전체 건수, 앞쪽 몇 건과 본문에서 검색어가 처음 나온 줄, 칠할 말). 차례는 search와 같고,
@@ -377,6 +401,10 @@ class Index:
             (h, next((ln.strip() for ln in body.splitlines() if any(t.score(ln.lower()) for t in terms)), ""))
             for h, body in found[:limit]
         ], hit_words(terms)
+
+    def words(self, query: str) -> list[str]:
+        """화면에서 칠할 말."""
+        return hit_words(self._terms(query))
 
     def _terms(self, query: str) -> list[Term]:
         """검색어를 낱말로 푼다. 제품·사람·고객사 같은 이름표 노트는 제목과 별칭을 같은 말로 본다."""
