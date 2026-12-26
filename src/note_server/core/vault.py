@@ -1529,8 +1529,11 @@ class Vault:
                 d["review_comments"] = waiting[h.path]
             results.append(d)
         out: dict[str, Any] = {"ok": True, "count": len(hits), "results": results}
-        live = [h for h in hits if h.status != "outdated"]  # 지난 내용은 뒤에 있고, 고를 후보로 치지 않는다
-        if len(live) >= 2 and live[0].score > 0 and live[1].score >= live[0].score * 0.8:
+        live = [h for h in hits if not h.old]  # 지난 내용은 뒤에 있고, 고를 후보로 치지 않는다
+        if hits and hits[0].partial:
+            out["partial"] = True
+            out["hint"] = "모든 낱말이 맞는 노트가 없어 일부만 맞는 노트입니다. 찾던 노트가 맞는지 확인하고, 아니면 다른 표현으로 다시 찾아보세요."
+        elif len(live) >= 2 and live[0].score > 0 and live[1].score >= live[0].score * 0.8:
             out["ambiguous"] = True
             out["hint"] = "후보가 비슷합니다. 추측하지 말고 사용자에게 어느 것인지 물어보세요."
         if not hits:
