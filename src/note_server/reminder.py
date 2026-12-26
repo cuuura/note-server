@@ -31,9 +31,11 @@ from .core.areas import PERSONAL
 from .core.daylist import (GROUPS, DOING, LASTDAY, LATE, POSTPONED_MIN, TODAY, group_of, is_off, on_day_off,
                            postponed_count, workday_on_or_before)
 from .core.note import Note, link_targets
+from .core.checks import sensitive_summary
 from .core.schema import CHECK, INBOX
 from .core.schedule import day_of, parse_offset, parse_remind, parse_when
 from .core.schedule_settings import holiday_map
+from .core.shares import ShareWatch
 from .push import PushStore, http_post, in_quiet
 
 WEEKDAYS = "월화수목금토일"
@@ -342,6 +344,11 @@ def run_once(vault, cfg: RemindConfig, store: PushStore, space: str, now: dateti
         day = t.start or t.due or now.date()
         alerts.append(Alert(f"snooze|{s['id']}", "🔔 미뤄 둔 알림", t.title if cfg.titles else "미뤄 둔 일정이 있습니다.",
                             _day_url(day), t.path))
+    for path, more, people in ShareWatch(cfg.state_path.with_name("share-watch.json")).check(vault):
+        title = path.rsplit("/", 1)[-1].removesuffix(".md")
+        alerts.append(Alert(f"share|{path}|{now.isoformat()}", "공유 중인 노트에 민감한 값이 늘었어요",
+                            (f"{title}: " if cfg.titles else "") + f"{sensitive_summary(more)}. 공개 링크 {people}개가 열려 있어요.",
+                            f"/notes/n/{vault.ref_of(path)}"))
     quiet = in_quiet(store.prefs(space), now)
     done = []
     for a in alerts:

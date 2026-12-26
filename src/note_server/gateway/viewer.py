@@ -60,7 +60,7 @@ from ..core.schema import (
     UNCHECKED,
     tucked,
 )
-from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, Shares
+from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, PASSWORD, Shares, clean_name, password_ok, resolver, unlock_key
 from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
@@ -757,6 +757,108 @@ FIND_JS = r"""
 """
 APP_JS += SUGGEST_JS + CATS_JS + FIND_JS
 APP_JS += AREAS_JS
+# 노트 화면의 '공유'·'내보내기'와 설정의 '링크 복사'. 복사는 받아 오는 동안에도 클릭 권한이 유지되게 ClipboardItem(약속)을 먼저 쓴다.
+SHARE_JS = r"""
+(function () {
+  function copyFrom(promise) {
+    if (navigator.clipboard && window.ClipboardItem) {
+      const item = new ClipboardItem({'text/plain': promise.then(t => new Blob([t], {type: 'text/plain'}))});
+      return navigator.clipboard.write([item]).catch(() => promise.then(t => navigator.clipboard.writeText(t)));
+    }
+    return promise.then(t => {
+      if (navigator.clipboard) return navigator.clipboard.writeText(t);
+      const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy'); ta.remove(); if (!ok) throw new Error('copy');
+    });
+  }
+  document.querySelectorAll('.ex-copy').forEach(b => b.addEventListener('click', () => {
+    const msg = b.parentNode.querySelector('.msg');
+    const text = fetch(b.dataset.src, {credentials: 'same-origin'}).then(r => { if (!r.ok) throw new Error(); return r.text(); });
+    copyFrom(text).then(() => { msg.textContent = '내용을 복사했어요.'; }, () => { msg.textContent = '복사하지 못했어요.'; });
+  }));
+  document.querySelectorAll('[data-shcopy]').forEach(b => b.addEventListener('click', () => {
+    copyFrom(Promise.resolve(b.dataset.shcopy)).then(() => { b.textContent = '복사했어요'; }, () => { b.textContent = '복사 실패'; });
+    setTimeout(() => { b.textContent = '링크 복사'; }, 2000);
+  }));
+  const phone = !!navigator.share && matchMedia('(pointer:coarse)').matches;  // 휴대폰·태블릿은 앱 고르는 창, PC는 복사
+  document.querySelectorAll('details.shx').forEach(box => {
+    const $ = s => box.querySelector(s), d = box.dataset;
+    const chips = $('.ch'), name = $('.n'), days = $('.days'), pwon = $('.pwon'), pw = $('.pw'), go = $('.go'), list = $('.w');
+    const goText = phone ? '보내기' : '링크 만들고 복사';
+    let links = [], people = [], code = '';
+    const say = t => { $('.msg').textContent = t; };
+    const clean = s => s.trim().replace(/\s+/g, ' ');
+    const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+    const mine = () => links.find(l => same(l.to, clean(name.value)));
+    const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
+      if (tag === 'button') e.type = 'button'; e.textContent = text || ''; return e; };
+    function newCode() {
+      const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', r = crypto.getRandomValues(new Uint8Array(8));  // 32글자라 치우침이 없다
+      const s = Array.from(r, x => abc[x % 32]).join('');
+      return s.slice(0, 4) + '-' + s.slice(4);
+    }
+    function showPw() { pw.hidden = !pwon.checked; pw.querySelector('b').textContent = pwon.checked ? code : ''; }
+    function sync() {  // 이미 보낸 사람이면 그 링크의 비밀번호를 그대로 둔다
+      const l = mine();
+      code = l && l.password || newCode();
+      pwon.checked = !!(l && l.password);
+      chips.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(same(b.textContent, clean(name.value)))));
+      showPw();
+    }
+    function draw(j) {
+      links = j.links; people = j.people;
+      $('summary').textContent = links.length ? '공유 중 ' + links.length : '공유';
+      chips.textContent = '';
+      people.forEach(p => { const b = make('button', '', p);
+        b.addEventListener('click', () => { name.value = same(clean(name.value), p) ? '' : p; sync(); }); chips.append(b); });
+      list.textContent = ''; list.hidden = !links.length;
+      if (links.length) list.append(make('p', 'l', '공유 중 ' + links.length + '명'));
+      links.forEach(l => {
+        const row = make('div', 'p'), who = make('div', '', l.to || '이름 없음');
+        who.append(make('small', '', l.until + (l.password ? ' · 비밀번호 있음' : '')));
+        const again = make('button', 'lk', phone ? '다시 보내기' : '링크 복사'), off = make('button', 'lk x', '끄기');
+        again.addEventListener('click', () => give(l));
+        off.addEventListener('click', () => {
+          if (!confirm((l.to || '이름 없음') + ' 링크를 끌까요? 이 주소로는 더 이상 열리지 않아요.')) return;
+          call({on: false, token: l.token}).then(j => { draw(j); sync(); say('링크를 껐어요.'); }, e => say(e.message));
+        });
+        row.append(who, again, off); list.append(row);
+      });
+    }
+    const read = r => r.json().then(j => { if (!r.ok) throw new Error(j.error || '실패했어요.'); return j; });
+    const call = b => fetch('/notes/share', {method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json', 'X-CSRF': d.csrf}, body: JSON.stringify({path: d.path, ...b})}).then(read);
+    const tail = l => l.password ? ' 비밀번호는 따로 알려 주세요.' : '';
+    function give(l) {
+      if (!phone) return copyFrom(Promise.resolve(l.url)).then(() => say('링크를 복사했어요.' + tail(l)), () => say('복사하지 못했어요.'));
+      // 비밀번호를 건 링크는 제목도 숨긴다
+      return navigator.share(l.password ? {url: l.url} : {title: d.title, url: l.url}).then(() => say('보냈어요.' + tail(l)), e =>
+        say(e.name === 'AbortError' ? '링크는 켜 두었어요. 안 쓰면 꺼 주세요.' : '링크를 만들었어요. 아래 다시 보내기를 눌러 주세요.'));
+    }
+    go.textContent = goText;
+    name.addEventListener('input', sync);
+    pwon.addEventListener('change', showPw);
+    $('.pwcp').addEventListener('click', () => copyFrom(Promise.resolve(code)).then(() => say('비밀번호를 복사했어요.'), () => say('복사하지 못했어요.')));
+    box.addEventListener('toggle', () => {
+      if (!box.open) return;
+      go.disabled = true; say('');
+      fetch('/notes/share?' + d.q, {credentials: 'same-origin'}).then(read)
+        .then(j => { draw(j); sync(); go.disabled = false; }, e => say(e instanceof TypeError || e instanceof SyntaxError ? '연결이 안 돼요. 잠시 뒤 다시 열어 주세요.' : e.message));
+    });
+    go.addEventListener('click', () => {
+      if (d.sens && !pwon.checked && !confirm('이 노트에 ' + d.sens + '이 들어 있어요. 링크를 아는 사람은 누구나 볼 수 있어요. 그래도 보낼까요?')) return;
+      go.disabled = true;
+      const to = clean(name.value), req = call({on: true, to, days: Number(days.value), password: pwon.checked ? code : ''});
+      const done = req.then(j => { draw(j); sync(); return links.find(l => l.url === j.url); });
+      const sent = phone ? done.then(give)
+        : copyFrom(done.then(l => l.url)).then(() => done.then(l => say('링크를 복사했어요.' + tail(l))),
+          () => done.then(() => say('링크를 만들었어요. 아래 링크 복사를 눌러 주세요.')));
+      sent.catch(e => say(e.message)).then(() => { go.disabled = false; });
+    });
+  });
+})();
+"""
+APP_JS += SHARE_JS
 # '모두 고르기': data-checkall="이름" 체크박스가 같은 이름의 체크박스를 모두 켜고 끈다(휴지통)
 APP_JS += r"""
 document.addEventListener('change', ev => {
@@ -1284,18 +1386,30 @@ background:var(--acc);color:var(--acc-fg)!important;font-weight:500}.newbtn:hove
 border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 6px 24px rgba(0,0,0,.14);display:flex;flex-direction:column;gap:2px}
 .expx .pop>a,.expx .pop>button{display:block;text-align:left;border:0;background:none;color:var(--fg);font-size:14px;padding:8px 10px;border-radius:6px}
 .expx .pop>a:hover,.expx .pop>button:hover{background:var(--soft);text-decoration:none}
-.expx .shr{border-top:1px solid var(--line);margin-top:4px;padding:8px 10px 4px;font-size:13px;color:var(--mut)}
-.expx .shr b{display:block;color:var(--fg);font-weight:500;margin-bottom:4px}
-.expx .shr input{width:100%;font:inherit;font-size:13px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
-.expx .shr .row{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.expx .shr .row button{padding:5px 10px;font-size:13px}
-.expx .shr [hidden]{display:none!important}
-.expx .exp{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:13px;color:var(--mut)}
-.expx .exp select{font:inherit;font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
-.expx .until{font-size:12px}
+.meta .expx+.expx{margin-left:0}
+.expx .sp{width:min(360px,86vw);color:var(--fg);padding:14px;gap:0;font-size:14px}.sp [hidden]{display:none!important}
+.sp .h{font-size:17px;font-weight:600}.sp p{margin:0}.sp .d,.sp .l{font-size:13px;color:var(--mut);line-height:1.45}.sp .d{margin:2px 0 12px}.sp .l{margin-bottom:6px}
+.sp .warn{font-size:13px;color:var(--draft-fg);background:var(--draft-bg);border-radius:8px;padding:8px 10px;margin-bottom:12px;line-height:1.45}
+.sp .ch{display:flex;gap:6px;flex-wrap:wrap}.sp .ch:not(:empty){margin-bottom:8px}
+.sp .ch button{border:1px solid var(--line);border-radius:99px;padding:5px 12px;font-size:14px;background:none;color:var(--fg);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp .ch button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:var(--acc-fg)}
+.sp input.n{width:100%;font:inherit;font-size:14px;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);margin-bottom:8px}
+.sp .r{display:flex;justify-content:space-between;align-items:center;margin:0;padding:7px 0}
+.sp .r select{font:inherit;font-size:14px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+.sp .pw{display:flex;justify-content:space-between;align-items:center;background:var(--soft);border-radius:8px;padding:6px 10px}
+.sp .pw b{font-weight:600;letter-spacing:.04em;margin-left:8px}
+.sp .lk{background:none;border:0;color:var(--acc);font-size:13px;padding:6px}.sp .lk.x{color:var(--miss)}
+.expx .sp>.go,.expx .sp>.go:hover{width:100%;background:var(--acc);color:var(--acc-fg);border-radius:8px;padding:11px;font-size:15px;font-weight:600;margin-top:10px;text-align:center}.expx .sp>.go:disabled{opacity:.6}
+.sp .w{border-top:1px solid var(--line);margin-top:8px;padding-top:10px}
+.sp .p{display:flex;align-items:center;padding:6px 0;gap:2px}.sp .p>div{flex:1;min-width:0;overflow-wrap:anywhere}.sp .p small{display:block;color:var(--mut);font-size:12px}
+.shask{max-width:340px;margin:12vh auto 0;display:flex;flex-direction:column;gap:12px}.shask .lead,.shask .err{margin:0}
+.shask input{font:inherit;font-size:18px;letter-spacing:.08em;padding:11px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
+.shask .err{color:var(--miss);font-size:14px}.shask button{border:0;border-radius:8px;padding:12px;font-weight:600}
+.shb{display:flex;gap:6px;flex:none}
 @media (max-width:760px){.expx .pop{position:fixed;left:12px;right:12px;top:auto;bottom:calc(76px + env(safe-area-inset-bottom));width:auto;
 max-height:70vh;overflow-y:auto;z-index:30;box-shadow:0 8px 32px rgba(0,0,0,.25)}.expx .pop>a,.expx .pop>button{padding:12px 10px;font-size:15px}}
 .shlist{list-style:none;padding:0;margin:8px 0 0}.shl{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}
-.shl code{font-size:11px;word-break:break-all}.shl form{margin:0;flex:none}.expx .msg{font-size:12px;color:var(--acc);min-height:1em;margin:4px 0 0}
+.shl form{margin:0;flex:none}.expx .msg{font-size:12px;color:var(--acc);min-height:1em;margin:4px 0 0}
 /* 본문 편집 */
 .nedit-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px}.nedit-head .sp{flex:1}
 .nedit-head .tiny{color:var(--mut);font-size:12px}
@@ -1718,6 +1832,7 @@ class Viewer:
         review.shell = self
         self._gcache: dict[int, tuple[tuple, dict]] = {}
         self._glock = threading.Lock()
+        self._share_pw_miss: dict[tuple[str, str], deque] = {}  # 공개 링크 비밀번호 틀림(링크, IP)
         self._share_miss: dict[str, deque] = {}  # 공개 링크 잘못된 주소 시도(주소 맞히기 막기)
 
     # --- 공통 ---
@@ -2726,25 +2841,6 @@ class Viewer:
     def _shares(self, vault) -> Shares:
         return Shares(vault.root)
 
-    @staticmethod
-    def _share_resolver(vault):
-        """공개 링크 항목 → 지금 노트 경로(번호 우선, 옮겨도 따라감). 지워졌거나 비밀 폴더면 None."""
-        def resolve(e: dict) -> str | None:
-            path = None
-            n = e.get("number")
-            if isinstance(n, int):
-                try:
-                    path = vault.path_of_ref(str(n))
-                except NoteError:
-                    path = None
-            if path is None:
-                p = str(e.get("path") or "")
-                path = p if p and vault.index.get_meta(p) else None
-            if path is None or path.split("/", 1)[0] in SEALED_FOLDERS:
-                return None
-            return path
-        return resolve
-
     def _share_url(self, request: Request, tok: str) -> str:
         base = (getattr(self.r.spaces.settings, "public_url", "") or str(request.base_url)).rstrip("/")
         return f"{base}/share/{tok}"
@@ -2763,34 +2859,31 @@ class Viewer:
         return f"{d.year}. {d.month}. {d.day}. {d:%H:%M}까지"
 
     def _export_menu(self, request: Request, vault, path: str, body: str) -> str:
+        """'공유'(받는 사람별 공개 링크)와 '내보내기'. 주소·비밀번호는 기기 사본에 남지 않게 공유 창을 열 때 받아 온다."""
         kinds = vault.sensitive_kinds(body, contacts=True)  # 밖에 공개하기 전에 확인받을 값
         warn = f' data-sens="{html.escape(sensitive_summary(kinds))}"' if kinds else ""
         nq = ref_q(vault, path)
-        sid = request.cookies.get(COOKIE, "")
-        links = self._shares(vault).load()
-        resolve = self._share_resolver(vault)
-        tok = next((t for t, e in links.items() if resolve(e) == path), None)
-        url = self._share_url(request, tok) if tok else ""
-        until = self._until(links[tok].get("expires")) if tok else ""
-        label = {1: "1일", 7: "7일", 30: "30일(기본)", 90: "90일", 365: "1년", 0: "무제한"}
-        cur = 0 if tok and not links[tok].get("expires") else DEFAULT_DAYS
-        opts = "".join(f'<option value="{d}"{" selected" if d == cur else ""}>{label[d]}</option>'
+        n = len(self._shares(vault).of(resolver(vault), path))
+        label = {1: "1일", 7: "7일", 30: "30일", 90: "90일", 365: "1년", 0: "무제한"}
+        opts = "".join(f'<option value="{d}"{" selected" if d == DEFAULT_DAYS else ""}>{label[d]}</option>'
                        for d in DAY_CHOICES)
-        return (f'<details class="expx" data-path="{html.escape(path)}" data-csrf="{_csrf(sid)}"{warn}>'
-                '<summary class="gh">내보내기</summary><div class="pop" role="menu">'
+        title = html.escape(path.rsplit("/", 1)[-1].removesuffix(".md"))
+        return (f'<details class="expx shx" data-path="{html.escape(path)}" data-q="{nq}" data-title="{title}" '
+                f'data-csrf="{_csrf(request.cookies.get(COOKIE, ""))}"{warn}>'
+                f'<summary class="gh">{f"공유 중 {n}" if n else "공유"}</summary><div class="pop sp" role="group" aria-label="공유">'
+                '<b class="h">공유</b><p class="d">받는 사람은 로그인 없이 노트 전체를 봐요. 나중에 고친 내용도 보여요.</p>'
+                + (f'<p class="warn">⚠ {html.escape(sensitive_summary(kinds))}이 들어 있어요. 비밀번호를 켜는 걸 권해요.</p>' if kinds else "")
+                + '<p class="l">받는 사람</p><div class="ch"></div>'
+                '<input class="n" type="text" maxlength="40" autocomplete="off" placeholder="새 이름 (안 적어도 돼요)" aria-label="받는 사람 이름">'
+                f'<label class="r"><span>기간</span><select class="days">{opts}</select></label>'
+                '<label class="r tgl"><span>비밀번호</span><input type="checkbox" class="pwon"><span class="sw" aria-hidden="true"></span></label>'
+                '<div class="pw" hidden><span>자동으로 만듦<b></b></span><button type="button" class="lk pwcp">복사</button></div>'
+                '<button type="button" class="pri go">보내기</button><p class="msg" aria-live="polite"></p>'
+                '<div class="w" hidden></div></div></details>'
+                '<details class="expx"><summary class="gh">내보내기</summary><div class="pop" role="menu">'
                 f'<a href="/notes/export?{nq}" download role="menuitem">MD 파일로 받기</a>'
                 f'<button type="button" class="ex-copy" data-src="/notes/export?{nq}&amp;as=copy" role="menuitem">'
-                '내용 복사(클립보드)</button>'
-                '<div class="shr"><b>공개 링크</b>'
-                '<p class="off" style="margin:0"' + (" hidden" if tok else "") + '>로그인 없이 누구나 읽을 수 있는 주소를 만들어요.</p>'
-                f'<input class="url" type="text" readonly aria-label="공개 링크" value="{html.escape(url)}"'
-                + ("" if tok else " hidden") + '>'
-                f'<label class="exp">기간 <select class="days" aria-label="공개 기간">{opts}</select>'
-                f'<span class="until">{html.escape(until)}</span></label>'
-                '<div class="row"><button type="button" class="pri sh-on"' + (" hidden" if tok else "") + '>공개 링크 만들기</button>'
-                '<button type="button" class="gh sh-copy"' + ("" if tok else " hidden") + '>링크 복사</button>'
-                '<button type="button" class="gh sh-off"' + ("" if tok else " hidden") + '>링크 끄기</button></div>'
-                '<p class="msg" aria-live="polite"></p></div></div></details>')
+                '내용 복사(클립보드)</button><p class="msg" aria-live="polite"></p></div></details>')
 
     async def export(self, request: Request) -> Response:
         """노트 원문(.md, 속성 포함) 받기. as=copy면 복사용 글(제목 + 본문)."""
@@ -2814,8 +2907,29 @@ class Viewer:
         headers["Content-Disposition"] = f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name)}"
         return Response(raw, media_type="text/markdown; charset=utf-8", headers=headers)
 
+    def _share_state(self, request: Request, vault, path: str) -> dict[str, Any]:
+        """공유 창에 보일 것: 이 노트의 링크와 최근에 보낸 사람."""
+        shares = self._shares(vault)
+        return {"links": [{"token": t, "url": self._share_url(request, t), "to": e.get("to") or "",
+                           "until": self._until(e.get("expires")), "password": e.get("password") or ""}
+                          for t, e in shares.of(resolver(vault), path)],
+                "people": shares.people()}
+
+    async def share_state(self, request: Request) -> Response:
+        user = self.r._user(request)
+        if not user:
+            return JSONResponse({"error": "로그인이 풀렸어요. 새로 고친 뒤 다시 해 주세요."}, status_code=401)
+        vault = self.r.vault_for(user)
+        try:
+            data = vault.read(target(vault, request.query_params))
+        except NoteError as e:
+            return JSONResponse({"error": e.message}, status_code=404)
+        if data.get("sealed"):
+            return JSONResponse({"error": "비밀 노트는 공개할 수 없어요."}, status_code=403)
+        return JSONResponse(self._share_state(request, vault, data["path"]), headers={"Cache-Control": "no-store"})
+
     async def share(self, request: Request) -> Response:
-        """공개 링크 켜기·끄기(JSON). 켜면 주소를 돌려준다."""
+        """공개 링크 켜기·끄기(JSON). 켜면 주소를 돌려준다. 끌 때 token을 주면 그 링크만 끈다."""
         user = self.r._user(request)
         if not user:
             return JSONResponse({"error": "로그인이 풀렸어요. 새로 고친 뒤 다시 해 주세요."}, status_code=401)
@@ -2826,7 +2940,8 @@ class Viewer:
             d = json.loads(await request.body())
             path, on = str(d["path"]), bool(d["on"])
             days = int(d.get("days", DEFAULT_DAYS))
-        except (ValueError, KeyError, TypeError):
+            to, password, token = clean_name(d.get("to")), str(d.get("password") or ""), str(d.get("token") or "")
+        except (ValueError, KeyError, TypeError, AttributeError):
             return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
         vault = self.r.vault_for(user)
         try:
@@ -2836,15 +2951,19 @@ class Viewer:
         if data.get("sealed"):
             return JSONResponse({"error": "비밀 노트는 공개할 수 없어요."}, status_code=403)
         path = data["path"]
-        shares, resolve = self._shares(vault), self._share_resolver(vault)
+        shares, resolve = self._shares(vault), resolver(vault)
+        nostore = {"Cache-Control": "no-store"}
         if not on:
-            shares.revoke(resolve, path)
-            return JSONResponse({"ok": True, "url": ""})
+            shares.revoke(resolve, path, token or None)
+            return JSONResponse({"ok": True, "url": "", **self._share_state(request, vault, path)}, headers=nostore)
         if days not in DAY_CHOICES:
             return JSONResponse({"error": "고를 수 없는 기간이에요."}, status_code=400)
-        tok = shares.create(resolve, path, data.get("number"), user.username, days)
-        exp = shares.load().get(tok, {}).get("expires")
-        return JSONResponse({"ok": True, "url": self._share_url(request, tok), "expires": exp, "until": self._until(exp)})
+        if password and not PASSWORD.match(password):
+            return JSONResponse({"error": "비밀번호를 다시 만들어 주세요."}, status_code=400)
+        tok = shares.create(resolve, path, data.get("number"), user.username, days, to=to, password=password)
+        exp = (shares.get(tok) or {}).get("expires")
+        return JSONResponse({"ok": True, "url": self._share_url(request, tok), "expires": exp, "until": self._until(exp),
+                             **self._share_state(request, vault, path)}, headers=nostore)
 
     # 공개 링크 주소 맞히기 막기: 주소는 144비트 무작위라 추측은 사실상 불가능하지만, 틀린 주소를 계속 넣는 곳(IP)은 10분 동안 막는다.
     # 전체 합계로 막지는 않는다(남이 일부러 틀려서 정상 링크까지 막히게 하는 일을 피하려고).
@@ -2869,23 +2988,84 @@ class Viewer:
         with self._glock:
             self._share_miss.setdefault(ip, deque(maxlen=self.SHARE_MISS_PER_IP)).append(time.monotonic())
 
+    # 비밀번호를 틀린 횟수는 (링크, IP)마다 센다. 링크 전체로 막으면 주소만 아는 사람이 받는 사람까지 막을 수 있다.
+    SHARE_PW_TRIES = 8
+
+    def _share_pw_blocked(self, request: Request, token: str) -> bool:
+        now = time.monotonic()
+        with self._glock:
+            for k in list(self._share_pw_miss):
+                q = self._share_pw_miss[k]
+                while q and now - q[0] > self.SHARE_MISS_WINDOW:
+                    q.popleft()
+                if not q:
+                    del self._share_pw_miss[k]
+            return len(self._share_pw_miss.get((token, request.client.host if request.client else "?"), ())) >= self.SHARE_PW_TRIES
+
+    def _share_pw_missed(self, request: Request, token: str) -> None:
+        with self._glock:
+            self._share_pw_miss.setdefault((token, request.client.host if request.client else "?"),
+                                           deque(maxlen=self.SHARE_PW_TRIES)).append(time.monotonic())
+
+    @staticmethod
+    def _share_cookie(token: str) -> str:
+        return "share_" + hashlib.sha256(token.encode()).hexdigest()[:12]
+
+    def _share_open(self, request: Request, token: str, entry: dict) -> bool:
+        """비밀번호가 없거나, 이 기기에서 이미 맞혔는지."""
+        return not entry.get("password") or hmac.compare_digest(
+            request.cookies.get(self._share_cookie(token), "").encode(), unlock_key(token, entry).encode())
+
+    def _share_ask(self, msg: str = "", status: int = 200) -> Response:
+        """비밀번호 입력 화면. 노트 제목은 보이지 않는다."""
+        err = f'<p class="err" role="alert">{html.escape(msg)}</p>' if msg else ""
+        page = ('<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="robots" content="noindex">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>비밀번호 입력</title>'
+                f'<style>{CSS}</style></head><body><main><div class="inner"><form method="post" class="shask">'
+                '<h1 class="title">비밀번호 입력</h1><p class="lead">보낸 사람에게 받은 비밀번호를 넣어 주세요.</p>'
+                f'<input name="password" aria-label="비밀번호" autocomplete="off" autocapitalize="characters" '
+                f'spellcheck="false" maxlength="20" required autofocus>{err}<button class="pri">열기</button></form></div></main></body></html>')
+        return HTMLResponse(page, status_code=status, headers=self._public_headers())
+
+    async def public_unlock(self, request: Request) -> Response:
+        """비밀번호 확인(POST /share/토큰). 맞으면 이 기기에 30일 동안 기억한다."""
+        token = request.path_params["token"]
+        hit = None if self._share_blocked(request) else self._shared(token)
+        if not hit:
+            return await self.public_note(request)
+        if self._share_pw_blocked(request, token):
+            return self._share_ask("여러 번 틀려서 잠시 막았어요. 10분 뒤에 다시 해 주세요.", 429)
+        size = request.headers.get("content-length", "")
+        if not size.isdigit() or int(size) > 2000:  # 로그인 없는 자리라 큰 요청은 읽지 않는다
+            return self._share_ask("비밀번호가 맞지 않아요.", 413)
+        form = await request.form()
+        if hit[3].get("password") and not password_ok(hit[3], str(form.get("password", ""))):
+            self._share_pw_missed(request, token)
+            return self._share_ask("비밀번호가 맞지 않아요.", 403)
+        r = RedirectResponse(f"/share/{token}", status_code=303, headers=self._public_headers())
+        if hit[3].get("password"):
+            r.set_cookie(self._share_cookie(token), unlock_key(token, hit[3]), max_age=30 * 86400, path=f"/share/{token}",
+                         httponly=True, secure=self.r.secure, samesite="lax")
+        return r
+
     def _shares_box(self, request: Request, user, notice: str) -> str:
         vault = self.r.vault_for(user)
-        resolve = self._share_resolver(vault)
+        resolve = resolver(vault)
         csrf = f'<input type="hidden" name="csrf" value="{_csrf(request.cookies.get(COOKIE, ""))}">'
         rows = []
         for tok, e in sorted(self._shares(vault).load().items(), key=lambda kv: str(kv[1].get("created", "")), reverse=True):
             path = resolve(e)
             name = path.rsplit("/", 1)[-1].removesuffix(".md") if path else "(지워진 노트)"
             link = f'<a href="{note_url(vault, path)}">{html.escape(name)}</a>' if path else html.escape(name)
-            rows.append(f'<li class="shl"><div>{link}<div class="tiny">{html.escape(_day(str(e.get("created") or "")))} 만듦 · {html.escape(self._until(e.get("expires")))}'
-                        f' · <code>{html.escape(self._share_url(request, tok))}</code></div></div>'
+            url = html.escape(self._share_url(request, tok))
+            rows.append(f'<li class="shl"><div>{link}<div class="tiny">{html.escape(e.get("to") or "이름 없음")} · '
+                        f'{html.escape(self._until(e.get("expires")))}{" · 비밀번호 있음" if e.get("password") else ""}</div></div>'
+                        f'<div class="shb"><button type="button" class="gh" data-shcopy="{url}">링크 복사</button>'
                         f'<form method="post" action="/notes/share/off">{csrf}<input type="hidden" name="token" value="{tok}">'
-                        '<button class="gh">끄기</button></form></li>')
+                        '<button class="gh">끄기</button></form></div></li>')
         body = (f'<ul class="shlist">{"".join(rows)}</ul>' if rows else '<p class="tiny">켜 둔 공개 링크가 없어요.</p>')
         return (f'<section class="setbox" id="shares"><h2>공개 링크</h2>{notice}'
-                '<p class="lead">로그인 없이 읽을 수 있게 열어 둔 노트예요. 끄거나 기간이 지나면 그 주소로는 열리지 않아요. '
-                '노트 화면의 내보내기 메뉴에서 만들 수 있어요.</p>' + body + '</section>')
+                '<p class="lead">로그인 없이 볼 수 있게 보낸 노트예요. 끄거나 기간이 지나면 그 사람의 링크만 열리지 않아요.</p>' + body + '</section>')
 
     async def share_off(self, request: Request) -> Response:
         """설정 화면에서 공개 링크 끄기(폼)."""
@@ -2901,7 +3081,7 @@ class Viewer:
         return RedirectResponse(f"/notes/settings?at=shares&ok={quote(msg)}#shares", status_code=303)
 
     def _shared(self, token: str):
-        """토큰 → (공간 볼트, 노트 경로). 없으면 None. 공간마다 따로 두므로 차례로 찾는다."""
+        """토큰 → (공간 이름, 볼트, 노트 경로, 링크 항목). 없으면 None. 공간마다 따로 두므로 차례로 찾는다."""
         for name in self.r.spaces.names():
             try:
                 vault = self.r.spaces.vault(name)
@@ -2909,8 +3089,8 @@ class Viewer:
                 continue
             e = Shares(vault.root).get(token)
             if e is not None:
-                path = self._share_resolver(vault)(e)
-                return (name, vault, path) if path else None
+                path = resolver(vault)(e)
+                return (name, vault, path, e) if path else None
         return None
 
     @staticmethod
@@ -2933,7 +3113,9 @@ class Viewer:
                     f'<style>{CSS}</style></head><body><main><div class="inner"><p class="empty">'
                     '링크가 꺼졌거나 노트가 지워졌어요.</p></div></main></body></html>')
             return HTMLResponse(page, status_code=404, headers=self._public_headers())
-        space, vault, path = hit
+        space, vault, path, entry = hit
+        if not self._share_open(request, token, entry):
+            return self._share_ask()
         data = vault.read(path)
 
         def embed(target_: str, heading: str, size: str, depth: int) -> str | None:
@@ -2980,7 +3162,9 @@ class Viewer:
         if not hit:
             self._share_missed(request)
             return Response("not found", status_code=404)
-        _, vault, path = hit
+        _, vault, path, entry = hit
+        if not self._share_open(request, token, entry):
+            return Response("not found", status_code=404)
         body = vault.read(path)["body"]
         allowed = {m.group(1).strip().lstrip("/").lower() for m in _EMBED_RE.finditer(body)}
         if name.strip().lstrip("/").lower() not in allowed:
@@ -3878,9 +4062,11 @@ class Viewer:
         server.custom_route("/notes/edit", methods=["GET"], include_in_schema=False)(self.edit)
         server.custom_route("/notes/edit", methods=["POST"], include_in_schema=False)(self.edit_save)
         server.custom_route("/notes/export", methods=["GET"], include_in_schema=False)(self.export)
+        server.custom_route("/notes/share", methods=["GET"], include_in_schema=False)(self.share_state)
         server.custom_route("/notes/share", methods=["POST"], include_in_schema=False)(self.share)
         server.custom_route("/notes/share/off", methods=["POST"], include_in_schema=False)(self.share_off)
         server.custom_route("/share/{token}", methods=["GET"], include_in_schema=False)(self.public_note)
+        server.custom_route("/share/{token}", methods=["POST"], include_in_schema=False)(self.public_unlock)
         server.custom_route("/share/{token}/file", methods=["GET"], include_in_schema=False)(self.public_file)
         server.custom_route("/notes/static/{name}", methods=["GET"], include_in_schema=False)(self.static_file)
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
@@ -4484,57 +4670,6 @@ VIEWER_JS = r"""'use strict';
   document.addEventListener('click', ev => {  // 열린 ⋯ 메뉴는 바깥을 누르면 닫는다
     document.querySelectorAll('details.mv[open],details.dfilt[open],details.expx[open]').forEach(d => { if (!d.contains(ev.target)) d.open = false; }); });
 
-  // 노트 내보내기: 내용 복사, 공개 링크 켜기·끄기. 복사는 받아 오는 동안에도 클릭 권한이 유지되게 ClipboardItem(약속)을 먼저 쓴다.
-  function copyFrom(promise) {
-    if (navigator.clipboard && window.ClipboardItem) {
-      const item = new ClipboardItem({'text/plain': promise.then(t => new Blob([t], {type: 'text/plain'}))});
-      return navigator.clipboard.write([item]).catch(() => promise.then(t => navigator.clipboard.writeText(t)));
-    }
-    return promise.then(t => {
-      if (navigator.clipboard) return navigator.clipboard.writeText(t);
-      const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
-      const ok = document.execCommand('copy'); ta.remove(); if (!ok) throw new Error('copy');
-    });
-  }
-  document.querySelectorAll('details.expx').forEach(box => {
-    const msg = box.querySelector('.msg'), url = box.querySelector('.url');
-    const on = box.querySelector('.sh-on'), off = box.querySelector('.sh-off'), cp = box.querySelector('.sh-copy');
-    const say = t => { msg.textContent = t; };
-    box.querySelector('.ex-copy').addEventListener('click', ev => {
-      const src = ev.currentTarget.dataset.src;
-      const text = fetch(src, {credentials: 'same-origin'}).then(r => { if (!r.ok) throw new Error(); return r.text(); });
-      copyFrom(text).then(() => say('내용을 복사했어요.'), () => say('복사하지 못했어요.'));
-    });
-    function show(u) {
-      url.value = u; url.hidden = !u; on.hidden = !!u; off.hidden = cp.hidden = !u;
-      box.querySelector('.off').hidden = !!u;
-    }
-    const days = box.querySelector('.days'), until = box.querySelector('.until');
-    function call(flag) {
-      return fetch('/notes/share', {method: 'POST', credentials: 'same-origin',
-        headers: {'Content-Type': 'application/json', 'X-CSRF': box.dataset.csrf},
-        body: JSON.stringify({path: box.dataset.path, on: flag, days: Number(days.value)})})
-        .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || '실패'); return j; }));
-    }
-    on.addEventListener('click', () => {
-      if (box.dataset.sens && !confirm('이 노트에 ' + box.dataset.sens + '이 들어 있어요. 링크를 아는 사람은 누구나 볼 수 있어요. 그래도 공개할까요?')) return;
-      const req = call(true);
-      req.then(j => { show(j.url); until.textContent = j.until || ''; }, e => say(e.message));
-      copyFrom(req.then(j => j.url)).then(() => say('링크를 만들고 복사했어요.'),
-        () => req.then(() => say('링크를 만들었어요. 링크 복사를 눌러 주세요.'), () => {}));
-    });
-    cp.addEventListener('click', () => copyFrom(Promise.resolve(url.value))
-      .then(() => say('링크를 복사했어요.'), () => { url.select(); say('복사하지 못했어요. 주소를 직접 복사해 주세요.'); }));
-    off.addEventListener('click', () => {
-      if (!confirm('공개 링크를 끌까요? 이 주소로는 더 이상 열리지 않아요.')) return;
-      call(false).then(() => { show(''); until.textContent = ''; say('링크를 껐어요.'); }, e => say(e.message));
-    });
-    days.addEventListener('change', () => {  // 켜 둔 링크면 주소는 그대로 두고 기간만 지금부터 다시 센다
-      if (!url.value) return;
-      call(true).then(j => { until.textContent = j.until || ''; say('기간을 바꿨어요.'); }, e => say(e.message));
-    });
-    url.addEventListener('focus', () => url.select());
-  });
 })();
 """
 

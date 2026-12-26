@@ -239,3 +239,21 @@ def test_schedule_views_and_board_move(vault, full, tmp_path):
     r = c.post("/schedule", data={"csrf": token, "path": "50-schedule/B사 회의.md", "action": "todo",
                                   "back": "https://evil.example"}, follow_redirects=False)
     assert r.headers["location"].startswith("/schedule?")
+
+
+def test_shared_note_sensitive_alert(vault, full, tmp_path):
+    from note_server.core.shares import Shares, resolver
+
+    from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
+
+    r = vault.create(full, type="howto", title="DB 이관 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
+    Shares(vault.root).create(resolver(vault), r["path"], r["number"], "me", to="A")
+    store = PushStore(tmp_path / "p.db")
+    c = cfg(state_path=tmp_path / "r.json", titles=False)
+    now = at(2026, 12, 10, 13)
+    assert not [k for k in run_once(vault, c, store, "main", now) if k.startswith("share")]
+    n = vault.read(r["path"])
+    vault.edit_body(full, path=r["path"], base_hash=n["version"], base=n["body"], body=n["body"] + "\n\n담당 010-1234-5678")
+    assert [k for k in run_once(vault, c, store, "main", now) if k.startswith("share")]
+    [a] = [a for a in store.alerts("main") if a["kind"] == "share"]
+    assert a["body"] == "전화번호 1곳. 공개 링크 1개가 열려 있어요." and a["url"] == f"/notes/n/{r['number']}"

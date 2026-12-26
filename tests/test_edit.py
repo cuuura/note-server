@@ -131,7 +131,7 @@ def test_export_and_public_share(vault, full, tmp_path):
     assert c.get("/notes/export", params={"path": r["path"]}).status_code == 401
     c.post("/review/login", data={"username": "me", "password": PW})
     page = c.get("/notes/view", params={"path": r["path"]}).text
-    assert "내보내기" in page and "공개 링크 만들기" in page and "data-sens" not in page
+    assert "내보내기" in page and "<summary class=\"gh\">공유</summary>" in page and "data-sens" not in page
     note = vault.read(r["path"])
     vault.edit_body(full, path=r["path"], base_hash=note["version"], base=note["body"],
                     body=note["body"] + "\n\n담당 010-1234-5678")
@@ -144,7 +144,7 @@ def test_export_and_public_share(vault, full, tmp_path):
     sec = c.get("/notes/export", params={"path": "80-private/A사 운영 WAS 1 접속.md"})
     assert sec.status_code in (403, 404)
 
-    csrf = re.search(r'class="expx"[^>]*data-csrf="([^"]+)"', page).group(1)
+    csrf = re.search(r'class="expx shx"[^>]*data-csrf="([^"]+)"', page).group(1)
     payload = {"path": r["path"], "on": True}
     assert c.post("/notes/share", json=payload).status_code == 403
     url = c.post("/notes/share", json=payload, headers={"X-CSRF": csrf}).json()["url"]
@@ -165,8 +165,10 @@ def test_export_and_public_share(vault, full, tmp_path):
 
     c.post("/review/login", data={"username": "me", "password": PW})
     page = c.get("/notes/view", params={"path": r["path"]}).text
-    assert url in page and "링크 끄기" in page
-    csrf = re.search(r'class="expx"[^>]*data-csrf="([^"]+)"', page).group(1)
+    assert "공유 중 1" in page and url not in page  # 주소는 공유 창을 열 때 받아 온다(기기 사본에 안 남게)
+    got = c.get("/notes/share", params={"path": r["path"]})
+    assert got.json()["links"][0]["url"] == url and got.headers["cache-control"] == "no-store"
+    csrf = re.search(r'class="expx shx"[^>]*data-csrf="([^"]+)"', page).group(1)
     assert c.post("/notes/share", json={"path": r["path"], "on": False}, headers={"X-CSRF": csrf}).json()["ok"]
     c.cookies.clear()
     assert anon.get(f"/share/{tok}").status_code == 404
@@ -177,7 +179,7 @@ def test_share_settings_list_and_guess_limit(vault, full, tmp_path):
     c = _client(vault, tmp_path)
     c.post("/review/login", data={"username": "me", "password": PW})
     page = c.get("/notes/view", params={"path": r["path"]}).text
-    csrf = re.search(r'class="expx"[^>]*data-csrf="([^"]+)"', page).group(1)
+    csrf = re.search(r'class="expx shx"[^>]*data-csrf="([^"]+)"', page).group(1)
     url = c.post("/notes/share", json={"path": r["path"], "on": True}, headers={"X-CSRF": csrf}).json()["url"]
     tok = url.rsplit("/", 1)[-1]
     assert len(tok) >= 24
@@ -205,7 +207,7 @@ def test_share_expiry(vault, full, tmp_path):
     c.post("/review/login", data={"username": "me", "password": PW})
     page = c.get("/notes/view", params={"path": r["path"]}).text
     assert '<option value="30" selected>' in page and '<option value="0">무제한' in page
-    csrf = re.search(r'class="expx"[^>]*data-csrf="([^"]+)"', page).group(1)
+    csrf = re.search(r'class="expx shx"[^>]*data-csrf="([^"]+)"', page).group(1)
     h = {"X-CSRF": csrf}
     j = c.post("/notes/share", json={"path": r["path"], "on": True}, headers=h).json()  # 기본 30일
     exp = datetime.fromisoformat(j["expires"])
@@ -223,6 +225,104 @@ def test_share_expiry(vault, full, tmp_path):
     assert tok not in c.get("/notes/settings").text
     j3 = c.post("/notes/share", json={"path": r["path"], "on": True, "days": 7}, headers=h).json()
     assert j3["url"] != j["url"]  # 만료된 뒤 다시 켜면 새 주소
+
+
+def _share_setup(vault, full, tmp_path):
+    r = _howto(vault, full)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    page = c.get("/notes/view", params={"path": r["path"]}).text
+    h = {"X-CSRF": re.search(r'class="expx shx"[^>]*data-csrf="([^"]+)"', page).group(1)}
+    return r, c, lambda **kw: c.post("/notes/share", json={"path": r["path"], "on": True, **kw}, headers=h).json()
+
+
+def test_share_link_per_person(vault, full, tmp_path):
+    r, c, send = _share_setup(vault, full, tmp_path)
+    a, b, none = send(to="A사 김하늘"), send(to="개발팀"), send()
+    assert len({a["url"], b["url"], none["url"]}) == 3
+    again = send(to="  a사   김하늘 ", days=7)  # 같은 사람은 주소 그대로, 기간만 새로
+    assert again["url"] == a["url"] and again["expires"] != a["expires"]
+    assert len(again["links"]) == 3 and again["people"][0].casefold() == "a사 김하늘"
+    tok = a["url"].rsplit("/", 1)[-1]
+    left = send(on=False, token=tok)
+    assert [x["to"] for x in left["links"]] == ["", "개발팀"] and "개발팀" in left["people"]
+    assert c.get(f"/share/{tok}").status_code == 404
+    assert c.get("/share/" + b["url"].rsplit("/", 1)[-1]).status_code == 200
+    st = c.get("/notes/settings").text
+    assert "개발팀 ·" in st and "이름 없음 ·" in st
+
+
+def test_share_old_file_still_opens(vault, full, tmp_path):
+    """받는 사람 칸이 없던 때 만든 링크: 주소가 그대로 열리고 '이름 없음'으로 이어 쓴다."""
+    import json
+
+    r, c, send = _share_setup(vault, full, tmp_path)
+    f = vault.root / ".note-server" / "shares.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps({"links": {"o" * 24: {"path": r["path"], "number": r["number"], "by": "me",
+                                                  "created": "2026-12-20T00:00:00+00:00", "expires": None}}}), encoding="utf-8")
+    assert c.get("/share/" + "o" * 24).status_code == 200
+    assert send()["url"].endswith("/" + "o" * 24)
+
+
+def test_share_password(vault, full, tmp_path):
+    r, c, send = _share_setup(vault, full, tmp_path)
+    assert "error" in send(to="A", password="1234")
+    j = send(to="A", password="7KQ4-M2XP")
+    tok = j["url"].rsplit("/", 1)[-1]
+    assert j["links"][0]["password"] == "7KQ4-M2XP"
+    assert "7KQ4" not in c.get("/notes/settings").text and "비밀번호 있음" in c.get("/notes/settings").text
+    c.cookies.clear()
+    p = c.get(f"/share/{tok}")
+    assert "비밀번호 입력" in p.text and "DB 이관" not in p.text and "덤프" not in p.text
+    assert c.get(f"/share/{tok}/file", params={"name": "a.png"}).status_code == 404
+    bad = c.post(f"/share/{tok}", data={"password": "AAAA-AAAA"})
+    assert bad.status_code == 403 and "DB 이관" not in bad.text
+    assert c.post(f"/share/{tok}", data={"password": "x" * 3000}).status_code == 413
+    ok = c.post(f"/share/{tok}", data={"password": "7kq4m2xp"}, follow_redirects=False)
+    assert ok.status_code == 303 and f"Path=/share/{tok}" in ok.headers["set-cookie"] and "HttpOnly" in ok.headers["set-cookie"]
+    assert "덤프" in c.get(f"/share/{tok}").text
+    c.cookies.clear()
+    for _ in range(8):
+        c.post(f"/share/{tok}", data={"password": "AAAA-AAAA"})
+    assert c.post(f"/share/{tok}", data={"password": "7KQ4-M2XP"}).status_code == 429  # 맞아도 잠시 막는다
+
+
+def test_share_password_change_locks_again(vault, full, tmp_path):
+    r, c, send = _share_setup(vault, full, tmp_path)
+    tok = send(to="A", password="7KQ4-M2XP")["url"].rsplit("/", 1)[-1]
+    c.post(f"/share/{tok}", data={"password": "7KQ4-M2XP"})
+    assert "덤프" in c.get(f"/share/{tok}").text
+    send(to="A", password="7KQ4-M2XQ")
+    assert "덤프" not in c.get(f"/share/{tok}").text
+    send(to="A")
+    assert "덤프" in c.get(f"/share/{tok}").text
+
+
+def test_share_watch_new_sensitive_value(vault, full, tmp_path):
+    from note_server.core.shares import Shares, ShareWatch, resolver
+
+    r = _howto(vault, full)
+    w = ShareWatch(tmp_path / "w" / "share-watch.json")
+
+    def add(text):
+        n = vault.read(r["path"])
+        vault.edit_body(full, path=r["path"], base_hash=n["version"], base=n["body"], body=n["body"] + "\n\n" + text)
+
+    assert w.check(vault) == []
+    sh = Shares(vault.root)
+    for to in ("A", "B"):
+        sh.create(resolver(vault), r["path"], r["number"], "me", to=to)
+    assert w.check(vault) == []
+    add("그냥 글")
+    assert w.check(vault) == []
+    add("담당 010-1234-5678")
+    assert w.check(vault) == [(r["path"], {"phone": 1}, 2)]
+    assert w.check(vault) == []  # 한 번만
+    assert "010-1234" not in w.path.read_text(encoding="utf-8")
+    add("담당 010-1111-2222")
+    sh.create(resolver(vault), r["path"], r["number"], "me", to="A")  # 넣은 뒤 다시 보냈으면 알고 보낸 것
+    assert w.check(vault) == []
 
 
 def test_sensitive_warning_on_note_and_lint(vault, full, vault_dir, tmp_path):
