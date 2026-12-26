@@ -78,17 +78,3 @@ def test_secret_and_flash_urls(vault, full, tmp_path):
     loc = r.headers["location"]
     assert quote("B사 점검") not in loc and quote(f"#{no}") in loc
     assert "B사 점검: 보류" in c.get(loc).text  # 화면에는 제목으로 보인다
-
-
-def test_task_has_no_draft_pill(vault, full, tmp_path):
-    """일정은 승인 대상이 아니라서 노트 화면에 '초안'으로 보이면 안 된다. 다른 초안은 그대로 표시한다."""
-    pill = '<span class="pill draft">초안</span>'
-    t = vault.create(full, type="task", title="B사 점검", properties={"due": "2026-12-21"}, sections={"내용": "x"})
-    n = vault.create(full, type="howto", title="DB 이관 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
-    c = _login(vault, tmp_path)
-    assert pill not in c.get(f"/notes/n/{vault.read(t['path'])['number']}").text
-    assert pill in c.get(f"/notes/n/{vault.read(n['path'])['number']}").text
-    assert pill not in c.get("/notes?q=B사 점검").text
-    assert pill in c.get("/notes?q=이관").text
-    assert c.get("/notes").text.count(pill) == 1
-    assert [d["path"] for d in vault.drafts()] == [n["path"]]

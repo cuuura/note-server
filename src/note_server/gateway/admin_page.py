@@ -35,7 +35,7 @@ from .review import COOKIE, ReviewApp, _csrf
 GRADE_KO = {"read": "읽기", "draft": "초안 쓰기", "full": "전체"}
 PRESET_DESC = {"work": "고객사·프로젝트·장애·절차 중심(지금까지의 규정)",
                "personal": "생활 주제·레시피·여행·가족 일정 중심. 형식 검사는 같아요"}
-GRADE_DESC = {"read": "검색·읽기만", "draft": "초안까지(사람이 승인)", "full": "검증된 노트도 바로 고침"}
+GRADE_DESC = {"read": "검색·읽기만", "draft": "검증 전 노트까지", "full": "검증된 노트도 바로 고침"}
 
 CSS = """<style>
 .adm .phead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.adm .cnt{color:var(--mut);font-size:14px}
@@ -169,7 +169,7 @@ class AdminPage:
         add = f"""<h2 class="sub" id="add">새 회원</h2>
 <form method="post" action="/admin/user/add" class="form box"><input type="hidden" name="csrf" value="{_csrf(sid)}">
 <label>종류</label><div class="kinds">
-<label><input type="radio" name="kind" value="person" checked><div><b>사람</b><span>노트 화면에 로그인하고 초안을 승인해요. AI 앱도 같은 아이디·비밀번호로 연결해요</span></div></label>
+<label><input type="radio" name="kind" value="person" checked><div><b>사람</b><span>노트 화면에 로그인하고 승인 화면을 써요. AI 앱도 같은 아이디·비밀번호로 연결해요</span></div></label>
 <label><input type="radio" name="kind" value="agent"><div><b>에이전트 계정</b><span>사람과 상관없는 AI 전용 계정이 따로 필요할 때</span></div></label></div>
 <div class="grid2"><div><label for="nu">아이디 <small>영문 소문자·숫자</small></label>
 <input id="nu" name="username" required pattern="[a-z0-9][a-z0-9._\\-]{{1,31}}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
@@ -325,7 +325,7 @@ class AdminPage:
         perms = f"""<form method="post" action="/admin/user" class="form box">{hid}<input type="hidden" name="action" value="perms">
 <h3>권한</h3><div class="grid2"><div><label for="g">등급</label><select id="g" name="grade">{grade_opts}</select></div>
 <div><label for="ag">에이전트 이름 <small>git 커밋에 남는 이름</small></label><input id="ag" name="agent" value="{html.escape(u.agent)}" required></div></div>
-<label class="ck"><input type="checkbox" name="reviewer" value="1"{" checked" if u.reviewer else ""}><div>사람·검토자<span>노트 화면에 로그인하고 초안을 승인해요. 끄면 에이전트 계정이 돼요(계정 비밀번호로 MCP 연결)</span></div></label>
+<label class="ck"><input type="checkbox" name="reviewer" value="1"{" checked" if u.reviewer else ""}><div>사람·검토자<span>노트 화면에 로그인하고 승인 화면을 써요. 끄면 에이전트 계정이 돼요(계정 비밀번호로 MCP 연결)</span></div></label>
 <label class="ck"><input type="checkbox" name="admin" value="1"{" checked" if u.admin else ""}><div>관리자<span>이 화면에 들어올 수 있어요(검토자도 같이 켜져요)</span></div></label>
 <button class="go">저장</button></form>"""
         space = f"""<form method="post" action="/admin/user" class="form box">{hid}<input type="hidden" name="action" value="space">

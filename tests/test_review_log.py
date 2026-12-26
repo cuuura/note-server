@@ -1,9 +1,6 @@
 """검토 의견과 반영 내용은 노트 본문이 아니라 검토 기록(이력의 비고)에 남는다."""
 import json
 
-import pytest
-
-from note_server.core.errors import NoteError
 from note_server.core.reviews import cut_section, parse_section
 from note_server.core.vault import Agent, Vault
 
@@ -58,8 +55,6 @@ def test_note_only_and_old_way(vault):
     got = vault.read(r["path"])
     assert "검토 의견" not in got["body"] and "review_comments" not in got
     assert vault.history(r["path"])[0]["note"] == "제목 확인함"
-    with pytest.raises(NoteError):  # 남이 만든 초안에는 못 적는다
-        vault.edit_draft(Agent("other", "draft"), path=r["path"], base_hash=r["version"], review_note="x")
 
 
 def test_approve_closes_and_secret_value_linked(vault, tmp_path):

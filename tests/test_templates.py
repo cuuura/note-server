@@ -80,14 +80,6 @@ def test_hub_is_required_only_for_work(pv, drafter):
     pv.create(drafter, type="decision", title="개인 결정", properties={"summary": "s", "area": "사람"}, sections=secs)
 
 
-def test_personal_notes_need_approval_only_for_knowledge(pv, drafter):
-    for typ, title, sec in (("talk", "개인 대화", "나눈 이야기"), ("memo", "개인 메모", "내용"), ("thing", "기타", "무엇인지"),
-                            ("term", "고윳값", "뜻")):
-        pv.create(drafter, type=typ, title=title, properties={"area": "개인", "summary": "s"}, sections={sec: "x"}, strict=True)
-    pv.create(drafter, type="talk", title="업무 통화", properties={"area": "업무", "summary": "s"}, sections=TALK, strict=True)
-    assert {d["title"] for d in pv.drafts() if d["type"] != "area"} == {"고윳값", "업무 통화"}
-
-
 def test_group_gives_area_to_its_notes(pv, drafter):
     pv.create(drafter, type="group", title="선형대수", properties={"area": "사람", "summary": "2학기 과목", "state": "active"},
               sections={"무엇인지": "2학기 전공 과목"}, strict=True)

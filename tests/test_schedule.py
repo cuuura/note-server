@@ -150,11 +150,6 @@ def test_schedule_base_is_valid_yaml():
     assert {v["type"] for v in d["views"]} == {"table", "kanban", "calendar"}
 
 
-def test_tasks_are_not_in_review_queue(vault, full):
-    vault.create(full, type="task", title="A사 점검", properties={"date": "2026-12-10"}, sections={"내용": "x"})
-    assert "A사 점검" not in [d["title"] for d in vault.drafts()]
-
-
 def test_update_task_link_fields_progress_line(vault, full):
     """영역·프로젝트·관련 노트를 바꿔도 진행 기록에 링크를 다시 쓰지 않아 저장이 막히지 않는다."""
     me = full

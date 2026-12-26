@@ -64,7 +64,7 @@ from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import _split
-from . import issue_view
+from . import ask_view, issue_view
 from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
@@ -116,7 +116,7 @@ SHORTCUTS = [
     ("노트 목록: 개인·업무", "Alt", "1·2"),
     ("업무 목록: 폴더·종류·고객사·프로젝트", "Ctrl", "Alt", "F·T·C·P"),
     ("개인 목록: 날짜·종류·주제·사람", "Ctrl", "Alt", "D·T·S·U"),
-    ("승인 화면: 의견 칸", "Alt", "C"), ("승인 화면: 의견 남기기", "Ctrl", "Enter"), ("승인 화면: 승인", "Ctrl", "Alt", "A"),
+    ("승인 화면: 의견 칸", "Alt", "C"), ("승인 화면: 의견 남기기", "Ctrl", "Enter"), ("승인 화면: 확인했어요", "Ctrl", "Alt", "A"),
     ("노트 편집", "Ctrl", "E"), ("편집 화면: 저장", "Ctrl", "S"),
     ("새로 넣기 창: 넣기", "Ctrl", "Enter"), ("새로 넣기 창: 파일 넣기", "Ctrl", "Alt", "U"),
 ]
@@ -1551,7 +1551,7 @@ color:#cfd8d2;max-width:150px}
 padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 .cb .cbc:hover{background:#ffffff22}.cb .cbc.ok{color:#8fd6b0;border-color:#8fd6b055}
 .body .cb pre{margin:0;border-radius:0}
-""" + issue_view.CSS + code_css() + "\n"
+""" + issue_view.CSS + ask_view.ASK_CSS + code_css() + "\n"
 
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
@@ -1660,15 +1660,15 @@ def _outline(rendered: str) -> tuple[str, list[tuple[int, str, str]]]:
 
 
 def _status_ko(st: str | None, needs: bool) -> str:
-    """상태 표시 글자. 승인 대상이 아닌 노트(일정, 개인 메모·기록·대상)는 '초안'이라고 하지 않는다(승인 대기로 오해한다)."""
-    if st == "draft" and not needs:
-        return ""
-    return STATUS_KO.get(st or "", "")
+    """상태 표시 글자. AI가 묻는 곳이 있으면 그것을, 아니면 검증 전(draft)은 따로 적지 않는다(승인을 기다리는 것이 아니다)."""
+    if needs:
+        return "AI 보정 필요"
+    return "" if st == "draft" else STATUS_KO.get(st or "", "")
 
 
 def _pill_status(st: str | None, needs: bool) -> str:
     label = _status_ko(st, needs)
-    return f'<span class="pill {html.escape(st or "")}">{label}</span>' if label else ""
+    return f'<span class="pill {"draft" if needs else html.escape(st or "")}">{label}</span>' if label else ""
 
 
 def _json_attr(data) -> str:
@@ -2130,7 +2130,7 @@ class Viewer:
             more = f" 외 {len(into) - 1}건" if len(into) > 1 else ""
             tiny = f"→ {self._note_label(vault, into[0])}{more} · {tiny}"
         return (f'<a class="card" href="{note_url(vault, d["path"])}"><div class="row">'
-                f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"), vault.needs_approval(d["path"], d.get("type")))}</div>'
+                f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"), vault.needs_approval(d["path"]))}</div>'
                 + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if _plain(d.get("summary") or "") else "")
                 + (f'<div class="tiny">{html.escape(tiny)}</div>' if tiny else "") + "</a>")
 
@@ -2167,7 +2167,7 @@ class Viewer:
         sid = request.cookies.get(COOKIE, "")
         vault = self.r.vault_for(user)
         try:
-            drafts = len(vault.drafts()) + len(vault.pending_proposals()) + len(vault.area_requests.pending())
+            drafts = len(vault.ask_groups()) + len(vault.pending_proposals()) + len(vault.area_requests.pending())
         except Exception:  # noqa: BLE001 - 숫자 하나 때문에 화면이 죽지 않게
             drafts = 0
         badge = f'<span class="badge">{drafts}</span>' if drafts else ""
@@ -2300,11 +2300,11 @@ class Viewer:
             return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault, mode), mode=mode)
         notes = [d for d in self._in_mode(vault, mode, vault.index.recent(5000)) if not _tucked(d)]
         recent = "".join(self._card(d, vault) for d in notes[:30]) or '<p class="empty">아직 노트가 없습니다.</p>'
-        drafts = vault.drafts()
+        asks = vault.ask_groups()
         props = vault.pending_proposals()
         areq = vault.area_requests.pending()
         total = sum(counts.values())
-        waiting = "·".join(x for x in (f"초안 {len(drafts)}건" if drafts else "",
+        waiting = "·".join(x for x in (f"AI 보정 {len(asks)}건" if asks else "",
                                        f"수정 제안 {len(props)}건" if props else "",
                                        f"영역 변경 요청 {len(areq)}건" if areq else "") if x)
         banner = (f'<div class="banner"><span>승인을 기다리는 {waiting}이 있어요</span>'
@@ -2312,7 +2312,7 @@ class Viewer:
         stats = (f'<div class="stats"><div><b>{total}</b><span>전체 노트</span></div>'
                  f'<div><b>{counts.get(CUSTOMERS, 0)}</b><span>고객사</span></div>'
                  f'<div><b>{counts.get(LOGS, 0)}</b><span>기록</span></div>'
-                 f'<div><b>{len(drafts) + len(props)}</b><span>승인 대기</span></div></div>')
+                 f'<div><b>{len(asks) + len(props) + len(areq)}</b><span>승인 대기</span></div></div>')
         if mode == "personal":
             body = self._personal_home(vault, notes)
             return self._shell(request, user, "노트", f'<div class="inner">{msearch}{banner}{body}</div>',
@@ -2499,7 +2499,7 @@ class Viewer:
         crumb = [f'<a href="/notes/folder?f={quote(parts[0])}">{html.escape(FOLDER_KO.get(parts[0], parts[0]))}</a>'
                  if parts[0] in FOLDER_KO else html.escape(parts[0])]
         crumb += [html.escape(p) for p in parts[1:-1]]
-        mode, needs = self._mode_of(vault, path), vault.needs_approval(path, typ)
+        mode, needs = self._mode_of(vault, path), vault.needs_approval(path)
         folder_label = " / ".join([FOLDER_KO.get(parts[0], parts[0]), *parts[1:-1]])
         if mode == "personal":  # 폴더 대신 영역과 종류를 보인다
             aview = vault.areas()
@@ -2510,9 +2510,14 @@ class Viewer:
         crumb_html = '<span aria-hidden="true">/</span>'.join(f"<span>{c}</span>" for c in crumb)
         when = _day(props_d.get("updated") or props_d.get("created") or "")
         nq = ref_q(vault, path)
-        review = (f'<a href="/review/note?{nq}">승인 화면에서 보기</a>' if status == "draft" and needs else "")
+        review = (f'<a class="pri" href="/review/note?{nq}">AI 보정에 답하기</a>' if needs else "")
+        if status == "draft" and not needs and typ not in ("task", "area") and self._editable(path):
+            review = (f'<form method="post" action="/review/note" style="margin:0"><input type="hidden" name="csrf" '
+                      f'value="{_csrf(request.cookies.get(COOKIE, ""))}"><input type="hidden" name="path" value="{html.escape(path)}">'
+                      f'<input type="hidden" name="version" value="{html.escape(data["version"])}"><input type="hidden" name="back" value="note">'
+                      '<button class="gh" name="action" value="approve" title="직접 읽어 보고 내용이 맞으면 누르세요. 검증됨이 돼요">확인했어요</button></form>')
         if typ == "task":  # 일정은 승인 대상이 아니고 웹에서 바로 고친다
-            review = (f'<a class="pri" href="/schedule/edit?{nq}">일정 편집</a>'
+            review += (f'<a class="{"gh" if needs else "pri"}" href="/schedule/edit?{nq}">일정 편집</a>'
                       f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
         kind_name = self.kind_name(props_d)
         meta = (_pill_status(status, needs) + (f'<span class="pill">{html.escape(kind_name)}</span>' if typ else "")
@@ -3348,7 +3353,7 @@ class Viewer:
             nodes[r["path"]] = {"id": r["path"], "t": r["title"], "k": "note",
                                 "f": FOLDER_GROUP.get(r["path"].split("/", 1)[0], "note"),
                                 "h": note_url(vault, r["path"]),
-                                "st": _status_ko(r["status"], vault.needs_approval(r["path"], r["type"])), "ty": KIND_KO.get(r["type"] or "", ""),
+                                "st": _status_ko(r["status"], vault.needs_approval(r["path"])), "ty": KIND_KO.get(r["type"] or "", ""),
                                 "m": _plain(r["summary"] or "")[:120], "no": nums.get(r["path"]) or 0,
                                 "a": view.path_of(view.area_of(r["path"])),
                                 "al": " ".join(texts.get(r["path"], {}).get("aliases", ()))[:200]}

@@ -22,9 +22,6 @@ def test_edit_draft_keeps_rules(vault, full, drafter):
     vault.create(full, type="howto", title="DB 이관 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
     v = vault.read("DB 이관 절차")["version"]
     with pytest.raises(NoteError) as e:
-        vault.edit_draft(drafter, path="DB 이관 절차", base_hash=v, sections={"절차": "x"})
-    assert e.value.code == "forbidden"
-    with pytest.raises(NoteError) as e:
         vault.edit_draft(full, path="A사", base_hash=vault.read("A사")["version"], sections={"개요": "x"})
     assert e.value.code == "verified_note"
     with pytest.raises(NoteError) as e:

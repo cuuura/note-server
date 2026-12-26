@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from . import progress
 from .actors import AI_OLD, SYSTEM_ACTORS, actor_of, stamp, what_of
+from .asks import ASK_DIR, AskMixin, AskStore, words_of
 from .checks import check_note, check_title, note_too_large
 from .errors import NoteError, Problems
 from .index import Index
@@ -30,7 +31,6 @@ from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
 from .reviews import REVIEW_DIR, Entry, ReviewLog, close, cut_section, parse_section, pending, reply_text
 from .reviews import SECTION as REVIEW_SECTION
-from .risky import risky_commands
 from .sametask import RECENT_DONE_DAYS, OpenTask, cause_hint, same_task_hint
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .area_requests import RequestStore
@@ -38,7 +38,7 @@ from .areas import PERSONAL, AreaSettings, AreaView
 from .areas import build as build_areas
 from .schedule_settings import ScheduleSettings, holidays_between
 from .space_profile import SpaceProfile
-from .templates import TYPE_KIND, Template, TemplateSet, check_new
+from .templates import Template, TemplateSet, check_new
 from .schedule import (
     DONE_MARK,
     RANGES,
@@ -147,7 +147,7 @@ def _normalize_dates(props: dict[str, Any]) -> None:
             pass
 
 
-class Vault:
+class Vault(AskMixin):
     def __init__(
         self,
         root: Path,
@@ -182,6 +182,8 @@ class Vault:
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
         self.reviews = ReviewLog(self.root / REVIEW_DIR)  # 검토 의견과 반영 내용(본문 밖)
+        self.asks = AskStore(self.root / ASK_DIR)  # AI 보정: AI가 헷갈려서 묻는 곳(본문 밖)
+        self._asks_cache: tuple[Any, dict[str, list]] = (None, {})
         self.profile = SpaceProfile(self.root)  # 공간 설정: 필터 정책·작성 요령
         self.templates = TemplateSet(self.root)  # 노트 틀: 기본 틀 + 이 볼트에서 고친 틀
         self.sched = ScheduleSettings(self.root)  # 일정 설정: 거주 국가(공휴일), 업무 구분, 노트 번호
@@ -235,14 +237,10 @@ class Vault:
         name = (link_targets(props.get("area")) or [None])[0] or self._inherited_area(view, props)[0]
         return bool(name) and view.root_of(name) == PERSONAL
 
-    def needs_approval(self, path: str, ntype: str | None) -> bool:
-        """사람이 승인해야 하는 노트인가. 일정은 진행 상황이라 아니고, 개인 영역은 지식만 승인한다
-        (2026-12-23 사용자 결정). 업무는 모두 승인한다."""
-        if ntype == "task":
-            return False
-        if not self.areas().is_personal(path):
-            return True
-        return TYPE_KIND.get(ntype or "") not in ("메모", "기록", "대상")
+    def needs_approval(self, path: str) -> bool:
+        """사람이 봐야 하는 노트인가: AI가 헷갈린 곳을 묻고 있는 노트만(2026-12-26 사용자 결정).
+        나머지는 승인 없이 바로 쓰고, '검증됨'은 사람이 직접 확인한 노트에만 붙인다."""
+        return path in self.open_asks()
 
     def _area_for_new(self, type: str, props: dict[str, Any], agent: Agent, filled: dict[str, Any]) -> None:
         """새 노트의 영역을 정한다. 직접 준 값 > 프로젝트·고객사(물려받음, 파일에 안 씀) > 기본값(파일에 씀).
@@ -1413,6 +1411,7 @@ class Vault:
         shutil.rmtree(box, ignore_errors=True)
         if isinstance(n, int) and n not in {r[1] for r in self.index.numbers()}:
             self.reviews.remove(n)
+            self.asks.remove(n)
 
     def purge_trash(self, days: int | None = None) -> int:
         """TRASH_DAYS(기본 30일)가 지난 휴지통 항목을 아주 지운다. 지운 개수."""
@@ -1467,6 +1466,11 @@ class Vault:
         comments = self._open_reviews(rel, full)
         if comments:
             out["review_comments"] = comments
+        asks = self.open_asks().get(rel)
+        if asks:
+            out["unsure"] = [{k: v for k, v in (("kind", a.kind), ("question", a.question), ("why", a.why), ("text", a.text),
+                                                ("property", a.property), ("options", a.options), ("lines", a.lines)) if v}
+                             for a in asks]
         return out
 
     def fresh_inbox(self) -> None:
@@ -1552,9 +1556,9 @@ class Vault:
                 "검증된(verified) 노트는 직접 고칠 수 없습니다.",
                 fix="propose_edit로 수정 제안을 보내세요. 사람이 승인 화면에서 반영하면 바뀝니다.",
             )
-        if agent.grade == "draft":
-            if not (status == "draft" and note.properties.get("author") == agent.name):
-                raise NoteError("forbidden", "초안 등급은 자기가 만든 draft 노트만 고칠 수 있습니다.")
+        # 검증 전 노트는 누가 만들었든 고친다. 잘못 고친 것은 이력에서 되돌린다(2026-12-26 사용자 결정)
+        if agent.grade == "draft" and (status not in ("draft", "outdated") or note.properties.get("type") == "area"):
+            raise NoteError("forbidden", "초안 등급으로는 고칠 수 없는 노트입니다(영역·수집함 등).")
 
     def create(
         self,
@@ -1566,8 +1570,10 @@ class Vault:
         sections: dict[str, str] | None = None,
         lead: str = "",
         strict: bool = False,
+        unsure: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """type은 틀 이름(예: talk, issue)이나 화면 이름(예: 대화). strict면 틀의 요약·항목·분량까지 검사한다(AI가 쓸 때)."""
+        """type은 틀 이름(예: talk, issue)이나 화면 이름(예: 대화). strict면 틀의 요약·항목·분량까지 검사한다(AI가 쓸 때).
+        unsure는 AI가 헷갈린 곳(asks.py)."""
         agent.require("draft")
         tpl = self.templates.find(type)
         if tpl is not None:
@@ -1583,6 +1589,8 @@ class Vault:
             self.index.sync()
             if type == "task" and (properties or {}).get("follows"):
                 properties = {**properties, "follows": self._follow_links(properties["follows"])}
+            asks = self.check_asks(unsure, "\n".join([str((properties or {}).get("summary") or ""), lead,
+                                                     *(str(x) for x in (sections or {}).values())]), agent)
             out = self._create_locked(agent, type, title, properties, sections, lead,
                                       template=tpl if strict else None)
             if type == "meeting":
@@ -1593,6 +1601,9 @@ class Vault:
                     out["tasks"] = tasks
                     out["version"] = version_hash(full.read_bytes())
             made = _parse(self._resolve(out["path"])[1].read_bytes(), out["path"])
+            if agent.via or strict or asks:  # AI가 쓴 노트만. 사람이 웹에서 만든 것은 묻지 않는다
+                self.add_asks(out, out["path"], asks)
+                self.unsure_hint(out, link_targets(made.properties.get("source")), bool(asks))
             self._add_link_hints(out, out["title"], made)
             if strict:  # AI가 쓸 때만: 같은 일을 두 노트로 나누지 않게 알린다
                 tasks = self._near_tasks(skip=out["path"])
@@ -2153,7 +2164,7 @@ class Vault:
         return out
 
     def append_section(self, agent: Agent, *, path: str, base_hash: str, section: str, content: str,
-                       inbox: list[str] | None = None) -> dict[str, Any]:
+                       inbox: list[str] | None = None, unsure: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         agent.require("draft")
         section = section.strip().removeprefix("##").strip()
         if not section or not content.strip():
@@ -2170,7 +2181,10 @@ class Vault:
             else:
                 note.sections.append(Section(section, content.strip("\n")))
             self._add_sources(note, names, before)
+            asks = self.check_asks(unsure, words_of(note), agent)
             out = self._save_edit(rel, full, note, agent, "append_section")
+            self.add_asks(out, rel, asks)
+            self.unsure_hint(out, names, bool(asks))
             self._merged(out, names, rel, agent)
             self._add_reply(out, rel, full, agent, "", commit="")
             if note.properties.get("type") == "meeting" and section == "할 일":
@@ -2187,15 +2201,17 @@ class Vault:
             out["inbox_done"] = done
 
     def edit_draft(self, agent: Agent, *, path: str, base_hash: str, sections: dict[str, str | None] | None = None,
-                   lead: str | None = None, review_note: str = "", inbox: list[str] | None = None) -> dict[str, Any]:
+                   lead: str | None = None, review_note: str = "", inbox: list[str] | None = None,
+                   unsure: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """검증 전 노트의 섹션 내용을 통째로 바꾼다(검토 의견대로 다시 쓰기). review_note는 의견을 어떻게 반영했는지로,
         본문이 아니라 검토 기록(이력의 비고)에 남는다. 이것만 보내도 된다. sections는 {섹션 이름: 바꾼 뒤 내용 전체},
-        null이면 그 섹션을 지우고 없는 이름이면 새 섹션. lead는 첫 섹션 앞 본문. 검증된 노트는 propose_edit로."""
+        null이면 그 섹션을 지우고 없는 이름이면 새 섹션. lead는 첫 섹션 앞 본문. 검증된 노트는 propose_edit로.
+        unsure(헷갈린 곳)를 주면 AI가 남긴 예전 질문을 통째로 바꾸고, []면 모두 거둔다."""
         agent.require("draft")
         sections = {k.strip().removeprefix("##").strip(): v for k, v in (sections or {}).items()}
         old_way = reply_text(str(sections.pop(REVIEW_SECTION, None) or ""))  # 예전 방식으로 본문에 적은 '반영함'
         review_note = (review_note or "").strip() or old_way
-        if not sections and lead is None and not review_note and not inbox:
+        if not sections and lead is None and not review_note and not inbox and unsure is None:
             raise NoteError("bad_request", "바꿀 내용이 없습니다. sections나 lead를 주세요.")
         with self._write_lock():
             names = self._inbox_refs(inbox)
@@ -2203,6 +2219,7 @@ class Vault:
             review_note = self._check_reply(note, review_note)
             if not sections and lead is None and not names:
                 out = {"ok": True, "path": rel, "version": base_hash}
+                self.add_asks(out, rel, self.check_asks(unsure, words_of(note), agent), replace=unsure is not None)
                 self._add_reply(out, rel, full, agent, review_note, commit="")
                 return out
             before = note.render()
@@ -2221,12 +2238,15 @@ class Vault:
             if lead is not None:
                 note.lead = lead.strip()
             self._add_sources(note, names, before)
+            asks = self.check_asks(unsure, words_of(note), agent)
             if note.render() == before:
-                if not names:
+                if not names and unsure is None:
                     raise NoteError("no_change", "바꾼 내용이 지금 노트와 같습니다.")
                 out = {"ok": True, "path": rel, "version": base_hash}  # 이미 옮긴 수집함 노트를 정리됨으로만
             else:
                 out = self._save_edit(rel, full, note, agent, "edit_draft")
+            self.add_asks(out, rel, asks, replace=unsure is not None)
+            self.unsure_hint(out, names, unsure is not None)
             self._merged(out, names, rel, agent)
             self._add_reply(out, rel, full, agent, review_note, commit=self._head())
             if note.properties.get("type") == "meeting" and "할 일" in touched:
@@ -2387,6 +2407,7 @@ class Vault:
         base_hash: str | None = None,
         sections: dict[str, str | None] | None = None,
         inbox: list[str] | None = None,
+        unsure: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """일정의 상태·날짜·담당·알림을 바꾼다. 일정은 진행 상황이라 작성자·검증 여부와 상관없이
         draft 등급이면 바꿀 수 있다. 값을 ""로 주면 지운다(end, due, owner, date).
@@ -2417,7 +2438,7 @@ class Vault:
             if v == []:
                 v = ""
             changes[k] = v
-        if not changes and not memo.strip() and not sections and not inbox:
+        if not changes and not memo.strip() and not sections and not inbox and unsure is None:
             raise NoteError("bad_request", "바꿀 값이 없습니다.")
         if "진행 기록" in (sections or {}):
             raise NoteError("bad_request", "'진행 기록'은 서버가 씁니다.", fix="남길 말은 memo로 주세요.")
@@ -2449,6 +2470,8 @@ class Vault:
                 out = {"ok": True, "path": rel, "version": version_hash(full.read_bytes()), "unchanged": True,
                         "properties": {k: _fmt(note.properties.get(k)) for k in ("state", "date", "end", "due")}}
                 self._merged(out, names, rel, agent)
+                if unsure is not None:
+                    self.add_asks(out, rel, self.check_asks(unsure, words_of(note), agent), replace=not unsure)
                 return out
             before = {k: note.properties.get(k) for k in changes}
             for k, v in changes.items():
@@ -2505,12 +2528,16 @@ class Vault:
                     note.sections.append(Section("진행 기록", line))
             note.properties["updated"] = now.isoformat(timespec="seconds")
             self._validate(note)
+            asks = self.check_asks(unsure, words_of(note), agent)
             version = self._write(rel, full, note.render(), agent, f"update_task{logged}: {rel}")
             out = {"ok": True, "path": rel, "version": version,
                    "properties": {k: _fmt(note.properties.get(k))
                                   for k in ("state", "date", "end", "due", "owner", "remind", *changes)
                                   if note.properties.get(k) not in (None, "")}}
             self._merged(out, names, rel, agent)
+            if agent.via or unsure is not None:
+                self.add_asks(out, rel, asks, replace=unsure == [])
+                self.unsure_hint(out, names, unsure is not None)
             if "state" in changes:
                 checked = self._sync_meeting_checkbox(note, PurePosixPath(rel).stem, note.properties.get("state") == "done")
                 if checked:
@@ -2718,23 +2745,6 @@ class Vault:
         return out
 
     # --- 사람의 검토 (승인 화면) ---
-    def drafts(self) -> list[dict]:
-        """승인 대기 목록: status가 draft인 노트(일정 제외), 최근 수정순."""
-        self.maybe_sync()
-        out = []
-        for m in self.index.list():
-            if m["status"] != "draft" or not self.needs_approval(m["path"], m["type"]):
-                continue
-            meta = self.index.get_meta(m["path"]) or {}
-            try:  # 일괄 승인 때 목록을 본 뒤 바뀐 노트는 건너뛰도록 버전을 함께 준다
-                data = self._resolve(m["path"])[1].read_bytes()
-            except (OSError, NoteError):
-                continue
-            out.append({**m, "updated": meta.get("updated") or "", "summary": meta.get("summary") or "",
-                        "version": version_hash(data),
-                        "risky": len(risky_commands(data.decode("utf-8", errors="replace")))})
-        return sorted(out, key=lambda x: x["updated"], reverse=True)
-
     def review(self, reviewer: str, *, path: str, base_hash: str, action: str, comment: str = "") -> dict[str, Any]:
         """사람이 초안을 승인(verified)하거나 의견을 남긴다. 에이전트 도구에는 열지 않는다."""
         who = Agent(reviewer, "full")
@@ -2772,6 +2782,7 @@ class Vault:
             log = self.reviews.load(number, rel)
             if close(log, now):
                 self.reviews.save(number, rel, log)
+            self.close_asks(number, reviewer)
         return {"ok": True, "path": rel, "version": version, "status": note.properties["status"]}
 
 

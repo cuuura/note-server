@@ -102,12 +102,13 @@ def test_append_requires_current_version(vault, full):
     assert "4. 인덱스 재생성" in body and "5." not in body
 
 
-def test_draft_grade_only_edits_own_drafts(vault, full, drafter):
+def test_draft_grade_edits_any_unverified_note(vault, full, drafter):
     vault.create(full, type="howto", title="DB 이관 절차", properties=HOWTO_PROPS, sections=HOWTO_SECTIONS)
     v = vault.read("DB 이관 절차")["version"]
+    vault.append_section(drafter, path="DB 이관 절차", base_hash=v, section="절차", content="x")
     with pytest.raises(NoteError) as e:
-        vault.append_section(drafter, path="DB 이관 절차", base_hash=v, section="절차", content="x")
-    assert e.value.code == "forbidden"
+        vault.append_section(drafter, path="A사", base_hash=vault.read("A사")["version"], section="개요", content="x")
+    assert e.value.code == "verified_note"
 
 
 def test_verified_note_not_editable(vault, full):

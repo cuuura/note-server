@@ -145,9 +145,9 @@ def test_web_pages_are_per_space(vault_dir, tmp_path):
     assert mom.get("/notes/view", params={"path": "../../" + main_path}).status_code == 404
     assert mom.get("/notes/open", params={"title": "A사"}).status_code == 404
 
-    # 승인 화면도 자기 공간 초안만
-    assert "김장 순서" in mom.get("/review").text and "DB 이관 절차" not in mom.get("/review").text
-    assert "DB 이관 절차" in me.get("/review").text and "김장 순서" not in me.get("/review").text
+    # 승인 화면도 자기 공간 것만
+    assert mom.get("/review").status_code == 200 and "DB 이관 절차" not in mom.get("/review").text
+    assert "배추" in mom.get("/review/note", params={"path": fam_path}).text
     assert "배추" not in me.get("/review/note", params={"path": fam_path}).text
 
     # 링크 이동과 비밀 노트
