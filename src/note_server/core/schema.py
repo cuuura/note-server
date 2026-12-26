@@ -31,6 +31,11 @@ READ_ONLY_FOLDERS = {INBOX, META}
 SEALED_FOLDERS = {PRIVATE}
 
 
+def tucked(path: str, status: str | None) -> bool:
+    """정리가 끝난(done·merged) 수집함 노트와 지난 내용(outdated). 목록에서는 숨기고 검색에서는 맨 뒤에 둔다."""
+    return status == "outdated" or status in ("done", "merged") and path.startswith(INBOX + "/")
+
+
 @dataclass(frozen=True)
 class TypeSpec:
     folder: str
