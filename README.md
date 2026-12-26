@@ -1,3 +1,7 @@
+---
+number: 3
+---
+
 # note-server
 
 화면 이름은 **NeuroNote** 입니다(한국어 화면에서도 영문 이름, 한글 이름은 뉴로노트). 아이콘·로고 원본(SVG)은 `docs/brand/`에 있습니다.

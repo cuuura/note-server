@@ -1,3 +1,7 @@
+---
+number: 1
+---
+
 # 로컬 LLM(Ollama) 셋팅 가이드
 
 노트 수집기(note-intake)는 집 안 PC의 Ollama를 "로컬 AI"로 씁니다. 비밀값이 외부 AI로 나가지 않게, 값을 봐야 하는 검사는 모두 이 PC에서만 돕니다.
