@@ -61,7 +61,6 @@ class Settings:
     spaces_raw_dir: Path | None = None  # 수집 원본 루트 (수집만)
     # 웹 푸시 구독·알림함. 비우면 색인 파일 옆 push.sqlite3. 알림 서비스와 같은 파일을 써야 한다.
     push_db: Path | None = None
-    embed_dir: Path | None = None  # 뜻으로 찾기 모델 폴더(서버 이미지가 정한다). 비우면 글자로만 찾는다
 
     @property
     def push_path(self) -> Path:
@@ -147,7 +146,6 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         spaces_private_dir=_path(e.get("NOTE_SPACES_PRIVATE_DIR")),
         spaces_raw_dir=_path(e.get("NOTE_SPACES_RAW_DIR")),
         push_db=_path(e.get("NOTE_PUSH_DB")),
-        embed_dir=_path(e.get("NOTE_EMBED_DIR")),
         tokens=parse_tokens(e.get("NOTE_TOKENS", "")),
         agents=load_agents(Path(agents_file) if agents_file else None, e.get("NOTE_AGENTS")),
     )
