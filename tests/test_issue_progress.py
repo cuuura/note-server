@@ -99,6 +99,15 @@ def test_progress_lines(vault):
     assert vault.update_task(ME, task=r["path"], state="doing", via="일정 화면에서 편집").get("unchanged")
 
 
+def test_converted_task_keeps_a_readable_summary(vault):
+    r = vault.create(AI, type="todo", title="A사 느림", properties={"customer": "[[A사]]"}, sections={"내용": "느리다."}, strict=True)
+    vault.update_task(ME, task=r["path"], state="doing", via="일정 페이지에서")
+    vault.update_task(AI, task=r["path"], extra={"form": "issue"},
+                      sections={"내용": None, "다음 할 일": "- 로그 보기", "요청 내용": "조회 화면이 느리다고 했다."})
+    assert vault.read(r["path"])["sections"] == ["다음 할 일", "요청 내용", "진행 기록"]
+    assert vault.index.get_meta(r["path"])["summary"] == "조회 화면이 느리다고 했다."
+
+
 def test_created_progress_is_signed_and_free_text_is_kept(vault):
     r = vault.create(AI, type="issue", title="A사 느림", properties={"customer": "[[A사]]"},
                      sections={"요청 내용": "느리다.", "경과": "- 12월 23일: 로그를 봤다.\n- 12월 22일: 접수했다. (전화)"}, strict=True)

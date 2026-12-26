@@ -2298,8 +2298,9 @@ class Vault:
                     note.sections = [x for x in note.sections if x.name != name]
                 elif old:
                     old.content = str(text).strip()
-                else:
-                    note.sections.append(Section(name, str(text).strip()))
+                else:  # 새 항목은 '진행 기록' 앞에
+                    at = next((i for i, x in enumerate(note.sections) if x.name == "진행 기록"), len(note.sections))
+                    note.sections.insert(at, Section(name, str(text).strip()))
             note_ = memo.strip()
             issue = note.properties.get("form") == "issue"
             logged = ""

@@ -46,7 +46,9 @@ def _summary(note: Note) -> str:
     given = note.properties.get("summary")
     if isinstance(given, str) and given.strip():
         return given.strip().splitlines()[0][:120]
-    text = note.lead.strip() or next((s.content.strip() for s in note.sections if s.content.strip()), "")
+    # 요청·장애는 무엇을 요청했는지, 그 밖은 첫 섹션. 서버가 쓰는 '진행 기록'은 요약이 되지 못한다
+    secs = sorted((s for s in note.sections if s.content.strip() and s.name != "진행 기록"), key=lambda s: s.name != "요청 내용")
+    text = note.lead.strip() or next((s.content.strip() for s in secs), "")
     line = text.splitlines()[0] if text else ""
     return line[:120]
 
