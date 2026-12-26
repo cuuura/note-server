@@ -403,14 +403,15 @@ def space_config(cfg: RemindConfig, name: str, default: str) -> RemindConfig:
     return dataclasses.replace(cfg, state_path=cfg.state_path.parent / "spaces" / name / cfg.state_path.name)
 
 
-def loop_spaces(spaces, cfg: RemindConfig, every: float) -> None:
-    """모든 공간을 돌며 알림을 보낸다. 새로 만든 공간도 다음 바퀴에 들어온다."""
+def loop_spaces(spaces, cfg: RemindConfig, every: float, beat=lambda: None) -> None:
+    """모든 공간을 돌며 알림을 보낸다. 새로 만든 공간도 다음 바퀴에 들어온다. beat: 살아 있다는 기록(watch.py)."""
     store = open_store(cfg)
     print(f"일정 알림 시작: 웹 푸시, 알림함 {cfg.push_db}", flush=True)
     while True:
         spaces.forget_gone()
         for name in spaces.names():
             try:
+                beat()
                 sent = run_once(spaces.vault(name, git=False, readonly=True), space_config(cfg, name, spaces.default), store, name)
                 if sent:
                     print(json.dumps({"space": name, "sent": sent}, ensure_ascii=False), flush=True)

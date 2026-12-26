@@ -22,5 +22,8 @@ EXPOSE 8080
 # 루트가 아닌 사용자로 모델을 실제로 읽어 본다. 안 되면 여기서 빌드가 실패한다
 RUN python -c \
     "import os, pathlib; from note_server.core.semantic import BgeM3; assert BgeM3(pathlib.Path(os.environ['NOTE_EMBED_DIR']))('시험').shape == (1024,)"
+# 지금 버전(커밋 앞 7자리). 관리 화면의 서버 상태와 배포 확인이 쓴다. 커밋마다 바뀌므로 맨 뒤에 둔다
+ARG NOTE_BUILD=""
+ENV NOTE_BUILD=${NOTE_BUILD}
 HEALTHCHECK CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/.well-known/oauth-protected-resource/mcp' % os.environ.get('NOTE_PORT','8080'))" || exit 1
 CMD ["note-server", "serve"]

@@ -336,7 +336,8 @@ class AdminPage:
                       f'<button class="gh">공간 만들기</button></form>') if can_space else (
             '<p class="tiny">서버에 NOTE_SPACES_DIR이 없어 새 공간을 만들 수 없어요.</p>')
         body = (f'<div class="phead"><h1 class="title">회원 관리</h1><span class="cnt">{len(users)}명</span>'
-                f'<a class="gh" style="margin-left:auto" href="/admin/usage">사용량</a></div>'
+                f'<a class="gh" style="margin-left:auto" href="/admin/status">서버 상태</a>'
+                f'<a class="gh" href="/admin/usage">사용량</a></div>'
                 f'{self._flash(request.query_params)}'
                 f'<h2 class="sub">사람 {len(people)}</h2><div class="ulist">{"".join(map(row, people)) or "<p class=none>없어요</p>"}</div>'
                 f'<h2 class="sub">에이전트 계정 {len(agents)}</h2><div class="ulist">{"".join(map(row, agents)) or "<p class=none>없어요</p>"}</div>'

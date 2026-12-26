@@ -21,6 +21,7 @@ from ..core import situation
 from ..core.schema import CUSTOMERS, HUBS, PROJECTS, UNCHECKED
 from ..core.spaces import Spaces
 from ..core.vault import Agent, Vault
+from ..watch import build_version
 from .auth import JwtVerifier, StaticTokenVerifier, current_identity
 
 INSTRUCTIONS = """\
@@ -99,7 +100,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
     async def health(request):
         from starlette.responses import PlainTextResponse
 
-        return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
+        # 배포 작업(.github/deploy.sh)이 새 버전이 떴는지 이 머리글로 확인한다
+        return PlainTextResponse("ok", headers={"Cache-Control": "no-store", "X-Note-Build": build_version()})
 
     @server.custom_route("/", methods=["GET"], include_in_schema=False)
     async def home(request):
@@ -139,8 +141,12 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         LintPage(review).mount(server)
         from .admin_page import AdminPage
 
-        AdminPage(review, settings.public_url).mount(server)
+        admin = AdminPage(review, settings.public_url)
+        admin.mount(server)
         from .join_page import JoinPage
+        from .status_page import StatusPage
+
+        StatusPage(admin, settings).mount(server)
 
         review.joins = JoinPage(review, settings.public_url)
         review.joins.mount(server)

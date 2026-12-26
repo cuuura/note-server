@@ -141,7 +141,7 @@ class AlertsPage:
         if not rows:
             return ""
         def btns(a: dict) -> str:
-            if a["key"].split("|")[1] == "member":  # 관리자에게 온 가입 신청·삭제 예정
+            if a["key"].split("|")[1] == "member":  # 관리자에게 온 가입 신청·삭제 예정·서버 멈춤
                 return ('<button class="pri" name="action" value="open">열기</button>'
                         '<button class="gh" name="action" value="read">확인</button>')
             return ('<button class="pri" name="action" value="read">내가 했어요</button>'
@@ -153,7 +153,7 @@ class AlertsPage:
             f'<div class="sm">{html.escape(a["body"])}</div>'
             f'<form method="post" action="/alerts" class="acts"><input type="hidden" name="csrf" value="{csrf}">'
             f'<input type="hidden" name="id" value="{a["id"]}">{btns(a)}</form></div>' for a in rows)
-        return f'<section class="ablk" id="logins"><h2>로그인·회원 알림</h2>{cards}</section>'
+        return f'<section class="ablk" id="logins"><h2>로그인·관리 알림</h2>{cards}</section>'
 
     def _not_me(self, user, a: dict, sid: str) -> tuple[str, str]:
         """'내가 아니에요': 그 기기나 AI 앱을 바로 끊고 비밀번호 바꾸기로 보낸다."""

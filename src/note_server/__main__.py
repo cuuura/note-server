@@ -36,8 +36,12 @@ def main(argv: list[str] | None = None) -> int:
 
         from .webdav import DavApp
 
+        from .watch import Watch, start_beat
+
         app = DavApp(settings, default_folder=os.environ.get("NOTE_DAV_FOLDER", "work").strip() or "work")
-        uvicorn.run(app, host=settings.host, port=int(os.environ.get("NOTE_DAV_PORT", "12096")),
+        port = int(os.environ.get("NOTE_DAV_PORT", "12096"))
+        start_beat(Watch(settings), "webdav", port, "/dav/health")
+        uvicorn.run(app, host=settings.host, port=port,
                     proxy_headers=True, forwarded_allow_ips="*")
         return 0
 
@@ -68,11 +72,14 @@ def main(argv: list[str] | None = None) -> int:
             common_min=int(e.get("NOTE_LINT_COMMON_MIN", "30")),
         )
         from .core.spaces import Spaces
+        from .watch import write_lint_beat
 
         sp = Spaces(settings)
         while True:
             sp.forget_gone()
             for name in sp.names():  # 새로 만든 공간도 다음 바퀴에 들어온다
+                if args.every > 0:
+                    write_lint_beat(settings.vault, args.every)
                 try:
                     r = run(sp.vault(name), opts)
                 except Exception as e:  # noqa: BLE001 - 한 공간의 오류가 다른 공간을 막지 않게
@@ -83,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
                                  ensure_ascii=False), flush=True)
             if args.every <= 0:
                 return 0
+            write_lint_beat(settings.vault, args.every)
             time.sleep(args.every)
 
     if args.command == "remind":
@@ -98,6 +106,11 @@ def main(argv: list[str] | None = None) -> int:
         port = int(os.environ.get("NOTE_INTAKE_PORT", "12097"))
         intake = IntakeRouter(settings)
         intake.start(float(os.environ.get("NOTE_RECHECK_MINUTES", "30")) * 60)
+        from .watch import Watch, start_beat
+
+        watch = Watch(settings)
+        start_beat(watch, "intake", port, "/collect/health")
+        intake.start_llm_watch(watch)
         uvicorn.run(intake.app(), host=settings.host, port=port, proxy_headers=True,
                     forwarded_allow_ips="*")
         return 0
@@ -136,9 +149,29 @@ def main(argv: list[str] | None = None) -> int:
             base = settings.public_url.rstrip("/")
             print(f"계정이 아직 없습니다. {base}/setup 에 처음 접속한 사람이 관리자 계정을 만듭니다. "
                   "공개 주소를 열기 전에 먼저 만들어 두세요.", file=sys.stderr)
+    _watch(settings)
     uvicorn.run(app, host=settings.host, port=settings.port, proxy_headers=True, forwarded_allow_ips="*",
                 access_log=settings.auth_mode != "token")  # ?key= 토큰이 로그에 남지 않게
     return 0
+
+
+def _watch(settings) -> None:
+    """창구: 살아 있다는 기록을 남기고, 알림 서비스와 함께 모든 서비스를 지켜본다."""
+    from .push import PushStore
+    from .watch import Watch, build_version, start_beat, start_watch
+
+    watch, admins = Watch(settings), None
+    watch.started(build_version())
+    if settings.auth_mode == "local":
+        from .gateway.accounts import Accounts
+
+        acc = Accounts(settings.auth_db)
+
+        def admins() -> list[tuple[str, str]]:
+            return [(u.username, u.space or settings.default_space) for u in acc.list_users() if u.admin and not u.disabled]
+
+    start_beat(watch, "gateway", settings.port, "/health")
+    start_watch(watch, PushStore(settings.push_path, settings.public_url), admins)
 
 
 def _password() -> str:
@@ -274,7 +307,11 @@ def _remind(settings, args) -> int:
     sub = args.rest[0] if args.rest else ""
     sp = Spaces(settings)
     if args.every > 0 and sub != "test":
-        loop_spaces(sp, cfg, args.every)
+        from .watch import Watch, start_watch
+
+        watch = Watch(settings)
+        start_watch(watch, open_store(cfg))
+        loop_spaces(sp, cfg, args.every, lambda: watch.beat("reminder", args.every))
         return 0
     # 한 번 실행·시험은 공간 하나: remind test|once [공간]
     space = args.rest[1] if len(args.rest) > 1 else sp.default

@@ -61,7 +61,7 @@ from ..core.textfile import AUDIO_EXT, read_text
 from ..core.upload_guard import request_too_big
 from .migrate import ImportQueue, unpack
 from . import stt
-from .check import ASK, CheckDesk
+from .check import ASK, TRIES, CheckDesk
 from .secrets import SecretFlow, _atomic_json, _dump, _split
 from .sweep import SecretSweep
 from .workshop import SecretWorkshop, _locked, _q
@@ -1155,6 +1155,13 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 if p.exists():
                     _atomic_json(p, job)
 
+    def llm_waiting(self) -> set[str]:
+        """로컬 AI를 기다리는 원본들: 받아쓰기와 아직 채우지 못한 1차 정리."""
+        out = {p.stem for p in self._stt_dir().glob("*.json")} if self.stt_on() else set()
+        if self.checker:
+            out |= {str(x[2]["raw"]) for x in self._check_notes() if (c := self._card(str(x[2]["raw"])))["ai"] == "" and c["tries"] < TRIES}
+        return out
+
     def start_stt(self, every: float = 120):
         def loop():
             while not self.gone.is_set():
@@ -1730,6 +1737,29 @@ class IntakeRouter:
                 time.sleep(60)
 
         threading.Thread(target=loop, name="note-left", daemon=True).start()
+
+    def llm_waiting(self) -> int:
+        """로컬 AI를 기다리는 자료 수(모든 공간의 받아쓰기와 1차 정리)."""
+        with self._lock:
+            apps = list(self._apps.values())
+        return sum(len(app.llm_waiting()) for app in apps)
+
+    def start_llm_watch(self, watch, every: float = 60) -> None:
+        """로컬 AI가 답하는지와 기다리는 자료 수를 적어 둔다. 알리는 일은 watch가 한다."""
+        s = self.settings
+        if not (s.llm_url and s.llm_model):
+            return
+        checker = LocalChecker(s.llm_url, s.llm_model, s.llm_timeout)
+
+        def loop():
+            while True:
+                try:
+                    watch.llm(checker.ping(), self.llm_waiting())
+                except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
+                    print(f"로컬 AI 확인 오류: {type(e).__name__}: {e}", flush=True)
+                time.sleep(every)
+
+        threading.Thread(target=loop, name="note-llm-watch", daemon=True).start()
 
     def sweep_left(self, now: float | None = None) -> int:
         """나간 회원: 지우기 사흘 전에 관리자에게 알리고, 보관 기간이 지나면 노트·비밀 노트·원본까지 지운다."""
