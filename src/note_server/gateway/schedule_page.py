@@ -17,12 +17,13 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from ..core.areas import PERSONAL, WORK
-from ..core.daylist import DUE, GROUPS, LASTDAY, LATE, TODAY, group_of
+from ..core.daylist import CONFIRM, DUE, GROUPS, LASTDAY, LATE, TODAY, group_of
 from ..core.errors import NoteError, Problems
+from ..core.repeat import rule_ko
 from ..core.schema import CUSTOMERS, DUE_BASIS_KO, PRIORITY_KO, PROJECTS, TASK_PRIORITIES
 from ..core.schedule_settings import country_name, holiday_map, supported_countries
 from ..core.vault import Agent
-from .links import flash_ref, flash_text, note_url, ref_q, target
+from .links import flash_ref, flash_text, next_ref, note_url, ref_q, target
 from .review import COOKIE, ReviewApp, _csrf
 from .viewer import _json_attr
 
@@ -180,14 +181,16 @@ class SchedulePage:
                 f'<input type="hidden" name="path" value="{html.escape(it["path"])}">'
                 f'<input type="hidden" name="back" value="{html.escape(back)}">')
 
-    def _actions(self, it: dict, sid: str, back: str, *, compact: bool = False, edit: bool = False) -> str:
-        """상태·미루기 버튼. compact면 ⋯ 안에 접고, edit면 '완료'를 빼고(밖에 따로 있다) 편집을 넣는다."""
+    def _actions(self, it: dict, sid: str, back: str, *, compact: bool = False, edit: bool = False,
+                 confirm: bool = False) -> str:
+        """상태·미루기 버튼. compact면 ⋯ 안에 접고, edit면 '완료'를 빼고(밖에 따로 있다) 편집을 넣는다.
+        confirm이면 밖의 버튼이 날짜 확인이라 완료도 안에 둔다."""
         st = it["state"]
         keys = [a for a in ACTIONS if a != st and (_span(it) or not a.startswith("later"))]  # 날짜가 없으면 미룰 것도 없다
         if st == "done":
             keys = ["todo"]
         if edit:
-            keys = [a for a in keys if a not in ("done", "todo") or (a == "todo" and st != "done")]
+            keys = [a for a in keys if a not in (() if confirm else ("done",)) + ("todo",) or (a == "todo" and st != "done")]
         btns = "".join(f'<button class="{"pri" if a == "done" else "gh"}" name="action" value="{a}">{ACTIONS[a]}{self._to(it, a)}</button>'
                        for a in keys)
         if edit:
@@ -234,7 +237,7 @@ class SchedulePage:
 
     def _meta(self, it: dict) -> str:
         bits = [it.get("number") and f"#{it['number']}", _when(it) or "날짜 없음",
-                it.get("internal_due") and f"내부 마감 {_md(it['internal_due'])}",
+                it.get("internal_due") and f"내부 마감 {_md(it['internal_due'])}", it.get("repeat") and rule_ko(it["repeat"]),
                 it.get("owner") and f"담당 {it['owner']}", it.get("customer"), it.get("project")]
         return html.escape(" · ".join(str(x) for x in bits if x))
 
@@ -367,19 +370,27 @@ class SchedulePage:
         bits = [it.get("number") and f"#{it['number']}",
                 _time(it.get("date")) if group in (TODAY, "") else _md(it.get("date")),
                 it.get("end") and f"~ {_md(it['end'])}",
-                it.get("due") and (group != DUE or _time(it["due"])) and f"기한 {_md(it['due'])}",
+                it.get("due") and (group != DUE or _time(it["due"])) and
+                f"{'추정' if group == CONFIRM else '기한'} {_md(it['due'])}",
+                it.get("repeat") and rule_ko(it["repeat"]),
                 it.get("internal_due") and f"내부 마감 {_md(it['internal_due'])}",
                 it.get("owner") not in (None, "", "나") and f"담당 {it['owner']}", it.get("customer")]
         tags = (f'<span class="pill late">{it["postponed"]}번 미룸</span>' if it.get("postponed") else "")
         if st != "todo":
             tags += f'<span class="pill st-{st}">{STATE_KO.get(st, st)}</span>'
         tags += self._tags({**it, "area": ""})  # 개인·업무는 묶음 제목에 있다
+        if group == CONFIRM:
+            tags = tags.replace('<span class="pill est">추정</span>', "")
         main = "todo" if st == "done" else "done"
         btn = (f'<form method="post" action="/schedule" class="acts">{self._hidden(sid, it, back)}'
                f'<button class="{"gh" if st == "done" else "pri"}" name="action" value="{main}">{ACTIONS[main]}</button></form>')
+        if group == CONFIRM:
+            btn = (f'<form method="post" action="/schedule" class="acts two">{self._hidden(sid, it, back)}'
+                   '<button class="pri" name="action" value="confirm">맞음</button>'
+                   f'<a class="gh" href="/schedule/edit?{ref_q(self._vault, it["path"])}&amp;back={quote(back)}">바꾸기</a></form>')
         return (f'<div class="it {_cls(it)}"><div class="tx"><a href="{self._link(it)}">{html.escape(it["title"])}</a>'
                 f'<div class="tiny">{tags}{html.escape(" · ".join(str(x) for x in bits if x))}</div></div>'
-                f'{btn}{self._actions(it, sid, back, compact=True, edit=True)}</div>')
+                f'{btn}{self._actions(it, sid, back, compact=True, edit=True, confirm=group == CONFIRM)}</div>')
 
     def _day(self, vault, anchor: date, today: date, sid: str, back: str) -> str:
         """하루 목록. 업무와 개인으로 나누고 급한 순서로 묶는다(아침 알림과 같은 순서).
@@ -397,7 +408,8 @@ class SchedulePage:
                 g = st if here or (st == "hold" and now and it.get("overdue")) else None
             else:
                 g = group_of(state=st, start=_d(it.get("date")), end=_d(it.get("end")), due=_d(it.get("due")),
-                             issue=it.get("form") == "issue", personal=me, day=anchor, holidays=hol)
+                             issue=it.get("form") == "issue", personal=me, day=anchor, holidays=hol,
+                             confirm=bool(it.get("repeat") and it.get("estimated")))
                 if not now and g not in (TODAY, DUE) and not (g == LASTDAY and anchor > today):
                     g = "doing" if g == "doing" and span and span[0] <= anchor <= span[1] else None
             if g:
@@ -583,6 +595,11 @@ class SchedulePage:
         try:
             if action in ("done", "doing", "todo", "hold"):
                 r = vault.update_task(who, task=path, state=action, via="일정 페이지에서")
+                if more := next_ref(vault, r):
+                    return f"완료. {more}" if r.get("next") else f"{flash_ref(vault, r['path'])}: {ACTIONS[action]}. {more}"
+            elif action == "confirm":
+                r = vault.update_task(who, task=path, extra={"estimated": ""}, via="날짜 확인")
+                return f"{flash_ref(vault, r['path'])}: 날짜 확인"
             elif action in LATER:
                 r = vault.postpone_task(who, task=path, days=LATER[action], via=f"일정 페이지에서 {ACTIONS[action]}")
                 to = r["properties"].get("due") or r["properties"].get("date")
@@ -677,6 +694,9 @@ class SchedulePage:
                 + row("마감 근거", sel("due_basis", [("", "(없음)")] + list(DUE_BASIS_KO.items()), str(vals.get("due_basis") or ""))
                       + f'<label class="chk"><input type="checkbox" name="estimated" value="true"'
                         f'{" checked" if vals.get("estimated") in (True, "true") else ""}> 추정 기한</label>')
+                + (row("반복", f'{e(rule_ko(vals["repeat"]))}<label class="chk"><input type="checkbox" name="repeat_end" value="1"'
+                              f'{" checked" if vals.get("repeat_end") else ""}> 반복 끝내기</label>',
+                       "여기서 날짜를 바꾸면 이번 회차만 옮겨져요.") if vals.get("repeat") else "")
                 + row("알림", f'<input name="remind" value="{v("remind")}" placeholder="비우면 기본 · 예: 2h, 1d · none">')
                 + '<h3 class="sec">내용</h3>'
                 + row("상태", sel("state", list(STATE_KO.items()), str(vals.get("state") or "todo")))
@@ -715,6 +735,7 @@ class SchedulePage:
             "due": self._join_when(g("due_d"), g("due_t")), "internal_due": g("internal_due"),
             "condition": g("condition"), "done_check": g("done_check"), "due_basis": g("due_basis"),
             "estimated": g("estimated") == "true", "remind": g("remind"),
+            "repeat_end": g("repeat_end") == "1",
             "links": [x.strip() for x in g("links").splitlines() if x.strip()],
             "related": [f"[[{x}]]" for x in related], "details": g("details"), "memo": g("memo"),
         }
@@ -745,6 +766,11 @@ class SchedulePage:
                     error = " / ".join(x.message for x in p.items)
                 except NoteError as ex:
                     error = ex.message + (f" {ex.fix}" if ex.fix else "")
+            if path:
+                try:
+                    vals["repeat"] = vault.read(path)["properties"].get("repeat")
+                except NoteError:
+                    pass
         else:
             try:
                 path = target(vault, q) if (q.get("n") or q.get("path")) else ""
@@ -786,6 +812,8 @@ class SchedulePage:
         extra = {k: vals.get(k, "") for k in ("priority", "category", "internal_due", "condition", "done_check",
                                               "due_basis", "project", "customer", "area")}
         extra["estimated"] = True if vals["estimated"] else ""
+        if vals.get("repeat_end"):
+            extra["repeat"] = ""
         extra["links"] = vals["links"] or ""
         extra["related"] = vals["related"] or ""
         if extra["priority"] == "normal":
@@ -794,6 +822,8 @@ class SchedulePage:
             r = vault.update_task(who, task=path, state=vals["state"], date=vals["date"], end=vals["end"],
                                   due=vals["due"], owner=vals["owner"], remind=vals["remind"],
                                   memo=vals["memo"], via="일정 화면에서 편집", extra=extra, base_hash=version or None)
+            if more := next_ref(vault, r):
+                return f"완료. {more}" if r.get("next") else f"{flash_ref(vault, r['path'])}: 저장. {more}"
             return f"{flash_ref(vault, r['path'])}: {'바뀐 것 없음' if r.get('unchanged') else '저장'}"
         if not vals["title"]:
             raise NoteError("bad_request", "제목을 넣어 주세요.")

@@ -8,6 +8,8 @@ from collections.abc import Callable
 from ..masking import detect
 from .errors import NoteError
 from .note import Note, body_links, link_targets
+from .repeat import FORMS as REPEAT_FORMS
+from .repeat import parse as parse_repeat
 from .schedule import day_of, parse_remind, parse_when
 from .schema import (
     ALL_PROPS,
@@ -193,6 +195,11 @@ def _check_task(pr: dict) -> list[NoteError]:
                               details={"property": "due_basis"}))
     if pr.get("estimated") not in (None, True, False):
         errs.append(NoteError("bad_property", "estimated는 true 또는 false입니다.", details={"property": "estimated"}))
+    if pr.get("repeat") not in (None, ""):
+        try:
+            parse_repeat(pr["repeat"])
+        except ValueError as e:
+            errs.append(NoteError("bad_property", str(e), fix=f"이렇게 씁니다: {REPEAT_FORMS}", details={"property": "repeat"}))
     links = pr.get("links")
     if links not in (None, "", []):
         items = links if isinstance(links, list) else [links]

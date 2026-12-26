@@ -99,6 +99,7 @@ TYPES: dict[str, TypeSpec] = {
             "area(영역: 개인/업무·소속. project·customer가 있으면 물려받으니 비운다), "
             "related(관련 노트 링크 목록), follows(앞선 일: 이 일이 이어받은 일정), links(웹 주소 목록, 10개까지), internal_due(내부 취합 마감), "
             "condition(마감 조건), done_check(완료 확인 문구), due_basis(user·source·rule·unknown), estimated(추정 기한이면 true). "
+            "repeat(반복 규칙. 끝내면 서버가 다음 회차를 만든다). "
             "number(업무 번호)와 completed(완료 시각)는 서버가 넣는다. "
             "자료에서 일정을 뽑는 규칙은 get_guidelines의 일정 항목. "
             "만들기·상태 변경·기간 조회는 create_task·update_task·list_schedule 도구를 쓴다."
@@ -180,7 +181,8 @@ TASK_TEXT_PROPS = {"priority": 0, "category": 30, "condition": 500, "done_check"
 MAX_TASK_LINKS = 10
 
 # 서버만 쓰는 속성
-SERVER_PROPS = {"type", "status", "created", "updated", "author", "completed", "number", "created_by", "updated_by"}
+SERVER_PROPS = {"type", "status", "created", "updated", "author", "completed", "number", "created_by", "updated_by",
+                "repeat_day", "repeat_next"}  # 반복 일정: 규칙이 정한 날, 만들어 둔 다음 회차의 번호
 # 에이전트가 쓸 수 있는 속성 (종류와 무관)
 AGENT_PROPS = {
     "summary", "aliases", "tags", "hubs", "applies_to", "related", "source",
@@ -190,13 +192,13 @@ AGENT_PROPS = {
     "extras",  # 영역 노트: 그 영역의 노트에 함께 정리할 항목
     "form",  # 종류 위에 얹는 틀(요청·장애)
     # 일정(task)
-    "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated",
+    "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated", "repeat",
 }
 ALL_PROPS = SERVER_PROPS | AGENT_PROPS
 # 날짜·작성자·상태는 링크로 만들지 않는다
 NO_LINK_PROPS = {"kind", "form", "extras", "summary", "date", "end", "due", "remind", "period", "state", "credentials", "tags", "aliases",
                  "priority", "category", "links", "internal_due", "condition", "done_check", "due_basis", "estimated",
-                 "completed", "number", "created_by", "updated_by"}
+                 "completed", "number", "created_by", "updated_by", "repeat", "repeat_day", "repeat_next"}
 
 
 # 서버가 노트 맨 앞에 넣는 Bases 뷰 (90-meta/*.base). 목록은 손으로 쓰지 않는다.

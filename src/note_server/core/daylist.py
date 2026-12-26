@@ -10,11 +10,13 @@ import re
 from collections.abc import Container
 from datetime import date, timedelta
 
-LATE, TODAY, DUE, LASTDAY, DOING, UNDATED = "late", "today", "due", "lastday", "doing", "undated"
+LATE, TODAY, DUE, LASTDAY, CONFIRM, DOING, UNDATED = "late", "today", "due", "lastday", "confirm", "doing", "undated"
 GROUPS = {
     LATE: "기한 지남", TODAY: "오늘 일정", DUE: "오늘 기한", LASTDAY: "오늘이 마지막 근무일",
+    CONFIRM: "날짜 확인",
     DOING: "진행 중", UNDATED: "날짜 없는 요청·장애",
 }
+CONFIRM_DAYS = 7  # 추정한 날짜를 며칠 전에 확인받을지
 POSTPONED_MIN = 2  # 이만큼 미룬 일부터 '2번 미룸'으로 표시한다
 
 
@@ -36,9 +38,16 @@ def workday_on_or_before(d: date, holidays: Container[date] = ()) -> date:
     return d
 
 
+def confirm_day(day: date, personal: bool, holidays: Container[date] = ()) -> date:
+    """추정으로 잡은 반복 일정의 날짜를 확인할 날: 일주일 전. 업무는 쉬는 날이면 그 앞 근무일."""
+    d = day - timedelta(days=CONFIRM_DAYS)
+    return d if personal else workday_on_or_before(d, holidays)
+
+
 def group_of(*, state: str, start: date | None, end: date | None, due: date | None, issue: bool, personal: bool,
-             day: date, holidays: Container[date] = ()) -> str | None:
-    """끝나지 않은 일정이 그날 목록의 어느 묶음에 드는지. 그날 챙길 일이 아니면 None."""
+             day: date, holidays: Container[date] = (), confirm: bool = False) -> str | None:
+    """끝나지 않은 일정이 그날 목록의 어느 묶음에 드는지. 그날 챙길 일이 아니면 None.
+    confirm은 날짜가 추정이라 확인받을 반복 일정인지."""
     if due and due < day:
         return LATE
     if start and start <= day <= max(start, end or start):
@@ -47,6 +56,8 @@ def group_of(*, state: str, start: date | None, end: date | None, due: date | No
         return DUE
     if due and not personal and not is_off(day, holidays) and due < next_workday(day, holidays):
         return LASTDAY
+    if confirm and (at := due or start) and confirm_day(at, personal, holidays) <= day < at:
+        return CONFIRM
     if state == "doing" and (start is None or start <= day):
         return DOING
     if start and due and start <= day:  # 시작일이 지났고 기한이 남은 일

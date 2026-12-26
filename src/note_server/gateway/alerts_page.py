@@ -340,9 +340,10 @@ def task_action(vault, store: PushStore, space: str, username: str, task: str, a
     title = task.rsplit("/", 1)[-1].removesuffix(".md")
     try:
         if action == "done":
-            vault.update_task(Agent(username, "full"), task=task, state="done", memo="알림에서 완료")
+            r = vault.update_task(Agent(username, "full"), task=task, state="done", memo="알림에서 완료")
             store.mark_read(space, task=task)
-            return f"{title}: 완료"
+            more = f"다음 회차 {r['next']['title']}" if r.get("next") else r.get("next_failed", "")
+            return f"{title}: 완료" + (f". {more}" if more else "")
         if action in ("snooze60", "snooze_tomorrow"):
             vault.locate(task)  # 없는 일정이면 오류
             now = vault._now()
