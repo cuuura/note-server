@@ -152,6 +152,7 @@ Remotely Save: 서버 주소 `https://<도메인>/dav`, 아이디·WebDAV 비밀
 
 ## 승인 화면과 수집 페이지 (2단계)
 
+- `/notes/history`: 노트 화면 '작성·수정 이력'의 '바뀐 내용'. 그 수정에서 바뀐 부분을 비교하고, 사람이 그 수정 전 내용으로 되돌린다(뒤의 수정도 함께 되돌아간다. 번호·만든이·검증 여부는 그대로). 되돌린 것도 이력에 남아 다시 되돌릴 수 있다. AI 도구에는 없다.
 - `/review`: 초안 승인. 검토자 계정만 들어간다 (`note-server user add <아이디> full --reviewer --space <공간>` 또는 `note-server user reviewer <아이디> on`). 승인하면 verified, 의견은 본문이 아니라 검토 기록(볼트의 `.note-server/reviews/`, git·WebDAV 밖)에 남고 노트 화면 '작성·수정 이력'의 비고에 보인다. 에이전트는 `read_note`의 `review_comments`로 읽고 고친 뒤 `edit_draft`의 `review_note`로 무엇을 고쳤는지 적는다. 예전 노트의 '검토 의견' 섹션은 서버가 처음 뜰 때 한 번 이 기록으로 옮긴다.
 - `/collect`: 수집 페이지(`note-intake` 컨테이너, `note-server intake`). 메모·로그·설정 파일·사진을 넣으면
   - 원본은 `NOTE_RAW_DIR`에만 남는다.
