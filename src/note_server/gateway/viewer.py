@@ -1468,6 +1468,8 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .bell:hover{background:var(--soft);text-decoration:none}.bell.on{color:var(--acc)}
 .bell .badge{position:absolute;top:2px;right:0;margin:0}.mhead .bell{margin-left:auto}
 .alerts .card.alert.unread{border-left:3px solid var(--acc)}.alerts .card .sm{margin:4px 0 6px}
+.mkc ul{list-style:none;margin:6px 0 0;padding:0}.mkc li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0;font-size:14px;overflow-wrap:anywhere}
+.mkc small{display:block;color:var(--mut)}#mkbox .linkbtn{min-height:0;padding:4px 0;white-space:nowrap}
 #ckbox .ckh{display:flex;gap:12px;align-items:flex-start;font-size:14px;color:var(--mut);margin:0 0 12px}#ckbox .ckh span{flex:1}#cksum{color:var(--mut);font-size:14px;font-weight:400;margin-left:8px}
 #ckbox .linkbtn{min-height:0;padding:4px 0;white-space:nowrap}#ckbox .linkbtn.mut{color:var(--mut)}
 .ckc{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding:16px;display:grid;grid-template-columns:24px minmax(0,1fr);gap:4px 12px;overflow-wrap:anywhere}.ckc.on{border-color:var(--acc)}

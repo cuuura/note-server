@@ -39,6 +39,7 @@ from .detect import (
     masked_at,
     prose_value,
 )
+from .shapes import shape_spans
 from .spoken import ENDING, spoken_phone, spoken_spans
 
 # 비밀 노트 속성으로 적는 종류(마스킹 사전). logic은 노트 본문이 값이다.
@@ -206,8 +207,9 @@ class Masker:
                 return "contact" in self.off_kinds
         return kind in self.off_kinds
 
-    def mask(self, text: str) -> str:
-        spans: list[tuple[int, int, str, str, bool]] = []  # (시작, 끝, 종류, 값, 사전 여부)
+    def spans(self, text: str) -> list[tuple[int, int, str, str, bool]]:
+        """가릴 자리 (시작, 끝, 종류, 값, 사전 여부). 앞에서부터, 겹치지 않게."""
+        spans: list[tuple[int, int, str, str, bool]] = []
         for start, stop, s in _logic_spans(text, self._logic):
             spans.append((start, stop, "logic", s.note, True))
         for s, rx in self._rx:
@@ -247,6 +249,9 @@ class Masker:
                 if bare := _ASCII_VALUE.match(v):  # "abc123!이에요"는 abc123!만 값
                     v = bare.group(1)
                 spans.append((s, s + len(v), "password", v, False))
+        for start, stop, kind in shape_spans(text):
+            if not self._skip(text[start:stop]):
+                spans.append((start, stop, kind, text[start:stop], False))
         for start, stop, kind in spoken_spans(text):
             if not self._skip(text[start:stop]):
                 spans.append((start, stop, kind, text[start:stop], False))
@@ -265,6 +270,13 @@ class Masker:
                 continue
             if from_dict and kind != "logic":
                 kind = self._known[norm(value)].kind
+            out.append((start, stop, kind, value, from_dict))
+            pos = stop
+        return out
+
+    def mask(self, text: str) -> str:
+        out, pos = [], 0
+        for start, stop, kind, value, _ in self.spans(text):
             ph = self.placeholder(kind, value)
             out.append(text[pos:start])
             out.append(f"<{ph}>")
