@@ -117,7 +117,7 @@ def test_recording_only_waits_then_fills_masked(vault, full, vault_dir, tmp_path
     assert app.stt_run() == 0 and fake.pulled == [MODEL]
     assert app.stt_run() == 1 and fake.calls == 3  # 첫 조각은 다시 하지 않는다
     t = _note(vault_dir)
-    assert "status: new" in t and "stt: done" in t and "## 녹음 받아쓰기: 통화.wav" in t and "[00:00] 다음 주에 점검" in t
+    assert "status: check" in t and "stt: done" in t and "## 녹음 받아쓰기: 통화.wav" in t and "[00:00] 다음 주에 점검" in t
     assert "골뱅이" not in t and "10.9.9.9" not in t and "받아쓰는 중" not in t
     assert app.stt_run() == 0 and "받아쓰는 중" not in c.get("/collect/status").text
 
@@ -149,7 +149,7 @@ def test_script_released_when_pc_stays_off(vault, full, vault_dir, tmp_path):
     app.stt_run()
     assert "status: waiting" in _note(vault_dir)
     app._stt_release(after=0)
-    assert "status: new" in _note(vault_dir) and "stt: later" in _note(vault_dir)
+    assert "status: check" in _note(vault_dir) and "stt: later" in _note(vault_dir)
     fake.down = False
     assert app.stt_run() == 1 and "stt: done" in _note(vault_dir)
 
@@ -158,7 +158,7 @@ def test_broken_recording_and_off(vault, full, vault_dir, tmp_path):
     app, _, send = _setup(vault, tmp_path, SttOllama([]))
     send(("통화.m4a", b"\x00" * 5000))
     assert app.stt_run() == 1
-    assert "stt: failed" in _note(vault_dir) and "받아쓰지 못함" in _note(vault_dir) and "status: new" in _note(vault_dir)
+    assert "stt: failed" in _note(vault_dir) and "받아쓰지 못함" in _note(vault_dir) and "status: check" in _note(vault_dir)
     assert not list((tmp_path / "raw" / ".stt").glob("*.json"))
 
 
@@ -179,5 +179,5 @@ def test_cancel_transcription(vault, full, vault_dir, tmp_path):
     app.checker.transcribe = stop_midway
     assert app.stt_run() == 0 and fake.calls == 1
     t = _note(vault_dir)
-    assert "status: new" in t and "stt: canceled" in t and "받아쓰기를 취소함" in t and "하나" not in t
+    assert "status: check" in t and "stt: canceled" in t and "받아쓰기를 취소함" in t and "하나" not in t
     assert list((tmp_path / "raw").rglob("통화.wav")) and not list((tmp_path / "raw" / ".stt").glob("*.json"))

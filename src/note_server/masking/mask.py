@@ -170,6 +170,16 @@ class Masker:
         self._rx = [(s, rx) for s in sorted(self.secrets, key=lambda s: -len(s.value)) if (rx := _dict_rx(s))]
         self._logic = [s for s in self.secrets if s.kind == "logic"]
 
+    def seed(self, mapping: dict) -> None:
+        """이미 가린 노트의 대응표를 이어받는다: 같은 값은 같은 번호, 새 값은 그다음 번호."""
+        for ph, kv in mapping.items():
+            label, _, n = ph.rpartition("-")
+            self._counter[label] = max(self._counter.get(label, 0), int(n))
+            if kv:
+                kind, value = kv
+                self.mapping[ph] = (kind, value)
+                self._numbers.setdefault((kind, norm(value) if kind != "logic" else value), ph)
+
     def note_of(self, value: str) -> str | None:
         s = self._known.get(norm(value))
         return s.note if s else None

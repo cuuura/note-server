@@ -1,5 +1,6 @@
 """알림함 (/alerts)과 웹 푸시 창구(/push/*). 사람만 쓴다(검토자 로그인, 승인·일정과 같은 계정).
 
+- 확인 대기: 넣은 자료의 1차 정리를 훑어보고 '정리'를 누르는 곳(수집 컨테이너의 /collect/check). 누르기 전에는 외부 AI가 못 본다.
 - 넣기 처리: 새로 넣기로 넣은 것의 처리 상황(수집 컨테이너의 /collect/status를 불러온다). 취소·다시 시도·목록 지우기.
 - 알림함: 알림 서비스가 보낸(또는 조용한 시간에 쌓아 둔) 알림. 지금 알림 / 놓친 알림 / 이전 기록.
   같은 일정의 알림은 한 줄로 접고 "N회"로 보인다. 행마다 완료·1시간 뒤·내일 아침·확인·열기.
@@ -186,6 +187,7 @@ class AlertsPage:
         head = (f'<div class="shead"><div class="st"><h1>알림</h1><span class="sum">안 읽은 알림 {len(unread)}건</span>'
                 f'</div>{readall}</div>')
         main = (f'<div class="inner alerts">{head}{notice}'
+                + '<section class="ablk" id="check"><h2>확인 대기<span id="cksum"></span></h2><div id="ckbox"><p class="none">불러오는 중…</p></div></section>'
                 # 수집 컨테이너(/collect)가 그 공간의 처리 상황을 HTML 조각으로 준다
                 + '<section class="ablk" id="put"><h2>넣기 처리</h2><div id="cstat"><p class="none">불러오는 중…</p></div></section>'
                 + '<section class="ablk"><h2>일정 알림</h2>'

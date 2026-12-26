@@ -63,6 +63,7 @@ from .schema import (
     SERVER_PROPS,
     TASK_STATES,
     TYPES,
+    UNCHECKED,
 )
 
 GRADES = ("read", "draft", "full")
@@ -175,6 +176,7 @@ class Vault:
         self._secret_cache: tuple[tuple, list, frozenset] = ((), [], frozenset())
         self.sync_interval = sync_interval
         self._last_sync = 0.0
+        self._inbox_sig: list[tuple[str, int]] | None = None
         self._mutex = threading.Lock()
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
@@ -1111,7 +1113,7 @@ class Vault:
                 for x in entries[:i]:
                     if x.kind == "comment" and not x.done:
                         x.done = e.at
-        if props.get("status") not in ("draft", "new", "waiting"):
+        if props.get("status") not in ("draft", "new", *UNCHECKED):
             close(entries, self._now().isoformat(timespec="seconds"))
         number = read_number(text)
         log = self.reviews.load(number, rel)
@@ -1170,6 +1172,20 @@ class Vault:
                                     f"{author} <{author}@agent.vault.local>", "-m", message, "--", rel],
                                    check=True, env=env, capture_output=True)
             return True
+
+    def rename_inbox(self, author: str, rel: str, new_rel: str) -> None:
+        """수집함 노트의 파일 이름을 바꾼다(이름에 비밀값이 든 것을 뒤늦게 알았을 때). 번호는 노트 속성에 있어 그대로다."""
+        if not (rel.startswith(INBOX + "/") and new_rel.startswith(INBOX + "/")):
+            raise NoteError("bad_request", "수집함 노트만 이름을 바꿀 수 있습니다.")
+        _, full = self._resolve(rel)
+        _, dest = self._resolve(new_rel)
+        with self._write_lock():
+            if dest.exists():
+                raise NoteError("exists", "같은 이름의 노트가 있습니다.")
+            os.replace(full, dest)
+            self.index.update(rel)
+            self.index.update(new_rel)
+            self._git_untrack(rel, author, f"수집함 이름 바꿈: {new_rel}")
 
     # --- 지우기(휴지통) ---
     # 지운 노트는 볼트의 .note-server/trash/<id>/ 로 옮긴다(git·WebDAV·색인 밖). TRASH_DAYS가 지나면 비운다.
@@ -1364,12 +1380,48 @@ class Vault:
             out["review_comments"] = comments
         return out
 
+    def fresh_inbox(self) -> None:
+        """수집함은 다른 컨테이너가 쓴다. '정리'를 누르자마자 AI가 찾아도 보이게, 바뀌었으면 바로 색인을 맞춘다."""
+        sig = []
+        for p in sorted((self.root / INBOX).glob("*.md")):
+            try:
+                sig.append((p.name, p.stat().st_mtime_ns))
+            except OSError:
+                continue
+        if sig != self._inbox_sig:
+            self.index.sync()
+            self._inbox_sig = sig
+
+    def _unchecked(self, rel: str) -> bool:
+        return rel.startswith(INBOX + "/") and (self.index.get_meta(rel) or {}).get("status") in UNCHECKED
+
+    def guard_unchecked(self, rel: str) -> None:
+        """사람이 아직 확인하지 않은 수집함 노트는 외부 AI에게 열지 않는다."""
+        if not self._unchecked(rel):
+            return
+        if (self.index.get_meta(rel) or {}).get("status") == "waiting":
+            raise NoteError("inbox_waiting", "아직 받아쓰는 중인 수집함 노트입니다.",
+                            fix="받아쓰기가 끝나고 사용자가 확인한 뒤에 정리하세요.")
+        raise NoteError("inbox_unchecked", "사용자가 아직 확인하지 않은 수집함 노트라 열 수 없습니다.",
+                        fix="사용자에게 웹의 알림 화면 '확인 대기'에서 훑어보고 '정리'를 눌러 달라고 안내하세요.")
+
+    def read_for_agent(self, ref: str) -> dict[str, Any]:
+        self.maybe_sync()
+        self.fresh_inbox()
+        self.guard_unchecked(self.locate(ref))
+        out = self.read(ref)
+        if out.get("backlinks"):
+            out["backlinks"] = [p for p in out["backlinks"] if not self._unchecked(p)]
+        return out
+
     def _backlinks(self, title: str) -> list[str]:
         return self.index.backlinks(title)
 
     def search(self, query: str, area: str | None = None, commented: bool = False, **filters: Any) -> dict[str, Any]:
         """area를 주면 그 영역과 하위 영역의 노트만. commented면 반영하지 않은 검토 의견이 있는 노트만."""
         self.maybe_sync()
+        if filters.get("hide"):  # 외부 AI가 찾는 것
+            self.fresh_inbox()
         view = self.areas()
         if area:
             filters["paths"] = view.paths_in(self._resolve_area(area))
@@ -1657,6 +1709,8 @@ class Vault:
     def _inbox_refs(self, inbox: list[str] | str | None) -> list[str]:
         """에이전트가 준 수집함 노트 이름·번호를 노트 이름으로. 수집함 노트가 아니면 거부한다."""
         out: list[str] = []
+        if inbox:
+            self.fresh_inbox()
         for ref in [inbox] if isinstance(inbox, str) else inbox or []:
             if not str(ref).strip():
                 continue
@@ -1665,6 +1719,7 @@ class Vault:
                 raise NoteError("bad_request", f"수집함 노트가 아닙니다: {ref}",
                                 fix="inbox에는 내용을 가져온 수집함(00-inbox) 노트의 이름이나 번호를 넣으세요.")
             _, full = self._resolve(rel)
+            self.guard_unchecked(rel)
             if _parse(full.read_bytes(), rel).properties.get("status") == "waiting":
                 raise NoteError("inbox_waiting", f"아직 받아쓰는 중인 수집함 노트입니다: {ref}",
                                 fix="받아쓰기가 끝나 status가 new가 된 뒤에 정리하세요.")

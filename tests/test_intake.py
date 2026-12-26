@@ -266,7 +266,7 @@ def test_recheck_inbox_with_local_ai(vault, full, vault_dir, tmp_path):
     assert after["path"] == rel and after["number"] == before["number"]
     assert "Kestrel" not in after["body"] and "<KEY-" in after["body"]
     p = after["properties"]
-    assert p["ai_check"] == "ok" and p["status"] == "new" and p["created"] == before["properties"]["created"]
+    assert p["ai_check"] == "ok" and p["status"] == "check" and p["created"] == before["properties"]["created"]
     assert p.get("ai_rechecked")
     assert len(list((vault_dir / "00-inbox").glob("*.md"))) == 1
 
@@ -285,7 +285,7 @@ def test_recheck_failed_runs_when_ai_is_back(vault, full, vault_dir, tmp_path):
     app, _ = _app(vault, tmp_path)
     res = app.process("me", "배치 작업 코드명은 Kestrel 이다", "", [])
     t = (vault_dir / res["path"]).read_text(encoding="utf-8").replace("ai_check: 'off'", "ai_check: failed")
-    t = t.replace("ai_check: off", "ai_check: failed")
+    t = t.replace("ai_check: off", "ai_check: failed").replace("status: check", "status: new")  # 확인을 마친 것
     (vault_dir / res["path"]).write_text(t, encoding="utf-8")
     assert app.recheck_failed() == 0  # AI 없음
     app.checker = _Recheck()
@@ -382,7 +382,8 @@ def test_submit_queue(vault, full, vault_dir, tmp_path, monkeypatch):
     assert page.count("<b>대기</b>") == 2 and "data-live" in page and "10.9.9.7" not in page
     assert app.queue_run() == 2 and len(list(inbox.glob("*.md"))) == 2  # 같은 이름이어도 덮어쓰지 않는다
     st = c.get("/collect/status").text
-    assert "끝남 2건" in st and "/notes/n/" in st and "data-live" not in st
+    assert "끝남" not in st and "data-live" not in st  # 아직 확인 대기라 끝난 것이 아니다
+    assert c.get("/collect/check").text.count('class="ckc"') == 2
     assert not app.queue_jobs()
 
     real = app.handle

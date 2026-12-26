@@ -20,6 +20,11 @@ SCHEDULE = "50-schedule"
 PRIVATE = "80-private"
 META = "90-meta"
 
+# 수집함 노트의 확인 대기 상태. 사람이 훑어보고 '정리'를 눌러야 new가 된다
+CHECK = "check"
+# 외부 AI(MCP)가 찾지도 읽지도 못하는 수집함 상태: 확인 대기, 받아쓰는 중
+UNCHECKED = frozenset({CHECK, "waiting"})
+
 # 에이전트가 이 창구로 쓸 수 없는 폴더
 READ_ONLY_FOLDERS = {INBOX, META}
 # 창구가 본문을 절대 돌려주지 않는 폴더

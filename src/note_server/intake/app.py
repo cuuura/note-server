@@ -44,7 +44,7 @@ from ..config import Settings
 from ..core.errors import NoteError
 from ..core.pages import back_to_page
 from ..core.note import close_fences, link_targets, version_hash
-from ..core.schema import INBOX
+from ..core.schema import CHECK, INBOX
 from ..core.spaces import SpacePaths, Spaces
 from ..core.usage import save_raw
 from ..core.vault import Vault
@@ -60,6 +60,7 @@ from ..core.textfile import AUDIO_EXT, read_text
 from ..core.upload_guard import request_too_big
 from .migrate import ImportQueue, unpack
 from . import stt
+from .check import ASK, CheckDesk
 from .secrets import SecretFlow, _atomic_json, _dump, _split
 from .workshop import SecretWorkshop
 
@@ -115,6 +116,11 @@ def _limit(name: str) -> int:
     return MAX_AUDIO if Path(name).suffix.lower() in AUDIO_EXT else MAX_FILE
 
 
+def _is_order(memo: str) -> bool:
+    """메모가 정리 지시(짧게 적은 글)인지, 붙여 넣은 자료인지."""
+    return len(memo) <= 200 and sum(1 for ln in memo.splitlines() if ln.strip()) <= 3
+
+
 class _Stopped(Exception):
     """받아쓰는 중에 취소했다."""
 
@@ -158,7 +164,7 @@ def _browser(ua: str) -> str:
     return f" (지금 Chrome {m[1]})" if m else ""
 
 
-class IntakeApp(SecretWorkshop):
+class IntakeApp(SecretWorkshop, CheckDesk):
     """공간 하나의 수집 처리. 여러 공간은 IntakeRouter가 로그인한 계정의 공간으로 나눠 보낸다."""
 
     def __init__(self, settings: Settings, vault: Vault | None = None, accounts: Accounts | None = None,
@@ -197,6 +203,7 @@ class IntakeApp(SecretWorkshop):
         self._queue_lock = threading.Lock()  # 대기열·받아쓰기 목록을 바꿀 때(취소와 일꾼이 부딪히지 않게)
         self._stt_last = ""  # 받아쓰기가 끝나 노트에 쓰는 중인 것(이때는 취소하지 않는다)
         self._stt_kick = threading.Event()
+        self._check_kick = threading.Event()
         self.stt_error = ""  # 받아쓰기가 밀린 까닭(알림 화면에 보인다)
         # 공간 설정의 필터 정책(관리 화면에서 바꿈)을 따른다
         self.flow = SecretFlow(self.private, self.vault, self.raw, self._checker, settings.mask_allow, self.tz,
@@ -263,6 +270,9 @@ class IntakeApp(SecretWorkshop):
             return RedirectResponse("/setup", status_code=303)
         return login_page("새로 넣기(수집)", "/collect/login", error=error, status=status, next_="/collect",
                           passkey=self.pk_origin)
+
+    def _desk_csrf(self, request: Request) -> str:
+        return _csrf(_sid(self.accounts, request))
 
     def _user(self, request: Request):
         sid = _sid(self.accounts, request)
@@ -684,8 +694,8 @@ class IntakeApp(SecretWorkshop):
         return t
 
     def status_html(self, sid: str) -> str:
-        """알림 화면의 '넣기 처리' 구획: 진행 중, 실패, 끝난 것. data-live가 있으면 화면이 스스로 새로 고친다."""
-        groups: dict[str, list[str]] = {"진행 중": [], "실패": [], "끝남": []}
+        """알림 화면의 '넣기 처리' 구획: 진행 중, 실패, AI가 정리할 차례, 끝난 것(확인 대기는 위 구획에 따로). data-live가 있으면 화면이 스스로 새로 고친다."""
+        groups: dict[str, list[str]] = {"진행 중": [], "실패": [], "정리할 차례": [], "끝남": []}
 
         def btn(action: str, label: str, jid: str = "") -> str:
             return (f'<form method="post" action="/collect/queue" class="inl"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
@@ -712,13 +722,30 @@ class IntakeApp(SecretWorkshop):
             row("진행 중", "받아쓰는 중", html.escape(PurePosixPath(job["rel"]).stem)
                 + (btn("stop", "받아쓰기 취소", p.stem) if p.stem != self._stt_last else "")
                 + (f'<br><span class="meta">{html.escape(self.stt_error)}</span>' if self.stt_error else ""))
-        recent = self._recent()
-        for x in recent:
+        self.vault.maybe_sync()
+        nums, ready = self.ready_rows()
+        for t, href in ready:
+            row("정리할 차례", "", f'<a href="{href}">{html.escape(t)}</a>')
+        for x in self._recent():
             t = html.escape(x["title"])
+            if x.get("href"):  # 아직 정리하지 않은 것은 확인 대기나 정리할 차례에 있다
+                try:
+                    rel = self.vault.path_of_ref(x["href"].rsplit("/", 1)[-1])
+                    props = _split((self.vault.root / rel).read_text(encoding="utf-8"))[1]
+                except (NoteError, OSError):
+                    continue
+                if props.get("status") not in ("done", "merged"):
+                    continue
+                t = html.escape(str(props.get("summary") or x["title"]))
+                made = [p for n in link_targets(props.get("notes")) if (p := self.vault.index.path_of(n))]
+                links = ", ".join(f'<a href="/notes/n/{self.vault.ref_of(p)}">{html.escape(PurePosixPath(p).stem)}</a>' for p in made)
+                row("끝남", "", (f"{t} → {links}" if links else f'<a href="{html.escape(x["href"])}">{t}</a>'), x["at"])
+                continue
             body = f'<a href="{html.escape(x["href"])}">{t}</a>' if x.get("href") else f"{t} (비밀 노트)"
             row("끝남", "", body + (f' <span class="meta">가린 값 {x["masked"]}개</span>' if x.get("masked") else ""), x["at"])
         clear = btn("clear", "목록 지우기")
-        body = "".join(f'<h3 class="sec">{g} {len(rows)}건{clear if g == "끝남" else ""}</h3><ul class="cstat">{"".join(rows)}</ul>'
+        ask = f' <button type="button" class="linkbtn" data-copy="{html.escape(ASK.format(n=", ".join(nums)))}">요청문 복사</button>'
+        body = "".join(f'<h3 class="sec">{g} {len(rows)}건{clear if g == "끝남" else ask if g == "정리할 차례" else ""}</h3><ul class="cstat">{"".join(rows)}</ul>'
                        for g, rows in groups.items() if rows)
         return (f'<div id="cstat"{" data-live" if groups["진행 중"] else ""}>'
                 + (body or '<p class="none">처리 중인 것이 없어요.</p>') + "</div>")
@@ -767,7 +794,7 @@ class IntakeApp(SecretWorkshop):
                 body = body.replace(STT_NOTE[k], STT_NOTE["canceled"])
             props["stt"] = "canceled"
             if props.get("status") == "waiting":
-                props["status"] = "new"
+                props["status"] = CHECK
             self.vault.system_write(rel, f"---\n{_dump(props)}\n---\n\n{body}", job["user"], f"받아쓰기 취소: {rel}",
                                     expect=version_hash(old.encode()))
 
@@ -880,11 +907,14 @@ class IntakeApp(SecretWorkshop):
                     masked_text = self.flow.find(masker, masked_text)
                 except CheckFailed:
                     ai_state = "failed"
+            if again:
+                masked_text = self._mask_again(rid, masker, masked_text)
             masked_src.append((name, masked_text))
         masked_src, diffs = self._compare(masker, masked_src)
         for name, masked_text in masked_src:
             if name == "memo.txt":
-                parts.append(("지시", close_fences(masked_text.strip())))  # 안 닫힌 ``` 가 뒤 섹션을 삼키지 않게
+                # 짧게 적은 것은 지시, 길게 붙여 넣은 것은 자료다(그 안의 지시는 1차 정리가 골라 확인 화면에 보인다)
+                parts.append(("지시" if _is_order(memo) else "넣은 글", close_fences(masked_text.strip())))  # 안 닫힌 ``` 가 뒤 섹션을 삼키지 않게
             elif name.endswith(stt.SUFFIX):
                 parts.append((f"녹음 받아쓰기: {masker.mask(name.removesuffix(stt.SUFFIX))}",
                               "PC의 AI가 받아쓴 글이라 잘못 들은 곳이 있을 수 있음. 원본 녹음은 서버에만 있음\n\n"
@@ -918,12 +948,17 @@ class IntakeApp(SecretWorkshop):
         else:
             title, _ = self._unique_inbox(title)  # 같은 때 비슷한 것을 여러 번 넣어도 덮어쓰지 않게
         body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
+        if again:
+            done = self._recard(rid, masker, fresh=bool(again.get("fresh")))
+            body = f"{done}\n\n{body}" if done else body
+            if done and (name := self._card(rid)["title"]):
+                again["props"]["summary"] = name  # 자리 번호가 바뀌었을 수 있다
         new_notes, failed = self.flow.resolve(masker.new_values(), body, f"[[{title}]]",
                                               use_ai=ai_state == "ok", project=project)
         if failed:
             ai_state = "failed"
         body = link(body, {**masker.notes(), **new_notes})
-        props = {"type": "inbox", "status": "new", "source": "수집 페이지", "raw": rid, "author": username,
+        props = {"type": "inbox", "status": CHECK, "source": "수집 페이지", "raw": rid, "author": username,
                  "created": now.isoformat(timespec="seconds")}
         if project:
             props["project"] = f"[[{project}]]"
@@ -932,7 +967,7 @@ class IntakeApp(SecretWorkshop):
         rel = f"{INBOX}/{title}.md"
         if again:  # 처음 넣은 때·출처·처리 상태·만든 노트는 그대로 둔다
             old = again["props"]
-            for k in ("source", "author", "created", "status", "notes", "number"):
+            for k in ("source", "author", "created", "status", "notes", "number", "summary", "confirmed", "confirmed_by"):
                 if old.get(k) not in (None, ""):
                     props[k] = old[k]
             props["ai_rechecked"] = now.isoformat(timespec="seconds")
@@ -943,7 +978,7 @@ class IntakeApp(SecretWorkshop):
             if stt_state == "waiting":
                 props["status"] = "waiting"
             elif props["status"] == "waiting" or (again and again.get("fresh")):
-                props["status"] = "new"
+                props["status"] = CHECK  # 내용이 새로 들어왔으니 사람이 (다시) 확인한다
         self.flow.save_mapping(rid, masker.mapping)
         text = self.flow.render(f"---\n{_dump(props)}\n---\n\n{body}\n", masker.mapping, inbox=True)
         self.vault.system_write(rel, text, username, f"{'AI 재검토' if again else '수집'}: {rel}", expect=None)
@@ -951,6 +986,7 @@ class IntakeApp(SecretWorkshop):
             _atomic_json(self._stt_dir() / f"{rid}.json", {"rel": rel, "user": username, "at": datetime.now(self.tz).timestamp(),
                                                             "audio": audio, "parts": {}})
             self._stt_kick.set()
+        self._check_kick.set()
         return {"path": rel, "title": title, "raw": rid, "masked": masker.total, "ai": ai_state, "stt": stt_state}
 
     # --- 녹음 받아쓰기 ---
@@ -1168,7 +1204,8 @@ class IntakeApp(SecretWorkshop):
         return {**res, "kind": kind, "logic": logic[0] if logic else ""}
 
     def recheck_failed(self, limit: int = 20) -> int:
-        """로컬 AI가 응답하지 않아 ai_check: failed로 들어간 정리 전 수집물을, PC가 켜져 있으면 다시 검사한다."""
+        """로컬 AI가 응답하지 않아 ai_check: failed로 들어간 정리 전 수집물을, PC가 켜져 있으면 다시 검사한다.
+        확인 대기인 것은 1차 정리(check_run)가 한다."""
         if not self.checker or not self.checker.ping():
             return 0
         n = 0
@@ -1382,7 +1419,7 @@ class IntakeApp(SecretWorkshop):
         new_notes, _ = self.flow.resolve(masker.new_values(), md_body, f"[[{title}]]", use_ai=True,
                                          project=state.get("project") or "")
         md_body = link(md_body, {**masker.notes(), **new_notes})
-        props = {"type": "inbox", "status": "new", "source": "기존 노트 이관", "raw": source,
+        props = {"type": "inbox", "status": CHECK, "source": "기존 노트 이관", "raw": source,
                  "author": state["user"], "created": now.isoformat(timespec="seconds"), "original": original}
         if state.get("project"):
             props["project"] = f"[[{state['project']}]]"
@@ -1392,6 +1429,7 @@ class IntakeApp(SecretWorkshop):
         md = self.flow.render(f"---\n{_dump(props)}\n---\n\n{md_body}", masker.mapping, inbox=True)
         self.vault.system_write(rel, md, state["user"], f"이관: {rel}", expect=None)
         item["status"], item["note"], item["inbox"] = "done", "", rel
+        self._check_kick.set()
         return item
 
     def split_old_logic(self) -> dict:
@@ -1497,6 +1535,7 @@ class IntakeApp(SecretWorkshop):
             Route("/collect/share", self.shared, methods=["GET", "POST"]),
             Route("/collect/share/drop", self.share_drop, methods=["POST"]),
             Route("/collect/status", self.status, methods=["GET"]),
+            Route("/collect/check", self.check, methods=["GET", "POST"]),
             Route("/collect/status.js", self.status_js, methods=["GET"]),
             Route("/collect/queue", self.queue_post, methods=["POST"]),
             Route("/collect/login", self.login, methods=["POST"]),
@@ -1549,6 +1588,7 @@ class IntakeRouter:
                     app.start_worker()
                     app.start_queue()
                     app.start_stt()
+                    app.start_check()
                     app.start_maintenance(self._recheck)
             return app
 
@@ -1561,6 +1601,7 @@ class IntakeRouter:
             app.start_worker()
             app.start_queue()
             app.start_stt()
+            app.start_check()
             app.start_maintenance(recheck_every)
         for name in self.spaces.names():
             try:
@@ -1595,6 +1636,7 @@ class IntakeRouter:
             Route("/collect/share", self.shared, methods=["GET", "POST"]),
             Route("/collect/share/drop", r("share_drop"), methods=["POST"]),
             Route("/collect/status", r("status"), methods=["GET"]),
+            Route("/collect/check", r("check"), methods=["GET", "POST"]),
             Route("/collect/status.js", r("status_js"), methods=["GET"]),
             Route("/collect/queue", r("queue_post"), methods=["POST"]),
             Route("/collect/login", r("login"), methods=["POST"]),
@@ -1647,31 +1689,127 @@ COLLECT_JS = r"""'use strict';
 """
 
 
-# 알림 화면의 '넣기 처리' 구획. 처음 한 번 불러오고, 진행 중인 것이 있는 동안만 5초마다 새로 고친다
+# 알림 화면의 '확인 대기'와 '넣기 처리' 구획. 처음 한 번 불러오고, 진행 중인 것이 있는 동안만 5초마다 새로 고친다
 STATUS_JS = r"""'use strict';
 (function () {
-  const box = () => document.getElementById('cstat');
-  const part = h => { const b = box(); if (b) b.outerHTML = h; };
+  const $ = id => document.getElementById(id);
+  const put = (id, h) => { const b = $(id); if (b) b.outerHTML = h; };
+  const get = async u => { const r = await fetch(u, {credentials: 'same-origin'}); if (!r.ok) throw new Error(r.status); return r.text(); };
   async function load(first) {
     try {
-      const r = await fetch('/collect/status', {credentials: 'same-origin'});
-      if (!r.ok) throw new Error(r.status);
-      part(await r.text());
-      if (first && location.hash === '#put') document.getElementById('put').scrollIntoView();
-    } catch (e) { if (first && box()) box().textContent = '처리 상황을 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'; }
+      const was = $('cstat') && 'live' in $('cstat').dataset;
+      put('cstat', await get('/collect/status'));
+      if (first && location.hash === '#put') $('put').scrollIntoView();
+      return was;
+    } catch (e) { if (first && $('cstat')) $('cstat').textContent = '처리 상황을 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'; }
   }
-  load(true);
-  setInterval(() => { const b = box(); if (b && 'live' in b.dataset && !document.hidden && !b.dataset.busy) load(false); }, 5000);
-  document.addEventListener('submit', async ev => {  // 취소·다시 시도·목록 지우기: 이 구획만 바꾼다
-    const f = ev.target, b = f.closest && f.closest('#cstat');
+
+  // --- 확인 대기 ---
+  const boxes = () => [...document.querySelectorAll('#ckbox .ckc > input[type=checkbox]')];
+  const picked = () => boxes().filter(x => x.checked);
+  const editing = () => { const b = $('ckbox'); return b && (b.dataset.busy || b.querySelector('.ed:not([hidden]), .orig:not([hidden])')); };
+  function count() {
+    const b = $('ckbox'), go = b && b.querySelector('.ckgo');
+    const sum = $('cksum'); if (sum) sum.textContent = b && +b.dataset.n ? b.dataset.n + '건' : '';
+    if (!go) return;
+    const n = picked().length;
+    b.querySelector('.ckbar b').textContent = n + '건';
+    go.disabled = !n; go.textContent = n ? n + '건 정리' : '정리';
+    boxes().forEach(x => x.closest('.ckc').classList.toggle('on', x.checked));
+    b.querySelector('[data-ck=all]').textContent = n && n === boxes().length ? '모두 풀기' : '모두 고르기';
+  }
+  function show(h, keep) {
+    put('ckbox', h);
+    const all = boxes();
+    all.forEach(x => { x.checked = keep.includes(x.value); });
+    count();
+  }
+  async function check(first) {
+    try {
+      const h = await get('/collect/check');
+      if (!first && editing()) return;
+      show(h, picked().map(x => x.value));
+      if (first && boxes().length === 1) { boxes()[0].checked = true; count(); }
+      if (first && location.hash === '#check') $('check').scrollIntoView();
+    } catch (e) { if (first && $('ckbox')) $('ckbox').textContent = '확인할 자료를 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'; }
+  }
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* 아래 방법으로 */ }
+    const t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+    document.body.appendChild(t); t.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* 직접 복사 */ }
+    t.remove(); return ok;
+  }
+  async function send(data, keep) {
+    const b = $('ckbox'); b.dataset.busy = '1';
+    b.querySelectorAll('button').forEach(x => { x.disabled = true; });
+    try {
+      const r = await fetch('/collect/check', {method: 'POST', body: data, credentials: 'same-origin'});
+      if (r.ok) { show(await r.text(), keep); return ''; }
+      let why = ''; try { why = (await r.json()).error; } catch (e) { /* 아래 문구 */ }
+      throw new Error(why || '처리하지 못했어요. 다시 시도해 주세요.');
+    } catch (e) {
+      delete b.dataset.busy; b.querySelectorAll('button').forEach(x => { x.disabled = false; }); count();
+      return e instanceof TypeError ? '서버에 연결하지 못했어요. 다시 시도해 주세요.' : e.message;
+    }
+  }
+  const fail = why => { const b = $('ckbox'); let p = b.querySelector('.ckerr');
+    if (!p) { p = document.createElement('p'); p.className = 'flash err ckerr'; p.setAttribute('role', 'alert'); b.querySelector('.ckbar').before(p); }
+    p.textContent = why; };
+  const form = (action, ids) => { const f = new FormData(); f.append('csrf', $('ckbox').dataset.csrf); f.append('action', action); ids.forEach(i => f.append('id', i)); return f; };
+  document.addEventListener('change', ev => { if (ev.target.matches('#ckbox .ckc > input')) count(); });
+  document.addEventListener('click', async ev => {
+    const c = ev.target.closest('[data-copy]');
+    if (c) { const ok = await copy(c.dataset.copy), was = c.textContent; c.textContent = ok ? '복사했어요' : '복사하지 못했어요';
+      setTimeout(() => { c.textContent = was; }, 2000); return; }
+    const t = ev.target.closest('#ckbox [data-ck]');
+    if (!t) return;
+    const card = t.closest('.ckc'), act = t.dataset.ck;
+    if (act === 'all') { const on = picked().length !== boxes().length; boxes().forEach(x => { x.checked = on; }); count(); }
+    else if (act === 'edit') { const f = card.querySelector('.ed'); f.hidden = !f.hidden; if (f.hidden) f.reset(); else f.querySelector('[name=title]').focus(); }
+    else if (act === 'untodo') t.closest('.todo').remove();
+    else if (act === 'orig') {
+      const p = card.querySelector('.orig'); p.hidden = !p.hidden; t.textContent = p.hidden ? '원문 보기' : '원문 접기';
+      if (!p.hidden && !p.textContent) { p.textContent = '불러오는 중…';
+        try { p.textContent = await get('/collect/check?orig=' + card.dataset.id); } catch (e) { p.textContent = '원문을 불러오지 못했어요.'; } }
+    } else if (act === 'drop') {
+      const why = await send(form('drop', [card.dataset.id]), picked().map(x => x.value)); if (why) fail(why);
+    } else if (act === 'go') {
+      const on = picked(), ask = $('ckbox').dataset.ask.replace('{n}', on.map(x => x.dataset.no).join(', '));
+      const ok = copy(ask);  // 누른 순간에 복사해야 브라우저가 허락한다
+      const why = await send(form('approve', on.map(x => x.value)), []);
+      if (why) { fail(why); return; }
+      const m = document.querySelector('#ckbox .cpmsg');
+      if (m) { m.textContent = await ok ? '복사해 두었어요.' : '자동으로 복사하지 못했어요. 아래 글을 복사해 주세요.'; m.closest('.asked').scrollIntoView({block: 'nearest'}); }
+      load(false);
+    }
+  });
+  document.addEventListener('submit', async ev => {
+    const f = ev.target;
+    if (f.matches && f.matches('#ckbox .ed')) {
+      ev.preventDefault(); ev.stopPropagation();
+      const why = await send(new FormData(f), picked().map(x => x.value));
+      if (why) { const p = f.querySelector('.cerr'); p.textContent = why; p.hidden = false; }
+      return;
+    }
+    const b = f.closest && f.closest('#cstat');  // 취소·다시 시도·목록 지우기: 이 구획만 바꾼다
     if (!b) return;
     ev.preventDefault(); ev.stopPropagation(); b.dataset.busy = '1';
     f.querySelectorAll('button').forEach(x => { x.disabled = true; });
     try {
       const r = await fetch(f.getAttribute('action'), {method: 'POST', body: new FormData(f), credentials: 'same-origin', headers: {'X-Part': '1'}});
       if (!r.ok) throw new Error(r.status);
-      part(await r.text());
+      put('cstat', await r.text());
     } catch (e) { delete b.dataset.busy; f.querySelectorAll('button').forEach(x => { x.disabled = false; }); }
   }, true);
+
+  load(true); check(true);
+  setInterval(async () => {
+    if (document.hidden) return;
+    const s = $('cstat'), k = $('ckbox');
+    const run = s && 'live' in s.dataset && !s.dataset.busy;
+    if (run) await load(false);
+    if ((run || (k && 'live' in k.dataset)) && !editing()) check(false);
+  }, 5000);
 })();
 """

@@ -340,10 +340,11 @@ class Index:
         updated_after: str | None = None,
         limit: int = 10,
         paths: set[str] | None = None,
+        hide: frozenset[str] = frozenset(),
     ) -> list[Hit]:
         """paths를 주면 그 경로들 안에서만 찾는다(영역 필터)."""
         found = self._find(query, type=type, hub=hub, customer=customer, project=project, status=status,
-                           updated_after=updated_after, paths=paths)
+                           updated_after=updated_after, paths=paths, hide=hide)
         return [h for h, _ in found[: max(1, min(limit, 50))]]
 
     def peek(self, query: str, limit: int = 5, last: Callable[[str], bool] | None = None) -> tuple[int, list[tuple[Hit, str]]]:
@@ -369,6 +370,7 @@ class Index:
         status: str | None = None,
         updated_after: str | None = None,
         paths: set[str] | None = None,
+        hide: frozenset[str] = frozenset(),
     ) -> list[tuple[Hit, str]]:
         """맞는 노트 전부와 그 본문, 점수 높은 순."""
         from .numbers import number_ref
@@ -386,6 +388,9 @@ class Index:
             if val:
                 where.append(f"{col}=?")
                 args.append(val)
+        for st in sorted(hide):  # 이 상태의 노트는 빼고
+            where.append("m.status IS NOT ?")
+            args.append(st)
         for col, val in (("m.hubs", hub), ("m.customer", customer), ("m.project", project)):
             if val:
                 where.append(f"(','||{col}||',') LIKE ?")

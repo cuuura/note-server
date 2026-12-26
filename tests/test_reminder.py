@@ -55,6 +55,9 @@ def test_daily_digest_contents_and_window():
     assert "오늘 기한 1건\n- B사 견적" in daily.text
     assert "보류" not in daily.text and "끝난 일" not in daily.text
     assert daily.title == "📅 12월 10일(목) 일정" and daily.url == "/schedule?view=day&d=2026-12-10"
+    assert "확인할 자료" not in daily.text
+    only = plan([], at(2026, 12, 10, 8, 31), cfg(), 2)[0]
+    assert only.body == "확인할 자료 2건" and only.url == "/alerts"
     assert "daily" not in keys(plan(tasks, at(2026, 12, 10, 8, 29), cfg()))
     assert "daily" not in keys(plan(tasks, at(2026, 12, 10, 12, 0), cfg()))  # 3시간 지나면 안 보냄
     # 제목 끄기

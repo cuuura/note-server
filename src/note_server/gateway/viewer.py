@@ -44,6 +44,7 @@ from ..core.note import body_links, link_targets
 from ..core.numbers import title_key
 from ..core.schema import (
     AREAS,
+    CHECK,
     CONCEPTS,
     CUSTOMERS,
     HUBS,
@@ -56,6 +57,7 @@ from ..core.schema import (
     READ_ONLY_FOLDERS,
     SCHEDULE,
     SEALED_FOLDERS,
+    UNCHECKED,
 )
 from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, Shares
 from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
@@ -79,7 +81,7 @@ FOLDERS = [
 ]
 FOLDER_KO = dict(FOLDERS)
 STATUS_KO = {"draft": "초안", "verified": "검증됨", "outdated": "지난 내용", "new": "새 수집", "done": "정리됨",
-             "waiting": "받아쓰는 중", "proposed": "승인 대기", "merged": "병합됨"}
+             "check": "확인 대기", "waiting": "받아쓰는 중", "proposed": "승인 대기", "merged": "병합됨"}
 
 
 # 그래프 표시 항목: 키 → (그 폴더, 이름). 폴더가 없으면 노트 종류가 아닌 선·점 종류.
@@ -954,7 +956,7 @@ h1.title .nno{color:var(--mut);font-weight:500;font-size:.7em;margin-right:4px;u
 .pill{background:var(--soft);padding:2px 10px;border-radius:99px;color:var(--fg);white-space:nowrap;flex-shrink:0}
 .pill.long{white-space:normal;flex-shrink:1}
 .pill.verified{background:var(--ok-bg);color:var(--ok-fg);font-weight:500}
-.pill.draft,.pill.new,.pill.proposed{background:var(--draft-bg);color:var(--draft-fg);font-weight:500}
+.pill.draft,.pill.new,.pill.check,.pill.proposed{background:var(--draft-bg);color:var(--draft-fg);font-weight:500}
 details.props{margin:20px 0;border:1px solid var(--line);border-radius:10px;background:var(--card)}
 details.props summary{padding:10px 16px;font-size:13px;font-weight:500;cursor:pointer}
 details.props dl{display:grid;grid-template-columns:110px 1fr;gap:6px 16px;margin:0;padding:4px 16px 14px;font-size:14px}
@@ -1466,6 +1468,21 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .bell:hover{background:var(--soft);text-decoration:none}.bell.on{color:var(--acc)}
 .bell .badge{position:absolute;top:2px;right:0;margin:0}.mhead .bell{margin-left:auto}
 .alerts .card.alert.unread{border-left:3px solid var(--acc)}.alerts .card .sm{margin:4px 0 6px}
+#ckbox .ckh{display:flex;gap:12px;align-items:flex-start;font-size:14px;color:var(--mut);margin:0 0 12px}#ckbox .ckh span{flex:1}#cksum{color:var(--mut);font-size:14px;font-weight:400;margin-left:8px}
+#ckbox .linkbtn{min-height:0;padding:4px 0;white-space:nowrap}#ckbox .linkbtn.mut{color:var(--mut)}
+.ckc{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding:16px;display:grid;grid-template-columns:24px minmax(0,1fr);gap:4px 12px;overflow-wrap:anywhere}.ckc.on{border-color:var(--acc)}
+.ckc>input{width:20px;height:20px;margin:3px 0 0;accent-color:var(--acc)}.ckc h3{margin:0;font-size:17px;line-height:1.45;font-weight:600}.ckc .src{font-size:13px;color:var(--mut);margin:2px 0 8px}
+.ckc .pts{margin:0 0 12px;padding-left:18px;font-size:15px;line-height:1.6}.ckc .tags{display:flex;flex-wrap:wrap;gap:6px}.ckc .pill{white-space:normal;flex-shrink:1}
+.ckc .pill.need{background:var(--draft-bg);color:var(--draft-fg)}.ckc .pill.sec{background:var(--sec-bg);color:var(--sec-fg)}.ckc .why{font-size:14px;color:var(--mut);margin:10px 0 0}
+.ckc .do{display:flex;gap:16px;margin-top:10px;align-items:center}.ckc .orig{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:14px;line-height:1.6;max-height:420px;overflow:auto;margin:10px 0 0;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.ckc .ed{display:grid;grid-template-columns:84px minmax(0,1fr);gap:10px 12px;align-items:center;font-size:14px;margin:14px 0 0;padding-top:14px;border-top:1px solid var(--line)}.ckc [hidden]{display:none}
+.ckc .ed label,.ckc .ed .l{color:var(--mut);font-size:13px;margin:0}.ckc .ed input:not([type=hidden]),.ckc .ed select{width:100%;min-width:0;height:42px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--bg);color:var(--fg);font:inherit;font-size:16px}
+.ckc .ed select.need{border-color:#d58a3a;background:var(--draft-bg);color:var(--draft-fg)}.ckc .todo{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0}.ckc .todo small{color:var(--mut)}
+.ckc .mk{display:grid;grid-template-columns:minmax(0,1fr) 130px;gap:8px}.ckc .ed>.do,.ckc .ed>.cerr{grid-column:1/-1;margin-top:4px}
+.ckbar{position:sticky;bottom:12px;margin-top:16px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;display:flex;align-items:center;gap:12px;box-shadow:0 6px 24px rgba(0,0,0,.12)}.ckbar span{flex:1;font-size:14px;color:var(--mut)}.ckbar b{color:var(--fg)}
+.ckgo{background:var(--acc);color:var(--acc-fg);border:0;border-radius:10px;min-height:44px;padding:0 22px;font-weight:600;font-size:15px;white-space:nowrap}.ckgo:disabled{opacity:.45}
+.asked textarea{display:block;width:100%;margin:8px 0 4px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--card);color:var(--fg);font:inherit;font-size:14px;resize:vertical}
+@media(max-width:760px){.ckc{padding:14px;gap:4px 10px}.ckc .ed{grid-template-columns:minmax(0,1fr);gap:4px}.ckc .ed>*+label,.ckc .ed>*+.l{margin-top:8px}.ckbar{bottom:calc(72px + env(safe-area-inset-bottom))}}
 .alerts .asec{margin:22px 0 12px}.alerts .asec>:not(summary){margin:0 12px 12px}
 .alerts .asec .card{box-shadow:none}.alerts .pill{font-size:12px}
 .alerts .quiet .row{gap:8px;flex-wrap:wrap;justify-content:flex-start;align-items:center}
@@ -2158,6 +2175,10 @@ class Viewer:
             unread = push.unread(user.space or self.r.spaces.default) if push else 0
         except Exception:  # noqa: BLE001
             unread = 0
+        try:  # 확인을 기다리는 수집물도 챙길 일이다
+            unread += sum(1 for m in vault.index.list(folder=INBOX) if m["status"] == CHECK)
+        except Exception:  # noqa: BLE001
+            pass
         bell = (f'<a class="bell{" on" if tab == "alerts" else ""}" href="/alerts" data-key="Alt+A" aria-label="알림 {unread}건">{I_BELL}'
                 + (f'<span class="badge">{unread}</span>' if unread else "") + "</a>") if push else ""
         q = html.escape(request.query_params.get("q", "")) if tab in ("notes", "search") else ""
@@ -2495,8 +2516,10 @@ class Viewer:
                    if self._editable(path) else "")
                 + (f'<a class="gh" href="/notes/tidy?{nq}">정리됨으로 표시</a>'
                    if path.startswith(INBOX + "/") and status not in ("done", "merged", "waiting") else "")
-                + (f'<a class="gh" href="/collect/recheck?{nq}" title="원본을 로컬 AI로 다시 검사">AI 재검토</a>'
-                   f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if path.startswith(INBOX + "/") else "")
+                + (('<a class="pri" href="/alerts#check">확인하러 가기</a>' if status == CHECK else "")
+                   + f'<a class="gh" href="/collect/recheck?{nq}" title="원본을 로컬 AI로 다시 검사">AI 재검토</a>'
+                   + (f'<a class="gh" href="/notes/again?{nq}">다시 정리 요청</a>' if status not in UNCHECKED else "")
+                   if path.startswith(INBOX + "/") else "")
                 + self._export_menu(request, vault, path, data["body"])
                 + f'<a class="gh delx" href="/notes/delete?{nq}">삭제</a>')
         sens = ""

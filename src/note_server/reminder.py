@@ -26,6 +26,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from .core.note import Note, link_targets
+from .core.schema import CHECK, INBOX
 from .core.schedule import day_of, parse_offset, parse_remind, parse_when
 from .push import PushStore, http_post, in_quiet
 
@@ -164,7 +165,7 @@ def _line(t: Task, show_date: bool = False) -> str:
     return f"- {head + ' ' if head else ''}{t.title}"
 
 
-def plan(tasks: list[Task], now: datetime, cfg: RemindConfig) -> list[Alert]:
+def plan(tasks: list[Task], now: datetime, cfg: RemindConfig, checks: int = 0) -> list[Alert]:
     """지금 보내야 할 알림들. 보낸 기록은 여기서 보지 않는다(호출하는 쪽이 키로 거른다)."""
     tz = now.tzinfo
     today = now.date()
@@ -180,7 +181,7 @@ def plan(tasks: list[Task], now: datetime, cfg: RemindConfig) -> list[Alert]:
         )
         due_today = sorted((t for t in open_ if t.due == today and t not in todays), key=lambda t: t.title)
         late = sorted((t for t in open_ if t.due and t.due < today), key=lambda t: (t.due, t.title))
-        if todays or due_today or late:
+        if todays or due_today or late or checks:
             head = f"📅 {today.month}월 {today.day}일({WEEKDAYS[today.weekday()]}) 일정"
             if cfg.titles:
                 parts = []
@@ -190,11 +191,16 @@ def plan(tasks: list[Task], now: datetime, cfg: RemindConfig) -> list[Alert]:
                     parts.append(f"오늘 일정 {len(todays)}건\n" + "\n".join(_line(t) for t in todays))
                 if due_today:
                     parts.append(f"오늘 기한 {len(due_today)}건\n" + "\n".join(_line(t) for t in due_today))
+                if checks:
+                    parts.append(f"확인할 자료 {checks}건")
                 text = "\n\n".join(parts)
             else:
                 text = ", ".join(f"{n} {len(x)}건" for n, x in (("기한 지남", late), ("오늘 일정", todays),
                                                                ("오늘 기한", due_today)) if x)
-            alerts.append(Alert(f"daily|{today.isoformat()}", head, text, _day_url(today)))
+                if checks:
+                    text += (", " if text else "") + f"확인할 자료 {checks}건"
+            alerts.append(Alert(f"daily|{today.isoformat()}", head, text,
+                                _day_url(today) if todays or due_today or late else "/alerts"))
 
     for t in open_:
         offs = t.remind
@@ -267,7 +273,7 @@ def run_once(vault, cfg: RemindConfig, store: PushStore, space: str, now: dateti
     log = SentLog(cfg.state_path)
     tasks = load_tasks(vault)
     by_path = {t.path: t for t in tasks}
-    alerts = plan(tasks, now, cfg)
+    alerts = plan(tasks, now, cfg, sum(1 for m in vault.index.list(folder=INBOX) if m["status"] == CHECK))
     for s in store.due_snoozes(space, now):
         store.fire_snooze(s["id"])
         t = by_path.get(s["task"])
