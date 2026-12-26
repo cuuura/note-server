@@ -36,6 +36,7 @@ from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .area_requests import RequestStore
 from .areas import PERSONAL, AreaSettings, AreaView
 from .areas import build as build_areas
+from .daylist import POSTPONED_MIN, postponed_count
 from .schedule_settings import ScheduleSettings, holidays_between
 from .space_profile import SpaceProfile
 from .templates import TYPE_KIND, Template, TemplateSet, check_new
@@ -2573,9 +2574,10 @@ class Vault:
                 continue
             _, full = self._resolve(m["path"])
             try:
-                pr = _parse(full.read_bytes(), m["path"]).properties
+                note = _parse(full.read_bytes(), m["path"])
             except (NoteError, OSError):
                 continue
+            pr = note.properties
             st = pr.get("state") or "todo"
             if state and st != state:
                 continue
@@ -2602,6 +2604,9 @@ class Vault:
             }
             if pr.get("form"):
                 row["form"] = str(pr["form"])
+            log = note.section("진행 기록") if st != "done" else None
+            if log and (moved := postponed_count(log.content)) >= POSTPONED_MIN:
+                row["postponed"] = moved
             if view.area_of(m["path"]):
                 row["area"] = view.path_of(view.area_of(m["path"]))
             if not span:  # 날짜를 정하지 않은 할 일
