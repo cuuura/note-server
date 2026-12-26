@@ -964,13 +964,14 @@ details.props dt{color:var(--mut)}details.props dd{margin:0;overflow-wrap:anywhe
 details.hist table{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 6px}
 details.hist th,details.hist td{text-align:left;padding:6px 16px;border-top:1px solid var(--line);vertical-align:top}
 details.hist th{color:var(--mut);font-weight:500}details.hist td.hw{white-space:nowrap;color:var(--mut)}
-details.hist .who{white-space:nowrap}
+details.hist .who{white-space:nowrap}details.hist .hcmp{margin-left:6px;color:var(--mut);text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 details.hist td.hwhat{white-space:nowrap}details.hist.long td.hwhat{white-space:normal;overflow-wrap:anywhere}details.hist td.hmemo{width:55%;overflow-wrap:anywhere}
 details.hist td.hmemo p,.rvlog li p{margin:0 0 4px}details.hist td.hmemo ul,details.hist td.hmemo ol{margin:0;padding-left:18px}
 .rvlog>ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px;font-size:14px;overflow-wrap:anywhere}
 @media(max-width:760px){details.hist table.noted thead{display:none}details.hist table.noted tr{display:block;padding:8px 16px;border-top:1px solid var(--line)}
 details.hist table.noted td{display:inline-block;padding:0 8px 0 0;border:0}details.hist table.noted td.hmemo{display:block;width:auto;padding:4px 0 0}
-details.hist table.noted td.hmemo:empty{display:none}}
+details.hist table.noted td.hmemo:empty{display:none}
+details.hist table:not(.noted) th,details.hist table:not(.noted) td{padding:6px 8px}details.hist table:not(.noted) .hcmp{display:block;margin:4px 0 0}}
 .body{font-size:16px;line-height:1.8;overflow-wrap:anywhere}.body h1,.body h2{font-size:22px;margin:28px 0 8px}
 .body h3{font-size:18px;margin:22px 0 6px}.body p{margin:0 0 14px}
 .body pre{background:var(--code-bg);color:var(--code-fg);padding:14px 16px;border-radius:8px;overflow-x:auto;font-size:13px}
@@ -2676,7 +2677,10 @@ class Viewer:
                 who_html = self._who_html(who, cache)
             w = r["when"]
             when = f"{w[:10].replace('-', '.')} {w[11:16]}" if len(w) >= 16 else html.escape(w)
-            trs.append(f'<tr><td class="hw">{when}</td><td>{who_html}</td><td class="hwhat">{html.escape(r["what"])}</td>'
+            what = html.escape(r["what"])
+            if r["commit"]:
+                what += f' <a class="hcmp" href="/notes/history?{ref_q(vault, path)}&c={r["commit"]}">바뀐 내용</a>'
+            trs.append(f'<tr><td class="hw">{when}</td><td>{who_html}</td><td class="hwhat">{what}</td>'
                        + (f'<td class="hmemo">{self._history_note(r, kind)}</td>' if noted else "") + "</tr>")
         return (f'<details class="props hist{" long" if logs is not None else ""}"><summary>작성·수정 이력 {len(rows)}</summary>'
                 f'<table{" class=noted" if noted else ""}><thead><tr><th>언제</th><th>누가</th><th>무엇</th>'
@@ -3875,6 +3879,9 @@ class Viewer:
         from .security_page import SecurityPage
 
         SecurityPage(self.r).mount(server)
+        from .history_page import HistoryPage
+
+        HistoryPage(self).mount(server)
 
 
 # 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 점 끌기(놓은 자리 고정, 이웃이 따라옴)·정렬(단계별·계층), 빈 곳 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)
