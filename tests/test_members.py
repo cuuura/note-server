@@ -192,6 +192,7 @@ def test_leave_blocks_everything_and_restore(srv):
     srv.accounts.set_disabled("mom-off", True)
     srv.accounts.save_token("app", "access", "cli", "mom", [], None, None, None)
     dav = srv.accounts.set_dav("mom")
+    srv.accounts.set_claude("mom", "trig_x", "tok")
     share = Shares(p.vault).create(lambda e: e.get("path"), "10-notes/여행.md", None, "mom")
     mom, tok, _ = srv.login("mom")
     assert srv.client().get(f"/share/{share}").status_code == 200
@@ -201,7 +202,7 @@ def test_leave_blocks_everything_and_restore(srv):
     assert 'id="leave"' not in mom.get("/notes/settings").text
     acc = srv.accounts
     assert not acc.authenticate("mom", PW)[0] and not acc.load_token("app", "access") and not acc.check_dav("mom", dav)
-    assert acc.get_user("mom-gpt").disabled and srv.client().get(f"/share/{share}").status_code == 404
+    assert not acc.claude("mom") and acc.get_user("mom-gpt").disabled and srv.client().get(f"/share/{share}").status_code == 404
     assert (p.vault / "10-notes" / "여행.md").exists()
     boss, btok, _ = srv.login("boss")
     page = boss.get("/admin").text

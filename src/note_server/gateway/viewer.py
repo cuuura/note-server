@@ -585,6 +585,13 @@ if (document.querySelector('form.cform')) {  // 칸 밖에 떨어뜨려도 파�
   }));
   window.addEventListener('pageshow', clear);  // 뒤로 가기로 돌아왔을 때 남지 않게
 })();
+// 설정 '자동 정리': 지시문 복사(누른 버튼 옆 글상자의 내용)
+document.querySelectorAll('[data-cpfrom]').forEach(b => b.addEventListener('click', async () => {
+  const t = document.getElementById(b.dataset.cpfrom), was = b.textContent;
+  let ok = false;
+  try { await navigator.clipboard.writeText(t.value); ok = true; } catch (e) { t.select(); try { ok = document.execCommand('copy'); } catch (x) { /* 직접 복사 */ } }
+  b.textContent = ok ? '복사했어요' : '글을 길게 눌러 복사해 주세요'; setTimeout(() => { b.textContent = was; }, 2000);
+}));
 // 코드 블록: 복사 버튼, 언어 고르기(고른 언어로 서버가 색을 다시 입힘, 이 기기에 기억)
 (function () {
   const blocks = [...document.querySelectorAll('.cb')].filter(b => b.querySelector('.cbc'));  // 할 일 체크박스 등 다른 .cb 제외
@@ -3854,7 +3861,10 @@ class Viewer:
         sec = security_box(self.r, request, user, notice if qp.get("at") == "security" else "")
         sec += connections_box(self.r, request, user, notice if qp.get("at") == "connections" else "")
         leave = self.r.joins.box(request, user, notice if qp.get("at") == "leave" else "") if self.r.joins else ""
-        if qp.get("at") in ("profile", "security", "connections", "leave"):
+        from .claude_page import claude_box
+
+        sec += claude_box(self.r, request, user, notice if qp.get("at") == "claude" else "")
+        if qp.get("at") in ("profile", "security", "connections", "claude", "leave"):
             notice = ""
         main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}{sec}
 <section class="setbox sched-set" id="areas"><h2>영역</h2><p class="lead">노트·일정을 개인/업무와 그 아래 소속·주제로 나눠요.</p>
@@ -4132,6 +4142,9 @@ class Viewer:
         from .security_page import SecurityPage
 
         SecurityPage(self.r).mount(server)
+        from .claude_page import ClaudePage
+
+        ClaudePage(self.r).mount(server)
         from .history_page import HistoryPage
 
         HistoryPage(self).mount(server)

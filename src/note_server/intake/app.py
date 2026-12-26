@@ -208,6 +208,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         self._stt_last = ""  # 받아쓰기가 끝나 노트에 쓰는 중인 것(이때는 취소하지 않는다)
         self._stt_kick = threading.Event()
         self._check_kick = threading.Event()
+        self._run_lock, self._again_lock = threading.Lock(), threading.Lock()  # 내 Claude로 정리한 기록, 다시 맡기기
         self.stt_error = ""  # 받아쓰기가 밀린 까닭(알림 화면에 보인다)
         # 공간 설정의 필터 정책(관리 화면에서 바꿈)을 따른다
         self.flow = SecretFlow(self.private, self.vault, self.raw, self._checker, settings.mask_allow, self.tz,
@@ -733,9 +734,15 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 + (btn("stop", "받아쓰기 취소", p.stem) if p.stem != self._stt_last else "")
                 + (f'<br><span class="meta">{html.escape(self.stt_error)}</span>' if self.stt_error else ""))
         self.vault.maybe_sync()
-        nums, ready = self.ready_rows()
-        for t, href in ready:
-            row("정리할 차례", "", f'<a href="{href}">{html.escape(t)}</a>')
+        nums, user = [], self.accounts.session_user(sid)
+        for r in self.ready_rows():
+            run, name = r["run"], f'<a href="{r["href"]}">{html.escape(r["name"])}</a>'
+            if self._running(run):
+                row("진행 중", "정리 중", f'{name}{self._watch(run["url"])}', datetime.fromtimestamp(run["at"], self.tz).isoformat())
+                continue
+            nums.append(r["no"])
+            why = f'{html.escape(run["error"] or "Claude가 아직 끝내지 못했어요.")}{self._watch(run["url"])}' if run else ""
+            row("정리할 차례", "", name + (f'<br><span class="meta">{why}</span>' if why else ""))
         for x in self._recent():
             t = html.escape(x["title"])
             if x.get("href"):  # 아직 정리하지 않은 것은 확인 대기나 정리할 차례에 있다
@@ -754,7 +761,8 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             body = f'<a href="{html.escape(x["href"])}">{t}</a>' if x.get("href") else f"{t} (비밀 노트)"
             row("끝남", "", body + (f' <span class="meta">가린 값 {x["masked"]}개</span>' if x.get("masked") else ""), x["at"])
         clear = btn("clear", "목록 지우기")
-        ask = f' <button type="button" class="linkbtn" data-copy="{html.escape(ASK.format(n=", ".join(nums)))}">요청문 복사</button>'
+        ask = btn("tidy", "내 Claude로 정리") if user and self.accounts.claude(user.username) else ""
+        ask += f' <button type="button" class="linkbtn" data-copy="{html.escape(ASK.format(n=", ".join(nums)))}">요청문 복사</button>'
         body = "".join(f'<h3 class="sec">{g} {len(rows)}건{clear if g == "끝남" else ask if g == "정리할 차례" else ""}</h3><ul class="cstat">{"".join(rows)}</ul>'
                        for g, rows in groups.items() if rows)
         return (f'<div id="cstat"{" data-live" if groups["진행 중"] else ""}>'
@@ -810,8 +818,12 @@ class IntakeApp(SecretWorkshop, CheckDesk):
 
     async def queue_post(self, request: Request) -> Response:
         sid, form = _sid(self.accounts, request), await request.form()
-        if self._user(request) and hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
-            await run_in_threadpool(self.queue_action, str(form.get("action", "")), str(form.get("id", "")))
+        user = self._user(request)
+        if user and hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+            if form.get("action") == "tidy":
+                await run_in_threadpool(self.tidy_again, user.username)
+            else:
+                await run_in_threadpool(self.queue_action, str(form.get("action", "")), str(form.get("id", "")))
         if request.headers.get("x-part"):  # 화면을 다시 열지 않고 목록만 바꾼다(적던 메모가 남게)
             return await self.status(request)
         return RedirectResponse("/alerts", status_code=303)
@@ -1915,11 +1927,14 @@ STATUS_JS = r"""'use strict';
       const why = await send(form('drop', [card.dataset.id]), picked().map(x => x.value)); if (why) fail(why);
     } else if (act === 'go') {
       const on = picked(), ask = $('ckbox').dataset.ask.replace('{n}', on.map(x => x.dataset.no).join(', '));
-      const ok = copy(ask);  // 누른 순간에 복사해야 브라우저가 허락한다
+      const auto = 'auto' in $('ckbox').dataset;  // 내 Claude가 바로 정리한다
+      const ok = auto ? null : copy(ask);  // 누른 순간에 복사해야 브라우저가 허락한다
+      if (auto) t.textContent = '맡기는 중…';
       const why = await send(form('approve', on.map(x => x.value)), []);
       if (why) { fail(why); return; }
       const m = document.querySelector('#ckbox .cpmsg');
-      if (m) { m.textContent = await ok ? '복사해 두었어요.' : '자동으로 복사하지 못했어요. 아래 글을 복사해 주세요.'; m.closest('.asked').scrollIntoView({block: 'nearest'}); }
+      if (auto) ($('ckbox').querySelector('.flash') || $('ckbox')).scrollIntoView({block: 'center'});
+      else if (m) { m.textContent = await ok ? '복사해 두었어요.' : '자동으로 복사하지 못했어요. 아래 글을 복사해 주세요.'; m.closest('.asked').scrollIntoView({block: 'nearest'}); }
       load(false);
     }
   });

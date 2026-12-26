@@ -111,6 +111,14 @@ create table if not exists settings (
   k text primary key,
   v text not null
 );
+create table if not exists claude_links (
+  username text primary key references users(username) on delete cascade,
+  routine text not null,
+  token text not null,
+  created real not null,
+  last real,
+  error text not null default ''
+);
 """
 
 USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
@@ -446,6 +454,24 @@ class Accounts:
 
     def list_users(self) -> list[User]:
         return [self._row(r) for r in self._x(f"select {self._COLS} from users order by username")]
+
+    # --- 회원의 Claude 연결(정리 자동 실행) ---
+    def set_claude(self, username: str, routine: str, token: str) -> None:
+        """토큰은 실행할 때 그대로 보내야 해서 해시로 바꾸지 못한다. 이 파일 밖으로 내보이지 않는다."""
+        self._require(username)
+        self._x("insert or replace into claude_links (username, routine, token, created) values (?,?,?,?)",
+                (username, routine, token, time.time()))
+
+    def drop_claude(self, username: str) -> None:
+        self._x("delete from claude_links where username=?", (username,))
+
+    def claude(self, username: str) -> dict | None:
+        """{routine, token, created, last(마지막 실행), error(마지막 실행이 안 된 까닭)}."""
+        r = self._x("select routine, token, created, last, error from claude_links where username=?", (username,))
+        return dict(zip(("routine", "token", "created", "last", "error"), r[0])) if r else None
+
+    def claude_ran(self, username: str, error: str = "") -> None:
+        self._x("update claude_links set last=?, error=? where username=?", (time.time(), error, username))
 
     # --- 프로필 사진 ---
     def set_avatar(self, username: str, data: bytes | None) -> None:

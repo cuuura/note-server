@@ -175,6 +175,7 @@ class Members:
             self._x("update users set disabled=1, left_at=?, left_state=0, left_with=? where username=?",
                     (0 if owner and m.disabled else now, owner, m.username))
             self.acc.revoke_user_tokens(m.username)
+            self.acc.drop_claude(m.username)
             if push:
                 push.drop_user(m.username)
         try:
