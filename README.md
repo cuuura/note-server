@@ -11,6 +11,7 @@
 | `get_guidelines` | read | 작성 규정, 종류별 필수 속성·섹션, 지금 있는 허브·고객사·프로젝트 이름. 안 읽고 create_note를 부르면 결과에 notice가 붙는다 |
 | `search` | read | 키워드 검색 (속성 필터, 한국어 두 글자 단어 포함) |
 | `read_note` | read | 경로·제목·별칭으로 읽기, 버전 해시와 백링크 |
+| `get_context` | read | 상황 모으기. 노트 번호면 그 일의 본문과 이어진 일·지식, 고객사·프로젝트 이름이면 끝나지 않은 일과 마지막 경과, 비우면 오늘 할 일 |
 | `create_note` | draft | 새 노트를 draft로 생성. 폴더·날짜·작성자는 서버가 정함 |
 | `append_section` | draft | 섹션 끝에 덧붙이기 |
 | `edit_draft` | draft | 검증 전 노트의 섹션을 통째로 다시 쓰기. 검토 의견을 반영했으면 `review_note`에 한 줄. 초안 등급은 자기가 만든 초안만 |

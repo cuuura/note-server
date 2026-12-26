@@ -265,6 +265,16 @@ class Index:
                         "date": str(pr.get("date") or pr.get("due") or created or "")[:10]})
         return out
 
+    def context_rows(self) -> list[dict]:
+        """비밀 노트를 뺀 모든 노트의 속성·본문. 상황 모으기(core.situation)용."""
+        q = ("SELECT m.path, m.title, m.type, m.status, m.summary, m.number, m.updated, f.aliases, f.props, f.body "
+             "FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed = 0 ORDER BY m.path")
+        with self._lock:
+            rows = self._db.execute(q).fetchall()
+        return [{"path": p, "title": t, "type": ty, "status": st, "summary": sm or "", "number": no, "updated": up or "",
+                 "aliases": al.split("\n") if al else [], "props": json.loads(props or "{}"), "body": body or ""}
+                for p, t, ty, st, sm, no, up, al, props, body in rows]
+
     def texts(self) -> dict[str, dict]:
         """비밀 노트를 뺀 모든 노트의 제목·별칭·본문. 그래프 점검(이어 볼 노트 제안)용."""
         q = "SELECT m.path, m.title, f.aliases, f.body FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed = 0"
