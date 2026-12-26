@@ -18,7 +18,7 @@ number: 3
 | `get_context` | read | 상황 모으기. 노트 번호면 그 일의 본문과 이어진 일·지식, 고객사·프로젝트 이름이면 끝나지 않은 일과 마지막 경과, 비우면 오늘 할 일 |
 | `create_note` | draft | 새 노트를 draft로 생성. 폴더·날짜·작성자는 서버가 정함 |
 | `append_section` | draft | 섹션 끝에 덧붙이기 |
-| `edit_draft` | draft | 검증 전 노트의 섹션을 통째로 다시 쓰기. 검토 의견을 반영했으면 `review_note`에 한 줄. 초안 등급은 자기가 만든 초안만 |
+| `edit_draft` | draft | 검증 전 노트의 섹션을 통째로 다시 쓰기. 검토 의견을 반영했으면 `review_note`에 한 줄. 누가 만들었든 고칠 수 있다. `unsure`에 헷갈린 곳을 적으면 승인 화면의 AI 보정에 오른다 |
 | `set_properties` | draft | 속성 변경, outdated 표시 |
 | `propose_edit` | draft | 검증된(verified) 노트 수정 제안. 노트는 그대로 두고, 사람이 `/review`에서 바뀐 부분을 보고 반영·반려한다. 제안은 볼트의 `.note-server/proposals/`(git·WebDAV 밖) |
 | `delete_note` | draft | 노트·일정을 휴지통으로 옮김(30일 보관). 일정과 검증 전 노트만, 검증된 노트는 웹에서 사람이 지운다 |
