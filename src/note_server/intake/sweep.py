@@ -56,6 +56,7 @@ class SecretSweep:
         self._lock = threading.RLock()  # 기록을 고칠 때만 잠깐(로컬 AI를 기다리는 동안 화면이 멈추지 않게)
         self._path = self.store.root / ".swept.json"
         self._state_path = flow.raw / ".sweep-state.json"
+        self._again_path = flow.raw / ".sweep-again"
 
     # --- 기록 ---
     def records(self) -> list[dict]:
@@ -83,6 +84,11 @@ class SecretSweep:
         pol = self.flow.policy()
         raw = json.dumps([RULES, sorted(pol.off_kinds), sorted(pol.allow), pol.ai_extra, pol.ai_find], ensure_ascii=False)
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+    def again(self) -> None:
+        """다음 훑기에서 모든 노트를 규칙으로 다시 본다(사람이 값을 다시 비밀로 돌렸을 때)."""
+        self._again_path.parent.mkdir(parents=True, exist_ok=True)
+        self._again_path.touch()
 
     # --- 노트 ---
     def _notes(self) -> list[str]:
@@ -251,6 +257,10 @@ class SecretSweep:
             self.vault.maybe_sync()
             self.settle()
             state, notes = self._state(), self._notes()
+            if self._again_path.exists():
+                self._again_path.unlink()
+                state = {k: ["", v[1]] for k, v in state.items()}
+                self._save_state(state)
             use_ai = bool(ai and self.flow.checker and self.flow.policy().ai_find and self.flow.checker.ping())
             fresh: list[dict] = []
             left = AI_PER_RUN
