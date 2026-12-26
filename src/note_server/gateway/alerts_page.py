@@ -188,6 +188,7 @@ class AlertsPage:
                 f'</div>{readall}</div>')
         main = (f'<div class="inner alerts">{head}{notice}'
                 + '<section class="ablk" id="check"><h2>확인 대기<span id="cksum"></span></h2><div id="ckbox"><p class="none">불러오는 중…</p></div></section>'
+                + '<section class="ablk" id="masked" hidden><h2>가린 비밀값</h2><div id="mkbox"></div></section>'
                 # 수집 컨테이너(/collect)가 그 공간의 처리 상황을 HTML 조각으로 준다
                 + '<section class="ablk" id="put"><h2>넣기 처리</h2><div id="cstat"><p class="none">불러오는 중…</p></div></section>'
                 + '<section class="ablk"><h2>일정 알림</h2>'

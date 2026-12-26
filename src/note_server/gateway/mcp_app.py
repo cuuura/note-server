@@ -215,7 +215,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         area: str | None = None,
         commented: bool = False,
     ) -> dict:
-        """키워드로 노트를 찾는다. 공백으로 나눈 단어가 모두 들어간 노트를 점수순으로 돌려준다.
+        """키워드로 노트를 찾는다. 공백으로 나눈 단어가 모두 맞는 노트를 점수순으로 돌려준다(조사와 같은 뜻의 말은 서버가 맞춘다).
+        모두 맞는 노트가 없으면 partial이 true이고 일부만 맞는 노트다. status가 outdated인 노트는 지난 내용이라 뒤에 나온다.
         query를 "#12"로 주면 번호가 12인 노트를 찾는다. 결과마다 number(노트 번호)와 area(영역 경로)가 있다.
         hub·customer·project는 노트 이름, updated_after는 YYYY-MM-DD. area는 영역 이름(예: 업무, 개인, 회사 이름):
         그 영역과 하위 영역의 노트만 찾는다. commented=true면 사람이 남긴 검토 의견을 아직 반영하지 않은 노트만. 결과는 제목과 한 줄 요약뿐이니

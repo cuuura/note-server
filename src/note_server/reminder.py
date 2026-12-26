@@ -1,8 +1,10 @@
 """일정 알림: 웹 푸시(설치한 웹앱·브라우저)로 알림과 일정 페이지 링크를 보내고, 알림함에 남긴다.
 
-- 매일 요약(기본 08:30): 오늘 일정, 오늘 기한, 기한 지남. 기한 지남은 done·hold가 될 때까지 매일 나온다.
+- 매일 요약(기본 08:30): 업무와 개인을 나눠 급한 순서로(core.daylist). 기한 지남은 done·hold가 될 때까지 나온다.
+  쉬는 날(토·일·공휴일)에는 개인 일정과 그날 날짜가 잡힌 업무만 담고, 담을 것이 없으면 보내지 않는다.
 - 시작 알림: 시각이 있는 일정은 시작 30분 전(기본).
 - 기한 알림: 기한 전날 18:00(기본). 기준은 '기한 당일 18:00'이고 그보다 1일 앞이 기본값이다.
+  업무는 그 전날이 쉬는 날이면 마지막 근무일로 당긴다(remind를 직접 정한 일정은 그대로).
 - 일정의 remind 속성(30m·2h·1d, 쉼표로 여럿, none)이 기본 간격을 바꾼다.
 - 미룬 알림: 알림함·알림 버튼·AI가 미룬 일정은 그 시각에 다시 알린다(그사이 끝났으면 안 보냄).
 - 조용한 시간(공간 설정, 기본 꺼짐): 그동안의 알림은 알림함에만 쌓고, 끝나면 한 번에 묶어 보낸다.
@@ -25,13 +27,19 @@ from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
+from .core.areas import PERSONAL
+from .core.daylist import (GROUPS, DOING, LASTDAY, LATE, POSTPONED_MIN, TODAY, group_of, is_off, on_day_off,
+                           postponed_count, workday_on_or_before)
 from .core.note import Note, link_targets
 from .core.schema import CHECK, INBOX
 from .core.schedule import day_of, parse_offset, parse_remind, parse_when
+from .core.schedule_settings import holiday_map
 from .push import PushStore, http_post, in_quiet
 
 WEEKDAYS = "월화수목금토일"
 CLOSED = ("done", "hold")
+DAILY_LINES = 8  # 아침 요약의 묶음마다 보일 줄 수
+BODY_BYTES = 2800  # 웹 푸시는 암호화한 뒤 4KB까지라 본문을 이만큼에서 자른다
 
 
 @dataclass
@@ -90,6 +98,9 @@ class Task:
     due_at: datetime | None  # 기한에 시각이 있을 때
     remind: list[timedelta] | None
     customer: str = ""
+    issue: bool = False  # 요청·장애
+    personal: bool = False  # 개인 영역. 영역이 없으면 업무로 본다
+    postponed: int = 0  # 미룬 횟수
 
 
 def _at(v: Any, tz: ZoneInfo) -> datetime | None:
@@ -100,7 +111,9 @@ def _at(v: Any, tz: ZoneInfo) -> datetime | None:
     return datetime.fromisoformat(w).replace(tzinfo=tz) if isinstance(w, str) else None
 
 
-def task_from_props(path: str, title: str, pr: dict, tz: ZoneInfo) -> Task | None:
+def task_from_props(path: str, title: str, pr: dict, tz: ZoneInfo, *, personal: bool = False,
+                    postponed: int = 0) -> Task | None:
+    """일정 노트의 속성을 알림용으로. 날짜가 없으면 요청·장애와 진행 중인 일만 남긴다."""
     try:
         remind = parse_remind(pr.get("remind"))
     except ValueError:
@@ -111,20 +124,26 @@ def task_from_props(path: str, title: str, pr: dict, tz: ZoneInfo) -> Task | Non
         end=day_of(pr.get("end")), due=day_of(pr.get("due")),
         due_at=_at(pr.get("due"), tz) if pr.get("due") else None,
         remind=remind, customer=", ".join(link_targets(pr.get("customer"))),
+        issue=pr.get("form") == "issue", personal=personal, postponed=postponed,
     )
-    return t if (t.start or t.due) else None
+    return t if (t.start or t.due or t.issue or t.state == "doing") else None
 
 
 def load_tasks(vault) -> list[Task]:
     vault.maybe_sync()
     out = []
+    areas = vault.areas()
     for m in vault.index.list(type="task"):
         p = vault.root / m["path"]
         try:
-            pr = Note.parse(p.read_text(encoding="utf-8")).properties
+            note = Note.parse(p.read_text(encoding="utf-8"))
         except (OSError, ValueError, UnicodeDecodeError):
             continue
-        t = task_from_props(m["path"], m["title"], pr, vault.tz)
+        area = areas.area_of(m["path"])
+        log = note.section("진행 기록")
+        t = task_from_props(m["path"], m["title"], note.properties, vault.tz,
+                            personal=bool(area) and areas.root_of(area) == PERSONAL,
+                            postponed=postponed_count(log.content) if log else 0)
         if t:
             out.append(t)
     return out
@@ -155,52 +174,89 @@ def _day_url(d: date) -> str:
     return "/schedule?" + urlencode({"view": "day", "d": d.isoformat()})
 
 
-def _line(t: Task, show_date: bool = False) -> str:
-    bits = []
-    if t.start_at:
-        bits.append(t.start_at.strftime("%H:%M"))
-    if show_date and t.due:
-        bits.append(f"(기한 {_md(t.due)})")
-    head = " ".join(bits)
-    return f"- {head + ' ' if head else ''}{t.title}"
+def _line(t: Task, group: str) -> str:
+    head = f"{t.start_at.strftime('%H:%M')} " if t.start_at and group == TODAY else ""
+    notes = []
+    if group in (LATE, LASTDAY, DOING) and t.due:
+        notes.append(f"기한 {_md(t.due)}")
+    if t.postponed >= POSTPONED_MIN:
+        notes.append(f"{t.postponed}번 미룸")
+    return head + t.title + (f" ({', '.join(notes)})" if notes else "")
 
 
-def plan(tasks: list[Task], now: datetime, cfg: RemindConfig, checks: int = 0) -> list[Alert]:
+def _order(t: Task) -> tuple:
+    """묶음 안의 순서: 날짜, 시각, 제목."""
+    return t.due or t.start or date.max, t.start_at.time() if t.start_at else time.min, t.title
+
+
+def _daily(open_: list[Task], today: date, hol: dict[date, str], cfg: RemindConfig, checks: int) -> Alert | None:
+    """아침 요약 하나. 업무와 개인을 나누고 급한 순서로 묶는다. 쉬는 날에는 개인과 그날 날짜가 잡힌 업무만 담는다."""
+    off = is_off(today, hol)
+    sides: list[tuple[str, dict[str, list[Task]]]] = []
+    for name, personal in (("업무", False), ("개인", True)):
+        groups: dict[str, list[Task]] = {}
+        for t in open_:
+            if t.personal != personal or (off and not personal and not on_day_off(t.start, t.end, today)):
+                continue
+            g = group_of(state=t.state, start=t.start, end=t.end, due=t.due, issue=t.issue, personal=personal,
+                         day=today, holidays=hol)
+            if g:
+                groups.setdefault(g, []).append(t)
+        if groups:
+            sides.append((name, {g: sorted(groups[g], key=_order) for g in GROUPS if g in groups}))
+    if not sides and (off or not checks):
+        return None
+    counts = [f"{name} {sum(map(len, groups.values()))}건" for name, groups in sides]
+    if checks:
+        counts.append(f"확인할 자료 {checks}건")
+    head = f"{today.month}월 {today.day}일({WEEKDAYS[today.weekday()]}) " + (f"{hol[today]} · " if today in hol else "")
+    parts = []
+    for name, groups in sides:
+        if cfg.titles:
+            lines = [f"[{name}]"]
+            for g, ts in groups.items():
+                if len(ts) == 1:
+                    lines.append(f"{GROUPS[g]}: {_line(ts[0], g)}")
+                    continue
+                lines.append(f"{GROUPS[g]} {len(ts)}건")
+                lines += [f"- {_line(t, g)}" for t in ts[:DAILY_LINES]]
+                if len(ts) > DAILY_LINES:
+                    lines.append(f"외 {len(ts) - DAILY_LINES}건")
+            parts.append("\n".join(lines))
+        else:
+            parts.append(f"{name}: " + ", ".join(f"{GROUPS[g]} {len(ts)}건" for g, ts in groups.items()))
+    if checks:
+        parts.append(f"확인할 자료 {checks}건")
+    url = _day_url(today) if sides else "/alerts"
+    if sides and off and all(name == "개인" for name, _ in sides):
+        url += "&" + urlencode({"area": PERSONAL})
+    return Alert(f"daily|{today.isoformat()}", head + " · ".join(counts), ("\n\n" if cfg.titles else "\n").join(parts), url)
+
+
+def _due_fire(t: Task, ref: datetime, off: timedelta, hol: dict[date, str]) -> tuple[datetime, datetime]:
+    """기한 알림을 보낼 구간. 업무의 기본 알림이 쉬는 날에 걸리면 그 앞 마지막 근무일로 당기고, 그날 안에만 보낸다."""
+    fire = ref - off
+    if t.personal or t.remind is not None or not is_off(fire.date(), hol):
+        return fire, ref
+    fire = datetime.combine(workday_on_or_before(fire.date(), hol), fire.timetz())
+    return fire, datetime.combine(fire.date() + timedelta(days=1), time.min, fire.tzinfo)
+
+
+def plan(tasks: list[Task], now: datetime, cfg: RemindConfig, checks: int = 0,
+         holidays: dict[date, str] | None = None) -> list[Alert]:
     """지금 보내야 할 알림들. 보낸 기록은 여기서 보지 않는다(호출하는 쪽이 키로 거른다)."""
     tz = now.tzinfo
     today = now.date()
+    hol = holidays or {}
     alerts: list[Alert] = []
     open_ = [t for t in tasks if t.state not in CLOSED]
 
     # 매일 요약
     fire = datetime.combine(today, cfg.daily, tz)
     if fire <= now < fire + cfg.daily_grace:
-        todays = sorted(
-            (t for t in open_ if t.start and t.start <= today <= max(x for x in (t.start, t.end) if x)),
-            key=lambda t: (t.start_at or datetime.combine(today, time.min, tz), t.title),
-        )
-        due_today = sorted((t for t in open_ if t.due == today and t not in todays), key=lambda t: t.title)
-        late = sorted((t for t in open_ if t.due and t.due < today), key=lambda t: (t.due, t.title))
-        if todays or due_today or late or checks:
-            head = f"📅 {today.month}월 {today.day}일({WEEKDAYS[today.weekday()]}) 일정"
-            if cfg.titles:
-                parts = []
-                if late:
-                    parts.append(f"기한 지남 {len(late)}건\n" + "\n".join(_line(t, True) for t in late))
-                if todays:
-                    parts.append(f"오늘 일정 {len(todays)}건\n" + "\n".join(_line(t) for t in todays))
-                if due_today:
-                    parts.append(f"오늘 기한 {len(due_today)}건\n" + "\n".join(_line(t) for t in due_today))
-                if checks:
-                    parts.append(f"확인할 자료 {checks}건")
-                text = "\n\n".join(parts)
-            else:
-                text = ", ".join(f"{n} {len(x)}건" for n, x in (("기한 지남", late), ("오늘 일정", todays),
-                                                               ("오늘 기한", due_today)) if x)
-                if checks:
-                    text += (", " if text else "") + f"확인할 자료 {checks}건"
-            alerts.append(Alert(f"daily|{today.isoformat()}", head, text,
-                                _day_url(today) if todays or due_today or late else "/alerts"))
+        a = _daily(open_, today, hol, cfg, checks)
+        if a:
+            alerts.append(a)
 
     for t in open_:
         offs = t.remind
@@ -216,7 +272,8 @@ def plan(tasks: list[Task], now: datetime, cfg: RemindConfig, checks: int = 0) -
         if t.due:
             ref = t.due_at or datetime.combine(t.due, cfg.due_at, tz)
             for off in (cfg.due_before if offs is None else offs):
-                if ref - off <= now < ref:
+                fire, until = _due_fire(t, ref, off, hol)
+                if fire <= now < until:
                     dd = (t.due - today).days
                     when = "오늘" if dd <= 0 else "내일" if dd == 1 else f"{dd}일 뒤({_md(t.due)})"
                     body = t.title if cfg.titles else "기한이 다가오는 일정이 있습니다."
@@ -259,7 +316,8 @@ class SentLog:
 
 
 def _message(a: Alert) -> dict[str, Any]:
-    body = a.body if len(a.body) <= 1500 else a.body[:1500] + "…"
+    raw = a.body.encode()
+    body = a.body if len(raw) <= BODY_BYTES else raw[:BODY_BYTES].decode(errors="ignore") + "…"
     msg: dict[str, Any] = {"title": a.title, "body": body, "url": a.url, "tag": a.key[:120]}
     if a.task:
         msg["task"] = a.task
@@ -273,7 +331,9 @@ def run_once(vault, cfg: RemindConfig, store: PushStore, space: str, now: dateti
     log = SentLog(cfg.state_path)
     tasks = load_tasks(vault)
     by_path = {t.path: t for t in tasks}
-    alerts = plan(tasks, now, cfg, sum(1 for m in vault.index.list(folder=INBOX) if m["status"] == CHECK))
+    today = now.date()
+    hol = holiday_map(vault.sched.country, today - timedelta(days=31), today + timedelta(days=31))
+    alerts = plan(tasks, now, cfg, sum(1 for m in vault.index.list(folder=INBOX) if m["status"] == CHECK), hol)
     for s in store.due_snoozes(space, now):
         store.fire_snooze(s["id"])
         t = by_path.get(s["task"])
@@ -290,7 +350,7 @@ def run_once(vault, cfg: RemindConfig, store: PushStore, space: str, now: dateti
         if quiet:
             status = "held"
         else:
-            status = store.broadcast(space, _message(a), urgency="high" if a.kind in ("start", "snooze") else "normal",
+            status = store.broadcast(space, _message(a), urgency="high" if a.kind in ("daily", "start", "snooze") else "normal",
                                      post=post).status
         store.record(space, key=a.key, kind=a.kind, title=a.title, body=a.body, url=a.url, task=a.task,
                      status=status, now=now.timestamp())

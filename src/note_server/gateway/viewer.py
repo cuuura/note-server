@@ -58,6 +58,7 @@ from ..core.schema import (
     SCHEDULE,
     SEALED_FOLDERS,
     UNCHECKED,
+    tucked,
 )
 from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, Shares
 from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
@@ -93,8 +94,8 @@ GRAPH_DEFAULT = frozenset({"log", "task", "missing", "orphan"})
 
 
 def _tucked(it: dict) -> bool:
-    """정리가 끝난(done·merged) 수집함 노트와, 다른 노트로 합쳐진 지난 내용. 목록·트리·그래프에서는 숨기고, 폴더 화면의 '정리된 노트 보기'로만 본다."""
-    return it.get("status") == "outdated" or it.get("status") in ("done", "merged") and it["path"].startswith(INBOX + "/")
+    """목록·트리·그래프에서는 숨기고, 폴더 화면의 '정리된 노트 보기'로만 보는 노트."""
+    return tucked(it["path"], it.get("status"))
 KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 노트"}
 # 노트 목록 '고객사·프로젝트로 묶기'에서 '지정 안 됨'에 넣을 종류. 허브·개념·사람·참고 자료·영역처럼
 # 고객사·프로젝트보다 위에 있어 소속될 필요가 없는 노트(일정 포함)는 빈 칸이어도 넣지 않는다(2026-12-21 사용자 요청).
@@ -705,8 +706,9 @@ FIND_JS = r"""
       a.setAttribute('role', 'option'); a.setAttribute('aria-selected', 'false'); opts.push(a); box.appendChild(a); return a;
     }
     function render(q, d) {
-      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const words = d.words;
       select(-1); box.textContent = ''; opts = []; shown = q;
+      if (d.partial) box.appendChild(el('div', 'no', '일부만 맞는 노트예요'));
       d.items.forEach(it => {
         const a = link('', it.url), r = el('div', 'r');
         r.append(marked('t', it.title, words), el('span', 'k', it.kind)); a.appendChild(r);
@@ -1116,6 +1118,23 @@ text-overflow:ellipsis;border-left:3px solid #6f8fb8;background:#e8eef7;color:#1
 .key i{display:inline-block;width:10px;height:10px;border-radius:3px;margin:0 5px 0 0;background:#6f8fb8}.key i.k-me{background:#8a6fc0;margin-left:12px}
 .dot.me.todo{background:#8a6fc0}.lateblk.nodate{background:var(--card);border-color:var(--line)}.lateblk.nodate summary{color:var(--fg)}
 .more{font-size:12px;color:var(--mut);padding:0 6px}
+.whobar{position:relative}.whobar .sp{flex:1}.dfilt summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;
+height:36px;padding:0 12px;border-radius:8px;font-size:14px;border:1px solid var(--line);background:var(--card)}
+.dfilt summary::-webkit-details-marker{display:none}
+.dfilt .sfilter{position:absolute;right:0;top:42px;z-index:5;width:min(340px,calc(100vw - 40px));margin:0;padding:12px;box-sizing:border-box;
+background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.12)}
+.dfilt .sfilter select,.dfilt .sfilter input[type=search]{flex:1 1 100%;width:100%}.dfilt .sfilter .sp{display:none}
+.daylist{display:grid;gap:18px;align-items:start;margin-bottom:18px}
+.daylist h2{display:flex;align-items:center;gap:8px;font-size:16px;margin:0}.daylist h2 span{font-weight:400;font-size:14px;color:var(--mut)}
+.daylist h2 i{width:10px;height:10px;border-radius:3px;background:#6f8fb8}.daylist .me h2 i{background:#8a6fc0}
+.daylist h3{font-size:13px;font-weight:600;margin:12px 0 5px;color:var(--mut)}.daylist h3.late{color:#b42318}
+.daylist .it{display:flex;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;
+padding:10px 10px 10px 12px;margin-bottom:6px}.daylist .it.late{border-left:3px solid #c2410c}.daylist .it.sending{opacity:.45}
+.daylist .tx{flex:1;min-width:0}.daylist .tx>a{color:var(--fg);font-weight:500;line-height:1.4;overflow-wrap:anywhere}
+.daylist .it.done .tx>a{text-decoration:line-through;color:var(--mut)}
+.daylist .tiny{margin-top:3px}.daylist .tiny .pill{margin-right:5px}.daylist .it>.acts{margin:0;flex:none}
+@media (min-width:900px){.daylist:has(section+section){grid-template-columns:3fr 2fr}}
+@media (prefers-color-scheme:dark){.daylist h3.late{color:#f08a7a}}
 .dots{display:none}.dot{display:inline-block;width:6px;height:6px;border-radius:99px;background:#6f8fb8;margin:0 1px}
 .dot.doing{background:#d08a1c}.dot.hold{background:#9aa29e}.dot.done{background:#7fb89c}.dot.late{background:#c2410c}
 .agenda{display:none}
@@ -1139,7 +1158,8 @@ color:var(--mut);line-height:22px}.mv summary::-webkit-details-marker{display:no
 .mv .acts{position:absolute;right:0;top:26px;z-index:4;flex-direction:column;align-items:stretch;background:var(--card);
 border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 6px 20px rgba(0,0,0,.12);min-width:130px;margin:0}
 .mv .acts button{text-align:left;border:0;background:none;color:var(--fg);padding:8px 10px;border-radius:6px}
-.mv .acts button:hover{background:var(--soft)}
+.mv .acts button:hover,.mv .acts a:hover{background:var(--soft);text-decoration:none}
+.mv .acts a{color:var(--fg);padding:8px 10px;border-radius:6px;font-size:14px}
 .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
 .task .row a{color:var(--fg)}.task.done .row b{text-decoration:line-through;color:var(--mut)}
 .week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
@@ -1469,6 +1489,8 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .bell:hover{background:var(--soft);text-decoration:none}.bell.on{color:var(--acc)}
 .bell .badge{position:absolute;top:2px;right:0;margin:0}.mhead .bell{margin-left:auto}
 .alerts .card.alert.unread{border-left:3px solid var(--acc)}.alerts .card .sm{margin:4px 0 6px}
+.mkc ul{list-style:none;margin:6px 0 0;padding:0}.mkc li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0;font-size:14px;overflow-wrap:anywhere}
+.mkc small{display:block;color:var(--mut)}#mkbox .linkbtn{min-height:0;padding:4px 0;white-space:nowrap}
 #ckbox .ckh{display:flex;gap:12px;align-items:flex-start;font-size:14px;color:var(--mut);margin:0 0 12px}#ckbox .ckh span{flex:1}#cksum{color:var(--mut);font-size:14px;font-weight:400;margin-left:8px}
 #ckbox .linkbtn{min-height:0;padding:4px 0;white-space:nowrap}#ckbox .linkbtn.mut{color:var(--mut)}
 .ckc{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding:16px;display:grid;grid-template-columns:24px minmax(0,1fr);gap:4px 12px;overflow-wrap:anywhere}.ckc.on{border-color:var(--acc)}
@@ -1584,9 +1606,9 @@ def _plain(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _around(text: str, q: str, size: int = 140) -> str:
+def _around(text: str, words: list[str], size: int = 140) -> str:
     """긴 줄은 검색어가 처음 나온 자리 언저리만 남긴다."""
-    at = min((p for p in (text.lower().find(w) for w in q.lower().split()) if p >= 0), default=0)
+    at = min((p for p in (text.lower().find(w) for w in words) if p >= 0), default=0)
     start = at - 12 if at > 30 else 0
     return ("…" if start else "") + text[start:start + size]
 
@@ -2241,15 +2263,15 @@ class Viewer:
         q = request.query_params.get("q", "").strip()[:200]
         mode, view = self._mode(request), vault.areas()
         # 지금 모드의 노트를 먼저, 다른 모드의 노트는 뒤에 그 이름을 붙여 보인다
-        total, found = vault.index.peek(q, last=lambda p: view.is_personal(p) != (mode == "personal")) if q else (0, [])
+        total, found, words = vault.index.peek(q, last=lambda p: view.is_personal(p) != (mode == "personal")) if q else (0, [], [])
         items = []
         for h, line in found:
             kind = KIND_KO.get(h.type or "", "") or FOLDER_KO.get(h.path.split("/", 1)[0], "")
             other = self._mode_of(vault, h.path)
             other = "" if other == mode else MODES[other]
-            items.append({"title": h.title, "url": note_url(vault, h.path), "line": _around(_plain(line) or _plain(h.summary), q),
+            items.append({"title": h.title, "url": note_url(vault, h.path), "line": _around(_plain(line) or _plain(h.summary), words),
                           "kind": " · ".join(x for x in (f"#{h.number}" if h.number else "", kind, other) if x)})
-        return JSONResponse({"total": total, "items": items}, headers=headers)
+        return JSONResponse({"total": total, "items": items, "words": words, "partial": any(h.partial for h, _ in found)}, headers=headers)
 
     # --- 목록 ---
     async def index(self, request: Request) -> Response:
@@ -2274,11 +2296,15 @@ class Viewer:
             here, there = (personal, work) if mode == "personal" else (work, personal)
             res = vault.search(q, limit=50, paths=here)
             other = "work" if mode == "personal" else "personal"
-            n_other = vault.search(q, limit=51, paths=there)["count"]
+            far = vault.search(q, limit=51, paths=there)
+            # 여기에 모두 맞는 노트가 있으면 다른 모드의 일부만 맞는 노트는 알리지 않는다
+            n_other = 0 if far.get("partial") and res["count"] and not res.get("partial") else far["count"]
             more = (f'<a class="moreline" href="/notes?{html.escape(urlencode({"q": q, "mode": other}))}">'
                     f'<span>{MODES[other]}에서 {"50건 이상" if n_other > 50 else f"{n_other}건"} 더 보기</span>'
                     '<span aria-hidden="true">→</span></a>' if n_other else "")
             rows = "".join(self._card(d, vault) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
+            if res.get("partial"):
+                rows = '<p class="empty">일부만 맞는 노트예요</p>' + rows
             opened = self.r.accounts.secret_left(request.cookies.get(COOKIE, ""), user)
             secs = self._secret_search(user, q) if opened else []
             sec_html = ""
@@ -4408,10 +4434,10 @@ VIEWER_JS = r"""'use strict';
     });
   }
   bindBoard();
-  // 일정의 '기한 지남'·'날짜 없는 할 일' 상자: 버튼을 눌러도 화면을 새로 열지 않고 일정 화면만 바꿔 그린다.
+  // 일정의 '기한 지남'·'날짜 없는 할 일' 상자와 하루 목록: 버튼을 눌러도 화면을 새로 열지 않고 일정 화면만 바꿔 그린다.
   // 상자는 펼친 채, 보던 자리도 그대로라 이어서 처리할 수 있다. 연달아 누르면 차례로 보내고 마지막에 한 번 그린다.
   let lateQ = Promise.resolve(), lateN = 0, lateErr = null, lateNext = null;
-  const lateKey = b => b.classList.contains('nodate') ? 'nodate' : 'late';
+  const lateSel = '.daylist, .lateblk', lateKey = b => b.classList.contains('nodate') ? 'nodate' : 'late';
   function lateFail(card) {  // 이미 처리됐을 수도 있어 다시 보내지 않는다(두 번 미뤄지지 않게)
     card.classList.remove('sending');
     const m = document.createElement('p'); m.className = 'flash err'; m.setAttribute('role', 'alert');
@@ -4419,22 +4445,22 @@ VIEWER_JS = r"""'use strict';
     return m;
   }
   function lateSwap(next) {
-    const cur = document.querySelector('.sched'), open = {}, was = cur.querySelector('.lateblk');
+    const cur = document.querySelector('.sched'), open = {}, was = cur.querySelector(lateSel);
     cur.querySelectorAll('.lateblk').forEach(b => { open[lateKey(b)] = b.open; });
     const top = was && was.getBoundingClientRect().top;
     if (lateErr && !next.querySelector('.flash.err')) {
       const old = next.querySelector('.flash'); if (old) old.replaceWith(lateErr); else next.querySelector('.shead').after(lateErr); }
     next.querySelectorAll('.lateblk').forEach(b => { if (lateKey(b) in open) b.open = open[lateKey(b)]; });
     cur.replaceWith(next); bindBoard();
-    const now = next.querySelector('.lateblk'), err = next.querySelector('.flash.err');
+    const now = next.querySelector(lateSel), err = next.querySelector('.flash.err');
     if (err) err.scrollIntoView({block: 'center'});
     else if (now && was) window.scrollBy(0, now.getBoundingClientRect().top - top);
   }
   document.addEventListener('submit', ev => {
     const form = ev.target, btn = ev.submitter;
-    if (!btn || !form.matches('.lateblk form.acts')) return;
+    if (!btn || !form.matches('.lateblk form.acts, .daylist form.acts')) return;
     ev.preventDefault();
-    const card = form.closest('.card'), data = new URLSearchParams(new FormData(form));
+    const card = form.closest('.card, .it'), data = new URLSearchParams(new FormData(form));
     data.set(btn.name, btn.value);
     card.classList.add('sending'); card.querySelectorAll('button').forEach(b => { b.disabled = true; });
     lateN++;
@@ -4455,7 +4481,7 @@ VIEWER_JS = r"""'use strict';
     });
   });
   document.addEventListener('click', ev => {  // 열린 ⋯ 메뉴는 바깥을 누르면 닫는다
-    document.querySelectorAll('details.mv[open],details.expx[open]').forEach(d => { if (!d.contains(ev.target)) d.open = false; }); });
+    document.querySelectorAll('details.mv[open],details.dfilt[open],details.expx[open]').forEach(d => { if (!d.contains(ev.target)) d.open = false; }); });
 
   // 노트 내보내기: 내용 복사, 공개 링크 켜기·끄기. 복사는 받아 오는 동안에도 클릭 권한이 유지되게 ClipboardItem(약속)을 먼저 쓴다.
   function copyFrom(promise) {
