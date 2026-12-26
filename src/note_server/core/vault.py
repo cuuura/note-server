@@ -24,7 +24,8 @@ from .actors import AI_OLD, SYSTEM_ACTORS, actor_of, stamp, what_of
 from .asks import ASK_DIR, AskMixin, AskStore, words_of
 from .checks import check_note, check_title, note_too_large
 from .errors import NoteError, Problems
-from .index import Index
+from .index import Hit, Index
+from .semantic import Meaning
 from .linkhints import link_hints
 from .note import Note, Section, body_links, link_targets, version_hash
 from .merge import apply_edit, rebase
@@ -164,6 +165,7 @@ class Vault(AskMixin):
     ):
         self.root = root.resolve()
         self.index = Index(self.root, index_path)
+        self.meaning = Meaning(self.index, index_path.with_suffix(".meaning.sqlite3"))
         self.secret_hashes_path = secret_hashes
         self._hashes: tuple[float, frozenset[str]] = (-1.0, frozenset())
         self.git = git and (self.root / ".git").exists()
@@ -1524,6 +1526,10 @@ class Vault(AskMixin):
         if commented:
             filters["paths"] = set(waiting) & filters.get("paths", set(waiting))
         hits = self.index.search(query, **filters)
+        near = self.near(query, hits, **filters)
+        if near and hits and hits[0].partial:
+            hits = []  # 일부 낱말만 맞은 노트보다 뜻이 비슷한 노트가 낫다
+        hits = (hits + near)[: max(1, min(filters.get("limit", 10), 200))]
         results = []
         for h in hits:
             d = h.to_dict()
@@ -1534,8 +1540,10 @@ class Vault(AskMixin):
                 d["review_comments"] = waiting[h.path]
             results.append(d)
         out: dict[str, Any] = {"ok": True, "count": len(hits), "results": results}
-        live = [h for h in hits if not h.old]  # 지난 내용은 뒤에 있고, 고를 후보로 치지 않는다
-        if hits and hits[0].partial:
+        live = [h for h in hits if not h.old and not h.meaning]  # 지난 내용은 뒤에 있고, 고를 후보로 치지 않는다
+        if hits and hits[0].meaning:
+            out["hint"] = "글자가 맞는 노트는 없고 뜻이 비슷한 노트입니다. read_note로 읽어 찾던 노트가 맞는지 확인하세요."
+        elif hits and hits[0].partial:
             out["partial"] = True
             out["hint"] = "모든 낱말이 맞는 노트가 없어 일부만 맞는 노트입니다. 찾던 노트가 맞는지 확인하고, 아니면 다른 표현으로 다시 찾아보세요."
         elif len(live) >= 2 and live[0].score > 0 and live[1].score >= live[0].score * 0.8:
@@ -1543,6 +1551,21 @@ class Vault(AskMixin):
             out["hint"] = "후보가 비슷합니다. 추측하지 말고 사용자에게 어느 것인지 물어보세요."
         if not hits:
             out["hint"] = "결과가 없습니다. 다른 표현이나 필터를 빼고 다시 찾아보세요."
+        return out
+
+    def near(self, query: str, hits: list[Hit], **filters: Any) -> list[Hit]:
+        """뜻이 비슷한 노트. 같은 필터를 거치고, 글자로 이미 나온 노트와 지난 내용은 뺀다."""
+        if not query.strip() or self.meaning.embed is None:
+            return []
+        filters.pop("limit", None)
+        pool = {h.path: h for h in self.index.pool(**filters)}
+        have = {h.path for h in hits if not h.partial}
+        out = []
+        for n in self.meaning.near(query, pool):
+            if n.path not in have:
+                h = pool[n.path]
+                h.meaning, h.score, h.matched, h.section, h.passage = True, n.score, ["meaning"], n.piece.section, n.piece.text
+                out.append(h)
         return out
 
     # --- 쓰기 ---

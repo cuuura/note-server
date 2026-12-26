@@ -706,10 +706,12 @@ FIND_JS = r"""
       a.setAttribute('role', 'option'); a.setAttribute('aria-selected', 'false'); opts.push(a); box.appendChild(a); return a;
     }
     function render(q, d) {
-      const words = d.words;
       select(-1); box.textContent = ''; opts = []; shown = q;
-      if (d.partial) box.appendChild(el('div', 'no', '일부만 맞는 노트예요'));
+      if (d.partial && !(d.items[0] || {}).meaning) box.appendChild(el('div', 'no', '일부만 맞는 노트예요'));
+      let near = false;
       d.items.forEach(it => {
+        if (it.meaning && !near) { near = true; box.appendChild(el('div', 'no', '뜻이 비슷한 노트')); }
+        const words = it.meaning ? [] : d.words;
         const a = link('', it.url), r = el('div', 'r');
         r.append(marked('t', it.title, words), el('span', 'k', it.kind)); a.appendChild(r);
         if (it.line) a.appendChild(marked('s', it.line, words));
@@ -1546,6 +1548,8 @@ kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-bottom-
 .box{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:0 0 22px}
 .up{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:11px 16px;color:var(--fg);border-top:1px solid var(--line)}
 .up:first-child{border-top:0}.up:hover{background:var(--soft);text-decoration:none}.up time{color:var(--mut);font-size:13px}
+.found mark{background:none;color:var(--acc)}.found .psg mark{font-weight:700}h2.sim{font-size:14px;color:var(--mut);font-weight:500;margin:20px 0 8px}
+.psg{margin-top:8px;padding:2px 0 2px 10px;border-left:3px solid var(--line);font-size:14px;line-height:1.55}.psg small{display:block;font-size:12px;color:var(--mut)}
 .moreline{display:flex;justify-content:space-between;align-items:center;min-height:48px;padding:0 16px;border:1px dashed var(--line);border-radius:12px;font-weight:500;margin-top:16px}
 .tp{display:none}#tv-f:checked~.tp-f,#tv-t:checked~.tp-t,#tv-c:checked~.tp-c,#tv-p:checked~.tp-p,#tv-d:checked~.tp-d,#tv-s:checked~.tp-s,#tv-u:checked~.tp-u{display:block}
 #tv-f:checked~.tswitch label[for=tv-f],#tv-t:checked~.tswitch label[for=tv-t],#tv-c:checked~.tswitch label[for=tv-c],#tv-p:checked~.tswitch label[for=tv-p],#tv-d:checked~.tswitch label[for=tv-d],#tv-s:checked~.tswitch label[for=tv-s],#tv-u:checked~.tswitch label[for=tv-u]{background:var(--card);color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
@@ -1725,6 +1729,23 @@ def _around(text: str, words: list[str], size: int = 140) -> str:
     at = min((p for p in (text.lower().find(w) for w in words) if p >= 0), default=0)
     start = at - 12 if at > 30 else 0
     return ("…" if start else "") + text[start:start + size]
+
+
+def _spot(section: str) -> str:
+    """노트 주소 뒤에 붙일 섹션 자리."""
+    return f"#{quote(md_anchor(section))}" if section else ""
+
+
+def _marked(text: str, words: list[str]) -> str:
+    """검색어를 칠한 글(HTML)."""
+    if not words:
+        return html.escape(text)
+    pat = re.compile("|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)), re.IGNORECASE)
+    out, at = [], 0
+    for m in pat.finditer(text):
+        out += [html.escape(text[at:m.start()]), f"<mark>{html.escape(m.group())}</mark>"]
+        at = m.end()
+    return "".join(out) + html.escape(text[at:])
 
 
 def _when(v: str) -> str:
@@ -2252,7 +2273,8 @@ class Viewer:
         no = (vault.index.get_meta(path) or {}).get("number")
         return (f"#{no} " if no else "") + path.rsplit("/", 1)[-1].removesuffix(".md")
 
-    def _card(self, d: dict, vault) -> str:
+    def _card(self, d: dict, vault, words: list[str] | None = None) -> str:
+        """words를 주면 검색 결과 카드: 검색어를 칠하고, 요약 대신 맞는 대목을 보이고, 누르면 그 자리로 간다."""
         kind = KIND_KO.get(d.get("type") or "", "")
         folder = FOLDER_KO.get(d["path"].split("/", 1)[0], "")
         topic = ""
@@ -2266,9 +2288,13 @@ class Viewer:
         if into:
             more = f" 외 {len(into) - 1}건" if len(into) > 1 else ""
             tiny = f"→ {self._note_label(vault, into[0])}{more} · {tiny}"
-        return (f'<a class="card" href="{note_url(vault, d["path"])}"><div class="row">'
-                f'<b>{html.escape(d["title"])}</b>{_pill_status(d.get("status"), vault.needs_approval(d["path"]))}</div>'
-                + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if _plain(d.get("summary") or "") else "")
+        found = words is not None and _plain(d.get("passage") or "")
+        psg = (f'<div class="psg">' + (f'<small>{html.escape(d["section"])}</small>' if d["section"] else "")
+               + _marked(_around(found, words, 180), words) + "</div>") if found else ""
+        return (f'<a class="card" href="{note_url(vault, d["path"])}{_spot(d["section"]) if found else ""}"><div class="row">'
+                f'<b>{_marked(d["title"], words or [])}</b>{_pill_status(d.get("status"), vault.needs_approval(d["path"]))}</div>'
+                + psg
+                + (f'<div class="sm">{html.escape(_plain(d.get("summary") or "")[:140])}</div>' if not psg and _plain(d.get("summary") or "") else "")
                 + (f'<div class="tiny">{html.escape(tiny)}</div>' if tiny else "") + "</a>")
 
     @staticmethod
@@ -2379,12 +2405,20 @@ class Viewer:
         mode, view = self._mode(request), vault.areas()
         # 지금 모드의 노트를 먼저, 다른 모드의 노트는 뒤에 그 이름을 붙여 보인다
         total, found, words = vault.index.peek(q, last=lambda p: view.is_personal(p) != (mode == "personal")) if q else (0, [], [])
+        near = []
+        if q and (total < 5 or found[0][0].partial):
+            near = vault.near(q, [h for h, _ in found])
+            if near and found and found[0][0].partial:
+                total, found = 0, []  # 일부 낱말만 맞은 노트보다 뜻이 비슷한 노트가 낫다
+            total += len(near)
+            near.sort(key=lambda h: view.is_personal(h.path) != (mode == "personal"))
         items = []
-        for h, line in found:
+        for h, line in [*found, *((h, h.passage) for h in near)][:5]:
             kind = KIND_KO.get(h.type or "", "") or FOLDER_KO.get(h.path.split("/", 1)[0], "")
             other = self._mode_of(vault, h.path)
             other = "" if other == mode else MODES[other]
-            items.append({"title": h.title, "url": note_url(vault, h.path), "line": _around(_plain(line) or _plain(h.summary), words),
+            items.append({"title": h.title, "url": note_url(vault, h.path) + _spot(h.section), "meaning": h.meaning,
+                          "line": _around(_plain(line) or _plain(h.summary), [] if h.meaning else words),
                           "kind": " · ".join(x for x in (f"#{h.number}" if h.number else "", kind, other) if x)})
         return JSONResponse({"total": total, "items": items, "words": words, "partial": any(h.partial for h, _ in found)}, headers=headers)
 
@@ -2409,16 +2443,22 @@ class Viewer:
             personal = vault.areas().personal_paths()
             work = {it["path"] for it in vault.index.list()} - personal
             here, there = (personal, work) if mode == "personal" else (work, personal)
-            res = vault.search(q, limit=50, paths=here)
+            # 개인·업무를 함께 찾고 나눈다. 뜻이 비슷한지는 가장 가까운 노트와 견주므로 따로 찾으면 엉뚱한 노트가 낀다
+            res = vault.search(q, limit=200)
+            got = [d for d in res["results"] if d["path"] in here][:50]
             other = "work" if mode == "personal" else "personal"
-            far = vault.search(q, limit=51, paths=there)
-            # 여기에 모두 맞는 노트가 있으면 다른 모드의 일부만 맞는 노트는 알리지 않는다
-            n_other = 0 if far.get("partial") and res["count"] and not res.get("partial") else far["count"]
+            n_other = sum(1 for d in res["results"] if d["path"] in there)
             more = (f'<a class="moreline" href="/notes?{html.escape(urlencode({"q": q, "mode": other}))}">'
                     f'<span>{MODES[other]}에서 {"50건 이상" if n_other > 50 else f"{n_other}건"} 더 보기</span>'
                     '<span aria-hidden="true">→</span></a>' if n_other else "")
-            rows = "".join(self._card(d, vault) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
-            if res.get("partial"):
+            words = vault.index.words(q)
+            exact = [d for d in got if "meaning" not in d["matched_in"]]
+            near = [d for d in got if "meaning" in d["matched_in"]]
+            rows = "".join(self._card(d, vault, words) for d in exact)
+            if near:
+                rows += '<h2 class="sim">뜻이 비슷한 노트</h2>' + "".join(self._card(d, vault, []) for d in near)
+            rows = f'<div class="found">{rows}</div>' if rows else '<p class="empty">찾은 노트가 없습니다.</p>'
+            if res.get("partial") and exact:
                 rows = '<p class="empty">일부만 맞는 노트예요</p>' + rows
             opened = self.r.accounts.secret_left(request.cookies.get(COOKIE, ""), user)
             secs = self._secret_search(user, q) if opened else []
@@ -2436,7 +2476,7 @@ class Viewer:
                                 + "".join(f'<div class="sm">{html.escape(h)}</div>' for h in r["hits"])
                                 + f'<div class="tiny">비밀 노트 · {r["kind"]}</div></a>'
                                 for r in secs) + '</section><h2 class="sub">노트</h2>')
-            main = (f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{MODES[mode]} {res["count"] + len(secs)}건</small></h1>'
+            main = (f'<div class="inner">{msearch}<h1 class="title">검색 <small class="chip">{MODES[mode]} {len(got) + len(secs)}건</small></h1>'
                     f'{sec_html}{rows}{more}</div>')
             return self._shell(request, user, f"검색: {q}", main, tab="search", left=self._tree(vault, mode), mode=mode)
         notes = [d for d in self._in_mode(vault, mode, vault.index.recent(5000)) if not _tucked(d)]
