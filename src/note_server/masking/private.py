@@ -470,7 +470,7 @@ class PrivateStore:
 
     def _check_title(self, title: str, *, current: str = "") -> str:
         t = (title or "").strip()
-        if t == current:
+        if t and t == current:
             return t
         safe = self.safe_title(t)
         if safe != t:
@@ -683,6 +683,25 @@ class PrivateStore:
             out.append((v, line.split(" · ", 2)[-1] if line.count(" · ") >= 2 else ""))
         return out
 
+    def reviewed_values(self) -> set[str]:
+        """제외 목록 중 사람이 비밀이 아니라고 확인한 값(norm): '무시'를 눌렀거나 직접 비밀 해제한 것."""
+        ignored = {norm(v) for v in _vals(self._read(EXCLUDE)[0], "ignored")}
+        return ignored | {norm(v) for v, why in self.excluded_values() if why.startswith("사람이 비밀 해제")}
+
+    def ignore(self, user: str, value: str) -> None:
+        """제외 목록의 값을 사람이 확인했다고 적는다. 계속 가리지 않고, 확인할 목록에서만 빠진다."""
+        with self.lock:
+            props, body = self._read(EXCLUDE)
+            n = norm(value)
+            hit = next((v for v in _vals(props, "values") if norm(v) == n), None)
+            if hit is None:
+                raise NoteError("not_found", "제외 목록에 그 값이 없어요.")
+            cur = _vals(props, "ignored")
+            if all(norm(v) != n for v in cur):
+                props["ignored"] = [*cur, hit]
+                _atomic(self._path(EXCLUDE), _join(props, body))
+                self.log(user, EXCLUDE, "무시")
+
     def declassify(self, user: str, title: str, value: str, reason: str) -> None:
         """사람이 값을 비밀에서 뺀다(이유 필수). 제외 목록에 남고 다시는 사전에 들어오지 않는다."""
         reason = re.sub(r"\s+", " ", reason or "").strip()[:200]
@@ -698,8 +717,8 @@ class PrivateStore:
             self.lock_values([value], unlock=True)
             self.log(user, title, "비밀 해제", reason)
 
-    def unexclude(self, user: str, value: str, into: str, kind: str, label: str = "") -> None:
-        """제외 목록의 값을 다시 비밀로(고른 비밀 노트에). 사람이 확인했으니 잠근다."""
+    def unexclude(self, user: str, value: str, into: str, kind: str, label: str = "", *, create: bool = False) -> str:
+        """제외 목록의 값을 다시 비밀로(고른 비밀 노트에). create면 into 이름으로 새로 만든다. 사람이 확인했으니 잠근다."""
         if kind not in DICT_KINDS:
             raise NoteError("bad_kind", "값 종류를 골라 주세요.")
         with self.lock:
@@ -708,8 +727,17 @@ class PrivateStore:
             n = norm(value)
             if not any(norm(v) == n for v in cur):
                 raise NoteError("not_found", "제외 목록에 그 값이 없어요.")
-            self.load(into)  # 노트가 있어야 한다
+            if create:
+                if n in into.lower():  # 아직 사전에 없는 값이라 이름 검사가 모른다
+                    raise NoteError("bad_title", "비밀 노트 이름에 그 값을 넣을 수 없어요. 이름은 AI에게 보이는 링크 제목이 됩니다.")
+                into = self.create(user, into)
+            elif into in RESERVED or self.load(into)[0].get("type") == "logic":
+                raise NoteError("bad_move", "넣을 비밀 노트를 골라 주세요.")
             props["values"] = [v for v in cur if norm(v) != n]
+            if left := [v for v in _vals(props, "ignored") if norm(v) != n]:
+                props["ignored"] = left
+            else:
+                props.pop("ignored", None)
             body = "\n".join(ln for ln in body.splitlines() if _code(value) not in ln)
             _atomic(self._path(EXCLUDE), _join(props, body))
             self._snapshot(into)
@@ -717,6 +745,7 @@ class PrivateStore:
                      self._now("%Y-%m-%d %H:%M"))
             self.lock_values([value])
             self.log(user, into, "다시 비밀로", KIND_LABEL.get(kind, kind))
+            return into
 
     def export_hashes(self) -> int:
         """창구용 공유 파일: 값 해시, 핵심 로직 줄 해시(L...), 제외 값(allow:...)."""

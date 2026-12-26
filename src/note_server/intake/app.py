@@ -232,6 +232,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         """노트 보기와 같은 화면 틀(위 메뉴, 휴대폰 아래 탭)."""
         user = self.accounts.session_user(sid) if sid else None
         top = mh = tabs = ""
+        here = "" if title == "비밀 작업실" else ' aria-current="page"'
         if user:
             out = (f'<form method="post" action="/collect/logout"><input type="hidden" name="csrf" value="{_csrf(sid)}">'
                    '<button class="linkbtn">로그아웃</button></form>')
@@ -240,11 +241,11 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                    '<input class="si" type="search" name="q" placeholder="노트 검색" aria-label="노트 검색" data-key="Ctrl+K"></form>'
                    '<nav class="topnav" aria-label="메뉴"><a href="/notes" data-key="Alt+N">노트</a><a href="/notes/graph" data-key="Alt+G">그래프</a>'
                    '<a href="/schedule" data-key="Alt+S">일정</a><a href="/notes/lint" data-key="Alt+L">점검</a><a href="/review" data-key="Alt+R">승인</a>'
-                   f'<a class="newbtn on" href="/collect" aria-current="page" data-key="Ctrl+Space">{I_PLUS}새로 넣기</a>'
+                   f'<a class="newbtn{" on" if here else ""}" href="/collect"{here} data-key="Ctrl+Space">{I_PLUS}새로 넣기</a>'
                    f'<a class="avatar" href="/notes/settings" title="{html.escape(user.username)} · 설정" data-key="Alt+Comma">{html.escape(user.username[:1].upper())}</a>'
                    f'{out}</nav></header>')
             mh = (f'<header class="mhead"><a href="/notes" aria-label="노트 첫 화면">{ICON}</a>'
-                  f'<div class="mt"><small>NeuroNote</small><b>새로 넣기</b></div>{out}</header>')
+                  f'<div class="mt"><small>NeuroNote</small><b>{html.escape(title)}</b></div>{out}</header>')
             tabs = ('<nav class="tabs" aria-label="주 메뉴">'
                     + "".join(f'<a href="{h}">{i}{t}</a>' for h, i, t in (
                         ("/notes", I_FOLDER, "노트"), ("/notes?s=1", I_SEARCH, "검색"), ("/notes/graph", I_GRAPH, "그래프"),
