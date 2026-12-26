@@ -24,7 +24,7 @@ def test_find_top_five_and_total(notes, tmp_path):
     assert d["total"] == 7 and len(d["items"]) == 5
     assert [i["title"] for i in d["items"]] == [h["title"] for h in notes.search("이관", limit=5)["results"]]
     assert all(i["url"].startswith("/notes/n/") and i["kind"].startswith("#") for i in d["items"])
-    assert c.get("/notes/find", params={"q": " "}).json() == {"total": 0, "items": []}
+    assert c.get("/notes/find", params={"q": " "}).json() == {"total": 0, "items": [], "words": [], "partial": False}
 
 
 def test_find_line_is_where_the_word_is(notes, tmp_path):

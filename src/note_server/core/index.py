@@ -2,12 +2,13 @@
 
 한국어는 두 글자 단어가 많아 FTS5 trigram의 MATCH(세 글자 이상)만으로는 못 찾는다.
 그래서 검색어마다 LIKE를 쓰고(세 글자 이상이면 trigram 색인이 속도를 내고, 짧으면 전체를 훑는다),
-점수는 제목·별칭·속성·본문에서 나온 횟수로 매긴다.
+점수는 제목·별칭·속성·본문에서 나온 횟수로 매긴다. 조사와 같은 뜻의 말은 core.query가 풀어 준다.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -18,7 +19,8 @@ from typing import Any
 
 from .linkhints import NoteRow
 from .note import Note, body_links, link_targets
-from .schema import SEALED_FOLDERS
+from .query import Term, hit_words, parse
+from .schema import CONCEPTS, CUSTOMERS, HUBS, PROJECTS, SEALED_FOLDERS, tucked
 
 SKIP_DIRS = {".git", ".obsidian", ".trash", ".note-server"}
 
@@ -86,6 +88,11 @@ class Hit:
     score: float
     matched: list[str]
     number: int | None = None
+    partial: bool = False  # 검색어의 일부만 맞음(모두 맞는 노트가 없을 때만 나온다)
+
+    @property
+    def old(self) -> bool:
+        return tucked(self.path, self.status)
 
     def to_dict(self) -> dict:
         return {
@@ -359,17 +366,30 @@ class Index:
                            updated_after=updated_after, paths=paths, hide=hide)
         return [h for h, _ in found[: max(1, min(limit, 50))]]
 
-    def peek(self, query: str, limit: int = 5, last: Callable[[str], bool] | None = None) -> tuple[int, list[tuple[Hit, str]]]:
-        """검색창 미리보기: (전체 건수, 앞쪽 몇 건과 본문에서 검색어가 처음 나온 줄). 차례는 search와 같고,
+    def peek(self, query: str, limit: int = 5, last: Callable[[str], bool] | None = None) -> tuple[int, list[tuple[Hit, str]], list[str]]:
+        """검색창 미리보기: (전체 건수, 앞쪽 몇 건과 본문에서 검색어가 처음 나온 줄, 칠할 말). 차례는 search와 같고,
         last(경로)가 참인 노트는 뒤로 보낸다."""
         found = self._find(query)
         if last:
             found.sort(key=lambda x: last(x[0].path))
-        words = [w.lower() for w in query.split()]
+        terms = self._terms(query)
         return len(found), [
-            (h, next((ln.strip() for ln in body.splitlines() if any(w in ln.lower() for w in words)), ""))
+            (h, next((ln.strip() for ln in body.splitlines() if any(t.score(ln.lower()) for t in terms)), ""))
             for h, body in found[:limit]
-        ]
+        ], hit_words(terms)
+
+    def _terms(self, query: str) -> list[Term]:
+        """검색어를 낱말로 푼다. 제품·사람·고객사 같은 이름표 노트는 제목과 별칭을 같은 말로 본다."""
+        names: dict[str, set[str]] = {}
+        q = ("SELECT f.title, f.aliases FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed=0 AND ("
+             + " OR ".join(["m.path LIKE ?"] * 4) + ")")
+        with self._lock:
+            rows = self._db.execute(q, [f"{d}/%" for d in (CONCEPTS, CUSTOMERS, PROJECTS, HUBS)]).fetchall()
+        for title, aliases in rows:
+            same = {n.strip().lower() for n in (title, *(aliases or "").split("\n")) if len(n.strip()) >= 2}
+            for n in same:
+                names.setdefault(n, set()).update(same - {n})
+        return parse(query, names)
 
     def _find(
         self,
@@ -384,7 +404,8 @@ class Index:
         paths: set[str] | None = None,
         hide: frozenset[str] = frozenset(),
     ) -> list[tuple[Hit, str]]:
-        """맞는 노트 전부와 그 본문, 점수 높은 순."""
+        """맞는 노트 전부와 그 본문, 점수 높은 순. 지난 내용과 정리가 끝난 수집함 노트는 뒤에 둔다.
+        모든 낱말이 맞는 노트가 없으면 절반 이상 맞는 노트를 partial로 돌려준다."""
         from .numbers import number_ref
 
         where = ["m.sealed=0"]
@@ -392,7 +413,7 @@ class Index:
         no = number_ref(query)
         bare = no is not None and query.strip().isdigit()
         # "#12"·"12번"은 노트 번호로만 찾는다. 숫자만 쓰면("2026") 번호와 글자 둘 다 찾고 번호를 앞에 둔다
-        terms = [] if no is not None and not bare else [t for t in query.split() if t]
+        terms = [] if no is not None and not bare else self._terms(query)
         if no is not None and not bare:
             where.append("m.number=?")
             args.append(no)
@@ -410,44 +431,58 @@ class Index:
         if updated_after:
             where.append("m.updated >= ?")
             args.append(updated_after)
-        for t in terms:
-            like = "%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            where.append(
-                ("(m.number=? OR " if bare else "(")
-                + "f.title LIKE ? ESCAPE '\\' OR f.aliases LIKE ? ESCAPE '\\' "
-                "OR f.props LIKE ? ESCAPE '\\' OR f.body LIKE ? ESCAPE '\\')"
-            )
-            if bare:
-                args.append(no)
-            args.extend([like] * 4)
         sql = (
             "SELECT m.path, m.title, m.type, m.status, m.summary, f.aliases, f.props, f.body, m.number "
-            "FROM meta m JOIN fts f ON f.path = m.path WHERE " + " AND ".join(where)
+            "FROM meta m JOIN fts f ON f.path = m.path WHERE "
         )
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
-        hits = []
+        conds, likes = [], []
+        for t in terms:
+            alts = []
+            for a in t.alts:
+                like = "%" + a.text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                alts.append("f.title LIKE ? ESCAPE '\\' OR f.aliases LIKE ? ESCAPE '\\' "
+                            "OR f.props LIKE ? ESCAPE '\\' OR f.body LIKE ? ESCAPE '\\'")
+                likes.extend([like] * 4)
+            conds.append("(" + " OR ".join(alts) + ")")
+        if bare:
+            conds, likes = ["(m.number=? OR " + " OR ".join(conds) + ")"], [no, *likes]
+
+        def fetch(join: str) -> list[tuple]:
+            cond = where + (["(" + join.join(conds) + ")"] if conds else [])
+            with self._lock:
+                rows = self._db.execute(sql + " AND ".join(cond), args + likes).fetchall()
+            return [r for r in rows if paths is None or r[0] in paths]
+
+        hits = self._score(fetch(" AND "), terms, no, len(terms))
+        if not hits and len(terms) > 1:
+            hits = self._score(fetch(" OR "), terms, no, (len(terms) + 1) // 2)
+        hits.sort(key=lambda x: (no is None or x[0].number != no, x[0].old, -x[2], -x[0].score, x[0].path))
+        return [(h, body) for h, body, _ in hits]
+
+    @staticmethod
+    def _score(rows: list[tuple], terms: list[Term], no: int | None, need: int) -> list[tuple[Hit, str, int]]:
+        """낱말이 need개 이상 맞은 노트와 본문, 맞은 낱말 수."""
+        scored = []
         for path, title, ty, st, summary, aliases, props, body, number in rows:
-            if paths is not None and path not in paths:
-                continue
-            score, matched = 0.0, set()
+            fields = (("title", title, 5.0, 1), ("aliases", aliases, 4.0, 1), ("properties", props, 2.0, 1), ("body", body, 0.5, 5))
+            low = [(name, (text or "").lower(), weight, cap) for name, text, weight, cap in fields]
+            per, matched = [], set()
             for t in terms:
-                tl = t.lower()
-                for name, field, weight in (
-                    ("title", title, 5.0), ("aliases", aliases, 4.0), ("properties", props, 2.0),
-                ):
-                    if field and tl in field.lower():
-                        score += weight
-                        matched.add(name)
-                n = (body or "").lower().count(tl)
-                if n:
-                    score += min(n, 5) * 0.5
-                    matched.add("body")
-            if not terms:
-                score = 1.0
-            if no is not None and number == no:
+                got = {name: weight * t.score(text, cap) for name, text, weight, cap in low}
+                matched |= {name for name, v in got.items() if v}
+                per.append(sum(got.values()))
+            # 일부만 맞는지 볼 때 '1' 같은 한 글자는 어디에나 있어 치지 않는다
+            n = sum(1 for t, v in zip(terms, per) if v and (need == len(terms) or len(t.alts[0].text) > 1))
+            by_no = no is not None and number == no
+            if n < need and not by_no:
+                continue
+            if by_no:
                 matched.add("number")
-                score += 100.0
-            hits.append((Hit(path, title, ty, st, summary or "", score, sorted(matched), number), body or ""))
-        hits.sort(key=lambda hb: (hb[0].status == "outdated", -hb[0].score, hb[0].path))  # 지난 내용은 뒤로
-        return hits
+            scored.append((Hit(path, title, ty, st, summary or "", 0.0, sorted(matched), number, n < len(terms) and not by_no),
+                           body or "", n, per, by_no))
+        # 일부만 맞은 노트끼리는 드문 낱말이 맞은 쪽을 앞에 둔다
+        rare = [math.log(1 + len(scored) / (1 + sum(1 for x in scored if x[3][i]))) if need < len(terms) else 1.0
+                for i in range(len(terms))]
+        for h, _, _, per, by_no in scored:
+            h.score = (sum(v * r for v, r in zip(per, rare)) if terms else 1.0) + (100.0 if by_no else 0.0)
+        return [x[:3] for x in scored]

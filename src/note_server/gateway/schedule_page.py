@@ -17,9 +17,10 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from ..core.areas import PERSONAL, WORK
+from ..core.daylist import DUE, GROUPS, LASTDAY, LATE, TODAY, group_of
 from ..core.errors import NoteError, Problems
 from ..core.schema import CUSTOMERS, DUE_BASIS_KO, PRIORITY_KO, PROJECTS, TASK_PRIORITIES
-from ..core.schedule_settings import country_name, supported_countries
+from ..core.schedule_settings import country_name, holiday_map, supported_countries
 from ..core.vault import Agent
 from .links import flash_ref, flash_text, note_url, ref_q, target
 from .review import COOKIE, ReviewApp, _csrf
@@ -33,6 +34,7 @@ PERIODS = {"w1": "1주", "m1": "한 달", "m3": "3달", "all": "전체"}  # 칸�
 PERIOD = "m1"
 WD = "월화수목금토일"
 MAX_CHIPS = 3
+KEY = '<span class="key"><i class="k-work"></i>업무<i class="k-me"></i>개인</span>'
 LAST_VIEW = "sched_view"  # 마지막으로 본 보기·날짜·필터(쿠키). 노트 화면을 거쳐 편집해도 저장 뒤 여기로 돌아간다
 
 
@@ -177,13 +179,18 @@ class SchedulePage:
                 f'<input type="hidden" name="path" value="{html.escape(it["path"])}">'
                 f'<input type="hidden" name="back" value="{html.escape(back)}">')
 
-    def _actions(self, it: dict, sid: str, back: str, *, compact: bool = False) -> str:
+    def _actions(self, it: dict, sid: str, back: str, *, compact: bool = False, edit: bool = False) -> str:
+        """상태·미루기 버튼. compact면 ⋯ 안에 접고, edit면 '완료'를 빼고(밖에 따로 있다) 편집을 넣는다."""
         st = it["state"]
         keys = [a for a in ACTIONS if a != st and (_span(it) or not a.startswith("later"))]  # 날짜가 없으면 미룰 것도 없다
         if st == "done":
             keys = ["todo"]
+        if edit:
+            keys = [a for a in keys if a not in ("done", "todo") or (a == "todo" and st != "done")]
         btns = "".join(f'<button class="{"pri" if a == "done" else "gh"}" name="action" value="{a}">{ACTIONS[a]}</button>'
                        for a in keys)
+        if edit:
+            btns += f'<a href="/schedule/edit?{ref_q(self._vault, it["path"])}&amp;back={quote(back)}">편집</a>'
         form = f'<form method="post" action="/schedule" class="acts">{self._hidden(sid, it, back)}{btns}</form>'
         if compact:
             return f'<details class="mv"><summary aria-label="옮기기·미루기">⋯</summary>{form}</details>'
@@ -346,15 +353,64 @@ class SchedulePage:
                         f'<small>{WD[i]}</small><b>{d.day}</b></a>{hn}{cards}</section>')
         return f'<div class="week">{"".join(cols)}</div>'
 
+    def _item(self, it: dict, sid: str, back: str, group: str = "") -> str:
+        """하루 목록의 한 줄: 제목, 번호와 날짜, 완료 버튼, 나머지는 ⋯ 안에."""
+        st = it["state"]
+        bits = [it.get("number") and f"#{it['number']}",
+                _time(it.get("date")) if group in (TODAY, "") else _md(it.get("date")),
+                it.get("end") and f"~ {_md(it['end'])}",
+                it.get("due") and (group != DUE or _time(it["due"])) and f"기한 {_md(it['due'])}",
+                it.get("internal_due") and f"내부 마감 {_md(it['internal_due'])}",
+                it.get("owner") not in (None, "", "나") and f"담당 {it['owner']}", it.get("customer")]
+        tags = (f'<span class="pill late">{it["postponed"]}번 미룸</span>' if it.get("postponed") else "")
+        if st != "todo":
+            tags += f'<span class="pill st-{st}">{STATE_KO.get(st, st)}</span>'
+        tags += self._tags({**it, "area": ""})  # 개인·업무는 묶음 제목에 있다
+        main = "todo" if st == "done" else "done"
+        btn = (f'<form method="post" action="/schedule" class="acts">{self._hidden(sid, it, back)}'
+               f'<button class="{"gh" if st == "done" else "pri"}" name="action" value="{main}">{ACTIONS[main]}</button></form>')
+        return (f'<div class="it {_cls(it)}"><div class="tx"><a href="{self._link(it)}">{html.escape(it["title"])}</a>'
+                f'<div class="tiny">{tags}{html.escape(" · ".join(str(x) for x in bits if x))}</div></div>'
+                f'{btn}{self._actions(it, sid, back, compact=True, edit=True)}</div>')
+
     def _day(self, vault, anchor: date, today: date, sid: str, back: str) -> str:
-        data = vault.schedule(start=anchor.isoformat(), end=anchor.isoformat(), include_done=True)
-        items = sorted(data["items"], key=lambda it: (it["state"] == "done",
-                                                       _time(it.get("date")) or _time(it.get("due")) or "99"))
-        hol = _hol(data).get(anchor)
-        banner = f'<p class="holbar">🎌 {html.escape(hol)}</p>' if hol else ""
-        rows = "".join(self._row(i, sid, back) for i in items) or '<p class="none">이 날 일정이 없어요.</p>'
-        add = f'<p><a class="gh addbtn" href="/schedule/edit?d={anchor}&amp;back={quote(back)}">+ 이 날짜로 일정 추가</a></p>'
-        return f'<div class="inner">{banner}{rows}{add}</div>'
+        """하루 목록. 업무와 개인으로 나누고 급한 순서로 묶는다(아침 알림과 같은 순서).
+        기한 지난 일·진행 중인 일·날짜 없는 요청·장애는 오늘 목록에만 넣는다."""
+        data = vault.schedule(start=date.min.isoformat(), end=date.max.isoformat(), include_done=True)
+        hol = holiday_map(self._vault.sched.country, anchor - timedelta(days=31), anchor + timedelta(days=31))
+        now = anchor == today
+        labels = {k: v if now else v.replace("오늘이", "이날이").replace("오늘 ", "") for k, v in GROUPS.items()}
+        labels |= {"hold": "보류", "done": "끝난 일"}
+        sides: dict[bool, dict[str, list[dict]]] = {False: {}, True: {}}
+        for it in [*data["items"], *data.get("undated", [])]:
+            me, st, span = _me(it), it["state"], _span(it)
+            if st in ("hold", "done"):
+                here = span and span[0] <= anchor <= span[1]
+                g = st if here or (st == "hold" and now and it.get("overdue")) else None
+            else:
+                g = group_of(state=st, start=_d(it.get("date")), end=_d(it.get("end")), due=_d(it.get("due")),
+                             issue=it.get("form") == "issue", personal=me, day=anchor, holidays=hol)
+                if not now and g not in (TODAY, DUE) and not (g == LASTDAY and anchor > today):
+                    g = "doing" if g == "doing" and span and span[0] <= anchor <= span[1] else None
+            if g:
+                sides[me].setdefault(g, []).append(it)
+        out = ""
+        for me, name in ((False, "업무"), (True, "개인")):
+            groups = sides[me]
+            if not groups:
+                continue
+            n = sum(len(v) for k, v in groups.items() if k != "done")
+            out += f'<section class="{"me" if me else "work"}"><h2><i></i>{name} <span>{n}건</span></h2>'
+            for g, label in labels.items():
+                rows = sorted(groups.get(g, []), key=lambda i: (
+                    str(_d(i.get("due")) or _d(i.get("date")) or "9"), _time(i.get("date")) or _time(i.get("due")),
+                    i["title"]))
+                if rows:
+                    out += (f'<h3{" class=late" if g == LATE else ""}>{label}</h3>'
+                            + "".join(self._item(i, sid, back, g) for i in rows))
+            out += "</section>"
+        banner = f'<p class="holbar">🎌 {html.escape(hol[anchor])}</p>' if anchor in hol else ""
+        return banner + (f'<div class="daylist">{out}</div>' if out else '<p class="none">이 날 일정이 없어요.</p>')
 
     # --- 화면 ---
     async def index(self, request: Request) -> Response:
@@ -443,8 +499,9 @@ class SchedulePage:
             f'<a class="{"on" if root == a else ""}" href="/schedule?{html.escape(urlencode({"view": view, "d": anchor.isoformat(), **rest, **({"area": a} if a else {})}))}">'
             f'{label}</a>' for a, label in (("", "전체"), (PERSONAL, "개인"), (WORK, "업무")))
         who = (f'<div class="whobar"><div class="seg" role="group" aria-label="개인·업무">{who}</div>'
-               '<span class="key"><i class="k-work"></i>업무<i class="k-me"></i>개인</span></div>')
-        filt = (f'{who}<form class="sfilter" method="get" action="/schedule"><input type="hidden" name="view" value="{view}">'
+               f'{KEY}</div>')
+        add = f'<a class="pri addbtn" data-key="Alt+T" href="/schedule/edit?d={anchor}&amp;back={quote(back)}">+ 일정</a>'
+        filt = (f'<form class="sfilter" method="get" action="/schedule"><input type="hidden" name="view" value="{view}">'
                 f'<input type="hidden" name="d" value="{anchor}">'
                 + (f'<input type="hidden" name="p" value="{period}">' if period != PERIOD else "")
                 + f'<select name="area" aria-label="영역">{aopts}</select>'
@@ -454,18 +511,26 @@ class SchedulePage:
                 f'<button class="gh ico">{I_SEARCH}검색</button>'
                 + (f'<a class="gh" href="/schedule?view={view}&amp;d={anchor}">필터 지우기</a>' if fparams else "")
                 + f'<span class="sp"></span><a class="gh ico" href="/notes/settings#sched">{I_GEAR}구분·공휴일 설정</a>'
-                f'<a class="pri addbtn" data-key="Alt+T" href="/schedule/edit?d={anchor}&amp;back={quote(back)}">+ 일정</a></form>')
+                + ("" if view == "day" else add) + '</form>')
+        if view == "day":  # 목록이 바로 보이게 필터를 버튼 하나로 접는다
+            used = sum(1 for v in (cat, text, cust, area if area not in ("", PERSONAL, WORK) else "") if v)
+            filt = who.replace(KEY, f'<span class="sp"></span><details class="dfilt"><summary class="gh">필터'
+                                    f'{f" {used}" if used else ""}</summary>{filt}</details>{add}')
+        else:
+            filt = who + filt
         head = (f'<div class="shead"><div class="st"><h1>{title}</h1><span class="sum">미완료 {open_n}건'
                 + (f' · <b class="lt">기한 지남 {len(late)}건</b>' if late else "") + f'</span></div>{nav}'
                 f'<div class="seg">{seg}</div></div>{filt}')
         lateblk = ""
-        if late and view in ("month", "week", "day"):
+        if late and (view in ("month", "week") or (view == "day" and anchor != today)):  # 오늘 목록에는 이미 들어 있다
             rows = "".join(self._row(i, sid, back) for i in late[:20])
-            lateblk = (f'<details class="lateblk"{" open" if view == "day" else ""}><summary>기한 지남 {len(late)}건</summary>'
+            lateblk = (f'<details class="lateblk"><summary>기한 지남 {len(late)}건</summary>'
                        f'<div class="inner">{rows}</div></details>')
         if undated and view in ("week", "day"):  # 월간·칸반에서는 진행판에 함께 나온다
+            if view == "day" and anchor == today:  # 요청·장애와 진행 중인 일은 오늘 목록에 있다
+                undated = [i for i in undated if i.get("form") != "issue" and i["state"] != "doing"]
             rows = "".join(self._row(i, sid, back) for i in undated[:50])
-            lateblk += (f'<details class="lateblk nodate"><summary>날짜 없는 할 일 {len(undated)}건</summary>'
+            lateblk += "" if not undated else (f'<details class="lateblk nodate"><summary>날짜 없는 할 일 {len(undated)}건</summary>'
                         f'<div class="inner">{rows}</div></details>')
         if view == "month":
             body = (self._month(vault, anchor, today)
@@ -474,6 +539,8 @@ class SchedulePage:
             body = self._week(vault, anchor, today, sid, back)
         elif view == "day":
             body = self._day(vault, anchor, today, sid, back)
+            if anchor == today:  # 날짜 없는 할 일은 오늘 목록 아래에
+                body, lateblk = body + lateblk, ""
         else:
             body = self._board(vault, today, sid, back, period)
         main = (f'<div class="sched v-{view}">{head}{notice}{lateblk}{body}'

@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
+
+from .shapes import shape_spans
 
 
 @dataclass(frozen=True)
@@ -121,6 +124,7 @@ def _is_ip(s: str) -> bool:
 
 
 MAX_SEGMENT = 2000
+_NEWLINE = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")  # str.splitlines와 같은 줄 나눔
 
 
 def _segments(line: str):
@@ -146,6 +150,14 @@ def detect(text: str, allow: set[str] | frozenset[str] = frozenset()) -> list[Fi
     for lineno, whole in enumerate(text.splitlines(), start=1):
         for offset, line in _segments(whole):
             _detect_line(line, lineno, offset, allowed, findings)
+    # 표·접속 명령·토큰은 글 전체를 보고 찾는다. 같은 자리를 두 번 세지 않는다
+    seen = {(f.kind, f.line, f.column) for f in findings}
+    lines = [0, *(m.end() for m in _NEWLINE.finditer(text))]
+    for start, stop, kind in shape_spans(text):
+        lineno = bisect_right(lines, start)
+        f = Finding(kind, lineno, start - lines[lineno - 1] + 1)
+        if text[start:stop] not in allowed and (f.kind, f.line, f.column) not in seen:
+            findings.append(f)
     return findings
 
 

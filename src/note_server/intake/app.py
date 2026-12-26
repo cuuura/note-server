@@ -62,7 +62,8 @@ from .migrate import ImportQueue, unpack
 from . import stt
 from .check import ASK, CheckDesk
 from .secrets import SecretFlow, _atomic_json, _dump, _split
-from .workshop import SecretWorkshop
+from .sweep import SecretSweep
+from .workshop import SecretWorkshop, _locked, _q
 
 LOGIC_SPLIT_MARK = ".logic-split-v1"
 _LOGIC_SOURCE = re.compile(r"^(\S+) 수집 (\S+)$")
@@ -208,6 +209,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         # 공간 설정의 필터 정책(관리 화면에서 바꿈)을 따른다
         self.flow = SecretFlow(self.private, self.vault, self.raw, self._checker, settings.mask_allow, self.tz,
                                self.vault.profile)
+        self.sweep = SecretSweep(self.flow, self._swept)
         # WebDAV가 80-private를 볼트 안에 겹쳐 보여 줄 자리. 창구에서는 빈 폴더로 보인다.
         try:
             (self.vault.root / "80-private").mkdir(exist_ok=True)
@@ -1531,6 +1533,80 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         t.start()
         return t
 
+    # --- 이미 노트에 들어간 비밀값 찾아 가리기 ---
+    def _swept(self, values: int, notes: int) -> None:
+        """가린 것이 있으면 알림함에 한 건으로 남긴다. 아직 안 읽은 앞의 알림은 이것으로 바꾼다."""
+        from ..push import PushStore
+
+        store = PushStore(self.settings.push_path, self.settings.public_url)
+        for a in store.alerts(self.space, 500):
+            if a["kind"] == "swept" and a["read_at"] is None:
+                store.mark_read(self.space, alert_id=a["id"])
+        store.record(self.space, key="swept", kind="swept", title=f"노트에서 비밀값 {values}개를 가렸어요",
+                     body=f"노트 {notes}개에 있던 값을 비밀 노트로 옮겼어요.", url="/alerts#masked", status="sent")
+
+    def start_sweep(self, every: float = 120):
+        import time
+
+        def loop():
+            while True:
+                try:
+                    n = self.sweep.run()
+                    if n:
+                        print(f"노트에서 비밀값 가림: {n}개", flush=True)
+                except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
+                    print(f"비밀값 찾기 오류: {type(e).__name__}: {e}", flush=True)
+                time.sleep(every)
+
+        t = threading.Thread(target=loop, name=f"note-sweep-{self.space}", daemon=True)
+        t.start()
+        return t
+
+    def swept_html(self, csrf: str, notice: str = "") -> str:
+        """알림 화면의 '가린 비밀값' 구획. 값은 보이지 않는다."""
+        esc = html.escape
+        rows = self.sweep.view()
+        if not rows:
+            return f'<div id="mkbox" data-n="0">{notice}</div>'
+        notes: dict[str, list[dict]] = {}
+        for r in rows:
+            notes.setdefault(r["path"], []).append(r)
+        cards = []
+        for rs in notes.values():
+            items = ""
+            for r in reversed(rs):  # 노트에 나온 차례대로
+                since = ""
+                if m := re.fullmatch(r"\d{4}-(\d\d)-(\d\d)", r["since"]):
+                    since = f"<small>{int(m.group(1))}월 {int(m.group(2))}일부터 노트에 있었어요</small>"
+                btn = "" if r["kind"] == "logic" else f'<button type="button" class="linkbtn" data-mk="{r["id"]}">비밀 아님</button>'
+                items += (f'<li><span>{esc(r["label"].removeprefix("🔒"))} → <a href="{_q(r["note"])}">{esc(r["note"])}</a>'
+                          f'{since}</span>{btn}</li>')
+            cards.append(f'<div class="card mkc"><a href="/notes/n/{esc(str(rs[0]["ref"]))}"><b>{esc(rs[0]["title"])}</b></a><ul>{items}</ul></div>')
+        old = (f'<details class="lsec"><summary>이전 것 {len(cards) - 5}건</summary>{"".join(cards[5:])}</details>'
+               if len(cards) > 5 else "")
+        return (f'<div id="mkbox" data-n="{len(rows)}" data-csrf="{csrf}">{notice}{"".join(cards[:5])}{old}</div>')
+
+    async def swept(self, request: Request) -> Response:
+        if not self._ws_user(request):
+            return PlainTextResponse("login required", status_code=401)
+        return HTMLResponse(await run_in_threadpool(self.swept_html, self._desk_csrf(request)),
+                            headers={"Cache-Control": "no-store"})
+
+    @_locked(json_reply=True)
+    async def swept_undo(self, request: Request) -> Response:
+        user, csrf = self._ws_user(request), self._desk_csrf(request)
+        if not user:
+            return JSONResponse({"error": "로그인이 필요해요."}, status_code=401)
+        form = await request.form()
+        if not hmac.compare_digest(str(form.get("csrf", "")), csrf):
+            return JSONResponse({"error": "요청이 만료됐어요. 새로고침해 주세요."}, status_code=403)
+        try:
+            await run_in_threadpool(self.sweep.not_secret, user.username, str(form.get("id", "")))
+        except NoteError as e:
+            return JSONResponse({"error": e.message}, status_code=400)
+        return HTMLResponse(await run_in_threadpool(self.swept_html, csrf, '<p class="flash">되돌렸어요. 이 값은 다시 가리지 않아요.</p>'),
+                            headers={"Cache-Control": "no-store"})
+
     def app(self) -> Starlette:
         return Starlette(routes=[
             Route("/collect", self.index, methods=["GET"]),
@@ -1539,6 +1615,8 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             Route("/collect/share/drop", self.share_drop, methods=["POST"]),
             Route("/collect/status", self.status, methods=["GET"]),
             Route("/collect/check", self.check, methods=["GET", "POST"]),
+            Route("/collect/swept", self.swept, methods=["GET"]),
+            Route("/collect/swept", self.swept_undo, methods=["POST"]),
             Route("/collect/status.js", self.status_js, methods=["GET"]),
             Route("/collect/queue", self.queue_post, methods=["POST"]),
             Route("/collect/login", self.login, methods=["POST"]),
@@ -1593,6 +1671,7 @@ class IntakeRouter:
                     app.start_stt()
                     app.start_check()
                     app.start_maintenance(self._recheck)
+                    app.start_sweep()
             return app
 
     def start(self, recheck_every: float = 1800) -> None:
@@ -1606,6 +1685,7 @@ class IntakeRouter:
             app.start_stt()
             app.start_check()
             app.start_maintenance(recheck_every)
+            app.start_sweep()
         for name in self.spaces.names():
             try:
                 self.space_app(name)
@@ -1640,6 +1720,8 @@ class IntakeRouter:
             Route("/collect/share/drop", r("share_drop"), methods=["POST"]),
             Route("/collect/status", r("status"), methods=["GET"]),
             Route("/collect/check", r("check"), methods=["GET", "POST"]),
+            Route("/collect/swept", r("swept"), methods=["GET"]),
+            Route("/collect/swept", r("swept_undo"), methods=["POST"]),
             Route("/collect/status.js", r("status_js"), methods=["GET"]),
             Route("/collect/queue", r("queue_post"), methods=["POST"]),
             Route("/collect/login", r("login"), methods=["POST"]),
@@ -1805,6 +1887,28 @@ STATUS_JS = r"""'use strict';
       put('cstat', await r.text());
     } catch (e) { delete b.dataset.busy; f.querySelectorAll('button').forEach(x => { x.disabled = false; }); }
   }, true);
+
+  // --- 가린 비밀값 ---
+  function masked(h) { put('mkbox', h); const s = $('masked'); if (s) s.hidden = !$('mkbox').innerHTML; }
+  (async () => {
+    try { masked(await get('/collect/swept')); if (location.hash === '#masked') $('masked').scrollIntoView(); } catch (e) { /* 구획을 숨긴 채 둔다 */ }
+  })();
+  document.addEventListener('click', async ev => {
+    const t = ev.target.closest('#mkbox [data-mk]');
+    if (!t) return;
+    const b = $('mkbox'), f = new FormData(); f.append('csrf', b.dataset.csrf); f.append('id', t.dataset.mk);
+    b.querySelectorAll('button').forEach(x => { x.disabled = true; }); t.textContent = '되돌리는 중…';
+    let d = {};
+    try {
+      const r = await fetch('/collect/swept', {method: 'POST', body: f, credentials: 'same-origin'});
+      if (r.ok) { masked(await r.text()); return; }
+      d = await r.json();
+    } catch (e) { /* 아래 문구 */ }
+    b.querySelectorAll('button').forEach(x => { x.disabled = false; }); t.textContent = '비밀 아님';
+    let p = b.querySelector('.err'); if (!p) { p = document.createElement('p'); p.className = 'flash err'; p.setAttribute('role', 'alert'); b.prepend(p); }
+    p.textContent = d.error || '되돌리지 못했어요. 다시 시도해 주세요.';
+    if (d.unlock) { const a = document.createElement('a'); a.href = d.unlock; a.target = '_blank'; a.textContent = ' 인증하기'; p.append(a); }
+  });
 
   load(true); check(true);
   setInterval(async () => {
