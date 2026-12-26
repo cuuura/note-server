@@ -58,6 +58,7 @@ from ..core.schema import (
     SCHEDULE,
     SEALED_FOLDERS,
     UNCHECKED,
+    tucked,
 )
 from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, Shares
 from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
@@ -93,8 +94,8 @@ GRAPH_DEFAULT = frozenset({"log", "task", "missing", "orphan"})
 
 
 def _tucked(it: dict) -> bool:
-    """정리가 끝난(done·merged) 수집함 노트와, 다른 노트로 합쳐진 지난 내용. 목록·트리·그래프에서는 숨기고, 폴더 화면의 '정리된 노트 보기'로만 본다."""
-    return it.get("status") == "outdated" or it.get("status") in ("done", "merged") and it["path"].startswith(INBOX + "/")
+    """목록·트리·그래프에서는 숨기고, 폴더 화면의 '정리된 노트 보기'로만 보는 노트."""
+    return tucked(it["path"], it.get("status"))
 KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 노트"}
 # 노트 목록 '고객사·프로젝트로 묶기'에서 '지정 안 됨'에 넣을 종류. 허브·개념·사람·참고 자료·영역처럼
 # 고객사·프로젝트보다 위에 있어 소속될 필요가 없는 노트(일정 포함)는 빈 칸이어도 넣지 않는다(2026-12-21 사용자 요청).
@@ -705,8 +706,9 @@ FIND_JS = r"""
       a.setAttribute('role', 'option'); a.setAttribute('aria-selected', 'false'); opts.push(a); box.appendChild(a); return a;
     }
     function render(q, d) {
-      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const words = d.words;
       select(-1); box.textContent = ''; opts = []; shown = q;
+      if (d.partial) box.appendChild(el('div', 'no', '일부만 맞는 노트예요'));
       d.items.forEach(it => {
         const a = link('', it.url), r = el('div', 'r');
         r.append(marked('t', it.title, words), el('span', 'k', it.kind)); a.appendChild(r);
@@ -1602,9 +1604,9 @@ def _plain(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _around(text: str, q: str, size: int = 140) -> str:
+def _around(text: str, words: list[str], size: int = 140) -> str:
     """긴 줄은 검색어가 처음 나온 자리 언저리만 남긴다."""
-    at = min((p for p in (text.lower().find(w) for w in q.lower().split()) if p >= 0), default=0)
+    at = min((p for p in (text.lower().find(w) for w in words) if p >= 0), default=0)
     start = at - 12 if at > 30 else 0
     return ("…" if start else "") + text[start:start + size]
 
@@ -2259,15 +2261,15 @@ class Viewer:
         q = request.query_params.get("q", "").strip()[:200]
         mode, view = self._mode(request), vault.areas()
         # 지금 모드의 노트를 먼저, 다른 모드의 노트는 뒤에 그 이름을 붙여 보인다
-        total, found = vault.index.peek(q, last=lambda p: view.is_personal(p) != (mode == "personal")) if q else (0, [])
+        total, found, words = vault.index.peek(q, last=lambda p: view.is_personal(p) != (mode == "personal")) if q else (0, [], [])
         items = []
         for h, line in found:
             kind = KIND_KO.get(h.type or "", "") or FOLDER_KO.get(h.path.split("/", 1)[0], "")
             other = self._mode_of(vault, h.path)
             other = "" if other == mode else MODES[other]
-            items.append({"title": h.title, "url": note_url(vault, h.path), "line": _around(_plain(line) or _plain(h.summary), q),
+            items.append({"title": h.title, "url": note_url(vault, h.path), "line": _around(_plain(line) or _plain(h.summary), words),
                           "kind": " · ".join(x for x in (f"#{h.number}" if h.number else "", kind, other) if x)})
-        return JSONResponse({"total": total, "items": items}, headers=headers)
+        return JSONResponse({"total": total, "items": items, "words": words, "partial": any(h.partial for h, _ in found)}, headers=headers)
 
     # --- 목록 ---
     async def index(self, request: Request) -> Response:
@@ -2292,11 +2294,15 @@ class Viewer:
             here, there = (personal, work) if mode == "personal" else (work, personal)
             res = vault.search(q, limit=50, paths=here)
             other = "work" if mode == "personal" else "personal"
-            n_other = vault.search(q, limit=51, paths=there)["count"]
+            far = vault.search(q, limit=51, paths=there)
+            # 여기에 모두 맞는 노트가 있으면 다른 모드의 일부만 맞는 노트는 알리지 않는다
+            n_other = 0 if far.get("partial") and res["count"] and not res.get("partial") else far["count"]
             more = (f'<a class="moreline" href="/notes?{html.escape(urlencode({"q": q, "mode": other}))}">'
                     f'<span>{MODES[other]}에서 {"50건 이상" if n_other > 50 else f"{n_other}건"} 더 보기</span>'
                     '<span aria-hidden="true">→</span></a>' if n_other else "")
             rows = "".join(self._card(d, vault) for d in res["results"]) or '<p class="empty">찾은 노트가 없습니다.</p>'
+            if res.get("partial"):
+                rows = '<p class="empty">일부만 맞는 노트예요</p>' + rows
             opened = self.r.accounts.secret_left(request.cookies.get(COOKIE, ""), user)
             secs = self._secret_search(user, q) if opened else []
             sec_html = ""
