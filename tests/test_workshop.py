@@ -44,6 +44,8 @@ def test_edit_values_keeps_old_and_masks(vault, vault_dir, tmp_path):
     c = _client(app)
     lst = c.get("/collect/secret")
     assert NOTE in lst.text and lst.headers["cache-control"] == "no-store"
+    assert "<b>비밀 작업실</b>" in lst.text and "<b>새로 넣기</b>" not in lst.text  # 휴대폰 위쪽 제목
+    assert "<b>새로 넣기</b>" in c.get("/collect").text
     page, ver, csrf = _edit(c)
     assert 'type="password" value="10.20.3.15"' in page.text  # 값은 기본으로 가림
     # 비밀번호 추가, 계정 바꿈(appadmin -> appadmin2)
