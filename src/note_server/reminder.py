@@ -402,7 +402,7 @@ def loop_spaces(spaces, cfg: RemindConfig, every: float) -> None:
     while True:
         for name in spaces.names():
             try:
-                sent = run_once(spaces.vault(name, git=False), space_config(cfg, name, spaces.default), store, name)
+                sent = run_once(spaces.vault(name, git=False, readonly=True), space_config(cfg, name, spaces.default), store, name)
                 if sent:
                     print(json.dumps({"space": name, "sent": sent}, ensure_ascii=False), flush=True)
             except Exception as e:  # noqa: BLE001 - 한 공간의 오류가 다른 공간 알림을 막지 않게

@@ -287,7 +287,7 @@ def _remind(settings, args) -> int:
         r = send_test(store, space)
         print(f"기기 {len(subs)}대: 성공 {r.ok}, 실패 {r.failed}, 끝난 구독 {r.gone}")
         return 0 if r.ok else 1
-    print(run_once(sp.vault(space, git=False), space_config(cfg, space, sp.default), store, space))
+    print(run_once(sp.vault(space, git=False, readonly=True), space_config(cfg, space, sp.default), store, space))
     return 0
 
 
