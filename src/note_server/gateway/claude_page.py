@@ -44,13 +44,13 @@ def claude_box(review, request: Request, user: User, notice: str = "") -> str:
 <li><a href="{TASKS_URL}" target="_blank" rel="noopener noreferrer">Claude 예약 작업</a>에서 새 작업을 만들고, 아래 지시문을 붙여 넣어요.
 <textarea id="clprompt" readonly rows="4" aria-label="지시문">{e(PROMPT)}</textarea>
 <button type="button" class="gh" data-cpfrom="clprompt">지시문 복사</button></li>
-<li>트리거는 <b>API</b>를 고르고, 커넥터는 <b>NeuroNote</b>만 남겨요.</li>
+<li>트리거는 <b>API</b>를 고르고, 커넥터는 <b>NeuroNote</b>만 남겨요. 이름만 API이고, 돈을 따로 내는 API가 아니라 내 구독 사용량으로 돌아요.</li>
 <li>만들면 나오는 실행 주소(Fire URL)와 토큰을 여기에 넣어요. 토큰은 한 번만 보여요.</li></ol>
 <form method="post" action="/notes/settings/claude" class="clf">{csrf}<input type="hidden" name="action" value="connect">
 <label for="clu">실행 주소</label><input id="clu" name="url" required maxlength="1000" autocomplete="off" spellcheck="false" placeholder="https://api.anthropic.com/…/fire">
 <label for="clt">토큰</label><input id="clt" name="token" type="password" required maxlength="1000" autocomplete="off" placeholder="sk-ant-oat01-…">
 <button class="pri">연결하고 시험하기</button></form>
-<p class="tiny">Claude Pro 이상에서 돼요. 연결할 때 시험으로 한 번 실행해요.</p>"""
+<p class="tiny">Claude Pro 이상에서 돼요. 연결할 때 시험으로 한 번 실행해요. 구독 한도를 다 쓴 뒤 추가 요금이 나오지 않게 하려면 <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener noreferrer">Claude 사용량 설정</a>에서 추가 사용량 결제가 꺼져 있는지 확인해 주세요.</p>"""
     if link:
         tz = review.vault_for(user).tz
         last = f' · 마지막 실행 {_when(link["last"], tz)}' if link["last"] else ""
