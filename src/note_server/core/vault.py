@@ -1009,6 +1009,84 @@ class Vault:
                 break
         return rows
 
+    # --- 이력에서 비교·되돌리기 ---
+    def _show(self, commit: str, rel: str) -> str | None:
+        """그 커밋에서의 파일 글. 없거나 읽을 수 없으면 None."""
+        try:
+            return subprocess.run(["git", "-C", str(self.root), "show", f"{commit}:{rel}"],
+                                  capture_output=True, check=True).stdout.decode("utf-8")
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError):
+            return None
+
+    def revision(self, ref: str, commit: str) -> dict[str, Any]:
+        """이력의 수정 하나: before(그 수정 전 글, 처음 만든 것이면 None), after(그 수정 뒤 글), current(지금 글),
+        later(그 뒤에 있었던 수정 수). 옮기거나 이름을 바꾼 노트는 그때의 경로에서 읽는다.
+        옛 글에 남아 있는 비밀 값은 비밀 노트 링크로 바꿔 돌려준다."""
+        rel, full = self._resolve(self.locate(ref))
+        gone = NoteError("not_found", "이 노트의 이력에 없는 수정입니다.")
+        if rel.split("/", 1)[0] in SEALED_FOLDERS or not self.git or not re.fullmatch(r"[0-9a-f]{40,64}", commit):
+            raise gone
+        try:
+            out = subprocess.run(["git", "-C", str(self.root), "-c", "core.quotePath=false", "log", "--follow",
+                                  "--name-status", "--format=%x1e%H", "--", rel],
+                                 capture_output=True, text=True, check=True).stdout
+        except (subprocess.CalledProcessError, OSError) as e:
+            raise gone from e
+        for rec in out.split("\x1e"):
+            lines = [x for x in rec.splitlines() if x]
+            if len(lines) < 2 or lines[0] != commit:
+                continue
+            state, *paths = lines[1].split("\t")
+            after = self._show(commit, paths[-1])
+            before = None if state.startswith("A") else self._show(f"{commit}^", paths[0])
+            if after is None:
+                raise gone
+            rows = self._git_rows(rel, 500)
+            at = next((i for i, r in enumerate(rows) if r["commit"] == commit), None)
+            if at is None:  # 서버 정리 작업은 이력에 보이지 않으므로 되돌릴 수도 없다
+                raise gone
+            return {"path": rel, "title": full.stem, "number": self._number_of(full), "row": rows[at], "later": at,
+                    "before": self.link_secrets(before)[0] if before is not None else None,
+                    "after": self.link_secrets(after)[0], "current": full.read_text(encoding="utf-8")}
+        raise gone
+
+    def restored_text(self, current: str, old: str) -> str | None:
+        """옛 글(old)로 되돌린 노트 글. 본문과 사람·AI가 쓰는 속성만 옛것으로 하고 번호·만든이 같은 서버 속성은 지금 것을 지킨다.
+        이미 같으면 None."""
+        now, was = Note.parse(current), Note.parse(old)
+        keep = set(SERVER_PROPS) - {"completed"}  # 끝낸 시각은 상태(state)와 함께 움직인다
+        if "outdated" in (now.properties.get("status"), was.properties.get("status")):
+            keep.discard("status")  # '지난 내용'으로 바꾼 것도 되돌린다. 검증 여부는 되돌리지 않는다
+        props = {k: v for k, v in now.properties.items() if k in keep or k in was.properties}
+        props.update({k: v for k, v in was.properties.items() if k not in keep})
+        if (props, was.body.strip()) == (now.properties, now.body.strip()):
+            return None
+        was.properties = props
+        return was.render()
+
+    def restore_revision(self, agent: Agent, *, ref: str, commit: str, base_hash: str) -> dict[str, Any]:
+        """사람이 노트를 그 수정 전 내용으로 되돌린다. 되돌린 것도 이력에 한 줄로 남아 다시 되돌릴 수 있다."""
+        agent.require("full")
+        with self._write_lock():
+            rev = self.revision(ref, commit)
+            rel, full = self._resolve(rev["path"])
+            self._writable(rel)
+            if version_hash(full.read_bytes()) != base_hash:
+                raise NoteError("conflict", "그사이 노트가 바뀌었습니다. 바뀐 내용을 다시 확인해 주세요.")
+            if rev["before"] is None:
+                raise NoteError("bad_request", "처음 만든 때라 그 전 내용이 없습니다.")
+            try:
+                text = self.restored_text(rev["current"], rev["before"])
+            except ValueError as e:
+                raise NoteError("broken_note", "옛 내용의 형식이 깨져 있어 되돌릴 수 없습니다.") from e
+            if text is None:
+                raise NoteError("no_change", "지금 노트가 이미 그때 내용과 같습니다.")
+            note = Note.parse(text)
+            note.properties["updated"] = self._now().isoformat(timespec="seconds")
+            when = rev["row"]["when"][:16].replace("T", " ")
+            version = self._write(rel, full, note.render(), agent, f"되돌리기: {rel} ({when} 수정 전으로)")
+        return {"ok": True, "path": rel, "version": version}
+
     # --- 검토 기록(의견·반영 내용) ---
     @staticmethod
     def _number_of(full: Path) -> int | None:
