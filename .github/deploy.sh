@@ -22,7 +22,11 @@ newer() {  # 떠 있는 것이 올린 것보다 새 버전인지(잇달아 올�
 }
 
 BEFORE=""
-if [ -n "${HEALTH:-}" ]; then probe; BEFORE="$BUILD"; FIRST="$CODE"; fi
+blocked() { case "$CODE" in 401|403|429) return 0;; *) return 1;; esac; }
+if [ -n "${HEALTH:-}" ]; then
+  for _ in 1 2 3; do probe; blocked || break; sleep "$STEP"; done  # 방화벽이 가끔만 막기도 한다
+  BEFORE="$BUILD"
+fi
 
 BODY=$(printf '{"ref":"refs/heads/main","after":"%s"}' "${GITHUB_SHA:-$WANT}")
 SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')
@@ -34,8 +38,8 @@ echo "Komodo 배포 요청 보냄"
 if [ -z "${HEALTH:-}" ]; then
   echo "::notice::저장소 Secrets에 NOTE_HEALTH_URL이 없어 새 버전이 떴는지는 확인하지 않았어요."; exit 0
 fi
-case "$FIRST" in 401|403|429)
-  echo "::warning::서버 앞의 방화벽이 GitHub의 확인을 막아요($FIRST). 새 버전이 떴는지는 확인하지 못했어요."; exit 0;; esac
+skip() { echo "::warning::서버 앞의 방화벽이 GitHub의 확인을 막아요($CODE). 새 버전이 떴는지는 확인하지 못했어요."; exit 0; }
+if blocked; then skip; fi
 
 good=0; end=$((SECONDS + WAIT))
 while [ "$SECONDS" -lt "$end" ]; do
@@ -46,7 +50,7 @@ while [ "$SECONDS" -lt "$end" ]; do
     elif [ "$MODE" = rollback ]; then [ -n "$BUILD" ] || ok=1  # 버전을 알려 주지 않던 옛 버전
     elif [ "$BUILD" != "$BEFORE" ] && newer; then ok=1; fi
   fi
-  if [ -n "$ok" ]; then good=$((good + 1)); else good=0; fi
+  if [ -n "$ok" ]; then good=$((good + 1)); elif ! blocked; then good=0; fi
   if [ "$good" -ge 2 ]; then  # 떴다가 바로 죽는 것을 거르려고 두 번 본다
     echo "### ✅ 새 버전이 떴어요 (\`sha-${BUILD:-$WANT}\`)" >> "$SUMMARY"; echo "확인함: ${BUILD:-$WANT}"; exit 0
   fi
@@ -54,6 +58,8 @@ done
 if [ "$MODE" = deploy ] && [ "$CODE" = 200 ] && newer; then
   echo "### ✅ 더 새로운 버전이 떠 있어요 (\`sha-$BUILD\`)" >> "$SUMMARY"; exit 0
 fi
+
+if blocked; then skip; fi
 
 # 되돌릴 버전: 배포 전에 떠 있던 것. 그때도 응답이 없었으면 마지막으로 확인까지 끝난 배포
 PREV=""; [ "$MODE" = rollback ] || PREV="$BEFORE"  # 되돌리는 중이면 배포 전 것은 고장 난 버전이다

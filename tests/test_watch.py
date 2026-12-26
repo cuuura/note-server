@@ -199,6 +199,7 @@ def test_span():
     ("deploy", "aaaaaaa", "ccccccc", 200, True, "ccccccc"),  # 그사이 더 새 버전이 올라옴
     ("rollback", "aaaaaaa", "", 200, True, "bbbbbbb"),  # 버전을 알려 주지 않던 옛 버전
     ("deploy", "", "", 403, True, ""),  # 방화벽이 막으면 실패로 치지 않는다
+    ("deploy", "aaaaaaa", "", 403, True, ""),
 ])
 def test_deploy_check(tmp_path, mode, before, after, code, want_ok, text):
     st = {"hook": 0}
