@@ -66,3 +66,16 @@ def postponed_count(log: str) -> int:
     """'진행 기록'에서 날짜를 뒤로 미룬 횟수. 한 번에 시작과 기한을 함께 옮긴 것은 한 번으로 센다."""
     return sum(1 for line in log.splitlines()
                if any(b.rstrip(";,") > a for a, b in _MOVED.findall(line)))
+
+
+def postponed_to(*, due: date | None, start: date | None, today: date, days: int,
+                 holidays: Container[date] | None = None) -> date:
+    """미룬 뒤의 날. 기준(기한, 없으면 시작)이 이미 지났으면 오늘부터 센다.
+    holidays를 주면(업무) 쉬는 날에 걸릴 때 다음 근무일로 옮긴다. 개인 일정은 None을 준다."""
+    anchor = due or start
+    to = max(anchor, today) + timedelta(days=days)
+    if holidays is None or not is_off(to, holidays):
+        return to
+    if not due and anchor >= today and anchor.weekday() >= 5 and days % 7 == 0:
+        return to  # 일부러 주말로 잡은 작업은 다음 주말로
+    return next_workday(to, holidays)

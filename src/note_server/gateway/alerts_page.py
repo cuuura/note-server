@@ -78,6 +78,12 @@ class AlertsPage:
             out.append(seen[k])
         return [(a, n) for a, n in out]
 
+    def _morning(self, task: str) -> str:
+        """'내일 아침' 버튼 이름. 업무이고 내일이 쉬는 날이면 다음 근무일의 요일로 쓴다."""
+        now = self.vault._now()
+        d = snooze_until("tomorrow", now, rest=self.vault.rest_days(task, now.date())).date()
+        return "내일 아침" if (d - now.date()).days == 1 else f"{'월화수목금토일'[d.weekday()]}요일 아침"
+
     def _row(self, a: dict, n: int, csrf: str, now: float, *, unread: bool) -> str:
         st = STATUS_KO.get(a["status"])
         pills = (f'<span class="pill">{n}회</span>' if n > 1 else "") + (f'<span class="pill hold">{st}</span>' if st else "")
@@ -88,7 +94,8 @@ class AlertsPage:
             if a["task"]:
                 btns += ('<button class="pri" name="action" value="done">완료</button>'
                          '<button class="gh" name="action" value="snooze60">1시간 뒤</button>'
-                         '<button class="gh" name="action" value="snooze_tomorrow">내일 아침</button>')
+                         '<button class="gh" name="action" value="snooze_tomorrow">'
+                         f'{self._morning(a["task"])}</button>')
             btns += '<button class="gh" name="action" value="read">확인</button>'
         btns += '<button class="gh" name="action" value="open">열기</button>'
         return (f'<div class="card alert{" unread" if unread else ""}"><div class="row"><b>{html.escape(a["title"])}</b>'
@@ -183,7 +190,8 @@ class AlertsPage:
             notice = f'<p class="flash">✓ {html.escape(q["ok"][:200])}</p>'
 
         now = time.time()
-        self.tz = self.r.vault_for(user).tz
+        self.vault = self.r.vault_for(user)
+        self.tz = self.vault.tz
         every = self.store.alerts(space, username=user.username)
         logins = [a for a in every if a["kind"] == "login" and a["read_at"] is None]
         rows = [a for a in every if a["kind"] != "login"]
@@ -338,7 +346,8 @@ def task_action(vault, store: PushStore, space: str, username: str, task: str, a
         if action in ("snooze60", "snooze_tomorrow"):
             vault.locate(task)  # 없는 일정이면 오류
             now = vault._now()
-            until = snooze_until("60" if action == "snooze60" else "tomorrow", now)
+            until = (snooze_until("60", now) if action == "snooze60"
+                     else snooze_until("tomorrow", now, rest=vault.rest_days(task, now.date())))
             store.snooze(space, task, title, until)
             return f"{title}: {until.strftime('%m/%d %H:%M')}에 다시 알림"
     except NoteError as e:

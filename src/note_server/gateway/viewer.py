@@ -1263,6 +1263,8 @@ color:var(--mut);line-height:22px}.mv summary::-webkit-details-marker{display:no
 border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 6px 20px rgba(0,0,0,.12);min-width:130px;margin:0}
 .mv .acts button{text-align:left;border:0;background:none;color:var(--fg);padding:8px 10px;border-radius:6px}
 .mv .acts button:hover,.mv .acts a:hover{background:var(--soft);text-decoration:none}
+.acts .to{font-style:normal;opacity:.65;font-size:.92em;margin-left:3px}
+.mv .acts button{white-space:nowrap}
 .mv .acts a{color:var(--fg);padding:8px 10px;border-radius:6px;font-size:14px}
 .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
 .task .row a{color:var(--fg)}.task.done .row b{text-decoration:line-through;color:var(--mut)}
