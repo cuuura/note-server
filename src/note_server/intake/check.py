@@ -265,7 +265,7 @@ class CheckDesk:
 
     def start_check(self, every: float = 60):
         def loop():
-            while True:
+            while not self.gone.is_set():
                 try:
                     self.check_run()
                 except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
@@ -274,6 +274,7 @@ class CheckDesk:
                 self._check_kick.clear()
 
         t = threading.Thread(target=loop, name=f"note-check-{self.space}", daemon=True)
+        self._workers.append(t)
         t.start()
         return t
 

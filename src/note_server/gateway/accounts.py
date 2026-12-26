@@ -94,6 +94,23 @@ create table if not exists app_links (
   last real not null,
   primary key (username, client_id)
 );
+create table if not exists invites (
+  token_hash text primary key,
+  memo text not null,
+  by text not null,
+  created real not null,
+  expires real not null
+);
+create table if not exists applications (
+  username text primary key,
+  pw_hash text not null,
+  note text not null,
+  created real not null
+);
+create table if not exists settings (
+  k text primary key,
+  v text not null
+);
 """
 
 USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
@@ -191,6 +208,15 @@ class User:
     secret_minutes: int = SECRET_DEFAULT  # 비밀 노트 인증을 유지하는 시간(SECRET_MINUTES 중 하나)
     must_change: bool = False  # 관리자가 정해 준 임시 비밀번호: 웹에 처음 로그인할 때 본인이 새로 정한다
     pw_changed: float = 0.0  # 비밀번호를 마지막으로 바꾼 때(모르면 0)
+    welcome: bool = False  # 새 회원: 처음 로그인하면 AI 앱 연결 안내를 한 번 보여 준다
+    left_at: float = 0.0  # 나간 때. 0이면 나가지 않음(나가 있는 동안 disabled도 켜져 있다). members.py가 다룬다
+    left_state: int = 0  # 0 보관 중, 1 삭제가 가깝다고 알림, 2 지우는 중(되살릴 수 없음)
+    left_with: str = ""  # 이 회원이 나갈 때 같이 멈춘 에이전트 계정
+
+    @property
+    def gone(self) -> bool:
+        """나갔거나, 나간 회원과 함께 멈춘 계정."""
+        return bool(self.left_at or self.left_with)
 
     @property
     def display(self) -> str:
@@ -236,7 +262,9 @@ class Accounts:
             self.db.execute("alter table users add column webauthn_id text")
         for col, decl in (("secret_lock", "text not null default ''"),  # 비밀 노트 열 때 인증(기본 꺼짐)
                           ("secret_minutes", f"integer not null default {SECRET_DEFAULT}"),
-                          ("must_change", "integer not null default 0"), ("pw_changed", "real")):
+                          ("must_change", "integer not null default 0"), ("pw_changed", "real"),
+                          ("welcome", "integer not null default 0"), ("left_at", "real not null default 0"),
+                          ("left_state", "integer not null default 0"), ("left_with", "text not null default ''")):
             if col in cols:
                 continue
             try:
@@ -255,22 +283,26 @@ class Accounts:
 
     # --- 계정 ---
     def add_user(self, username: str, password: str, grade: str, agent: str | None = None,
-                 reviewer: bool = False, space: str = "", admin: bool = False, temporary: bool = False) -> None:
-        """temporary면 웹에 처음 로그인할 때 본인이 새 비밀번호를 정해야 한다."""
+                 reviewer: bool = False, space: str = "", admin: bool = False, temporary: bool = False,
+                 pw_hash: str = "", welcome: bool = False) -> None:
+        """temporary면 웹에 처음 로그인할 때 본인이 새 비밀번호를 정해야 한다. pw_hash는 가입 신청 때 이미 받아 둔 해시."""
         if not USERNAME.match(username or ""):
             raise ValueError("아이디는 영문 소문자·숫자·.·-·_ 로 2~32자, 첫 글자는 영문 소문자나 숫자입니다.")
         if grade not in GRADES:
             raise ValueError(f"등급은 {', '.join(GRADES)} 중 하나입니다.")
-        if len(password) < 12:
+        if not pw_hash and len(password) < 12:
             raise ValueError("비밀번호는 12자 이상이어야 합니다.")
         if self.get_user(username):
             raise ValueError(f"이미 있는 계정입니다: {username}")
-        self._x("insert into users (username, pw_hash, grade, agent, created, disabled, reviewer, space, must_change) "
-                "values (?,?,?,?,?,0,?,?,?)",
-                (username, hash_password(password), grade, agent or username, time.time(), int(reviewer or admin),
-                 space, int(temporary)))
+        self._x("insert into users (username, pw_hash, grade, agent, created, disabled, reviewer, space, must_change, welcome) "
+                "values (?,?,?,?,?,0,?,?,?,?)",
+                (username, pw_hash or hash_password(password), grade, agent or username, time.time(), int(reviewer or admin),
+                 space, int(temporary), int(welcome or temporary)))
         if admin:
             self._x("update users set admin=1 where username=?", (username,))
+
+    def seen_welcome(self, username: str) -> None:
+        self._x("update users set welcome=0 where username=?", (username,))
 
     def has_users(self) -> bool:
         return bool(self._x("select 1 from users limit 1"))
@@ -398,13 +430,15 @@ class Accounts:
         self._x("delete from users where username=?", (username,))
 
     _COLS = ("username, grade, agent, disabled, reviewer, space, admin, created, mcp_grade, avatar_ver, nickname, "
-             "totp_secret is not null, totp_web, secret_lock, secret_minutes, must_change, pw_changed")
+             "totp_secret is not null, totp_web, secret_lock, secret_minutes, must_change, pw_changed, "
+             "welcome, left_at, left_state, left_with")
 
     @staticmethod
     def _row(r: tuple) -> User:
         return User(r[0], r[1], r[2], bool(r[3]), bool(r[4]), r[5] or "", bool(r[6]), r[7] or 0.0, r[8] or "draft",
                     r[9] or 0, r[10] or "", bool(r[11]), bool(r[12]), r[13] or "",
-                    r[14] or SECRET_DEFAULT, bool(r[15]), r[16] or 0.0)
+                    r[14] or SECRET_DEFAULT, bool(r[15]), r[16] or 0.0,
+                    bool(r[17]), r[18] or 0.0, r[19] or 0, r[20] or "")
 
     def get_user(self, username: str) -> User | None:
         r = self._x(f"select {self._COLS} from users where username=?", (username,))
@@ -461,6 +495,8 @@ class Accounts:
     def set_disabled(self, username: str, off: bool) -> None:
         """끄면 로그인·MCP·WebDAV 모두 막고 발급된 토큰을 끊는다. 다시 켜면 예전 비밀번호 그대로."""
         u = self._require(username)
+        if u.gone and not off:
+            raise ValueError("나간 회원이에요. 회원 관리의 '나간 회원'에서 되살려 주세요.")
         if off:
             self._keep_last_admin(u)
         self._x("update users set disabled=? where username=?", (int(off), username))

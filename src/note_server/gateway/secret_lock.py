@@ -17,7 +17,7 @@ from .accounts import DEVICE_COOKIE, SECRET_MINUTES, client_ip
 from .review import COOKIE, I_KEY, _auth_card, _csrf
 
 HOME = "/collect/secret"
-_NEXT = ("/notes", "/notes/secret", "/notes/graph", "/collect/secret", "/collect/secret/edit")
+_NEXT = ("/notes", "/notes/settings", "/notes/secret", "/notes/graph", "/collect/secret", "/collect/secret/edit")
 
 
 def safe_next(url: str) -> str:

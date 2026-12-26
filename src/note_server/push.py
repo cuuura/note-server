@@ -234,6 +234,18 @@ class PushStore:
         """이 기기 말고 끊은 기기들의 구독을 지운다. 어느 기기인지 모르는 옛 구독은 둔다."""
         return self._x("delete from subs where username=? and device!=? and device!=''", (username, device)).rowcount
 
+    def drop_user(self, username: str) -> None:
+        """나간 회원의 기기로는 더 보내지 않는다."""
+        self._x("delete from subs where username=?", (username,))
+
+    def erase(self, username: str, space: str = "") -> None:
+        """지우는 회원의 기록. space를 주면 그 공간의 알림·미루기·설정까지."""
+        self.drop_user(username)
+        self._x("delete from alerts where kind='login' and substr(key, 1, length(?)+1)=?||'|'", (username, username))
+        if space:
+            for table in ("subs", "alerts", "snoozes", "prefs"):
+                self._x(f"delete from {table} where space=?", (space,))
+
     # --- 보내기 ---
     def _vapid_header(self, endpoint: str) -> str:
         p = urlsplit(endpoint)

@@ -782,6 +782,11 @@ SHARE_JS = r"""
     copyFrom(Promise.resolve(b.dataset.shcopy)).then(() => { b.textContent = '복사했어요'; }, () => { b.textContent = '복사 실패'; });
     setTimeout(() => { b.textContent = '링크 복사'; }, 2000);
   }));
+  document.querySelectorAll('[data-shsend]').forEach(b => {  // 앱 고르는 창이 있는 기기에서만 보인다
+    if (!navigator.share) return;
+    b.hidden = false;
+    b.addEventListener('click', () => navigator.share({title: b.dataset.title || '', url: b.dataset.shsend}).catch(() => {}));
+  });
   const phone = !!navigator.share && matchMedia('(pointer:coarse)').matches;  // 휴대폰·태블릿은 앱 고르는 창, PC는 복사
   document.querySelectorAll('details.shx').forEach(box => {
     const $ = s => box.querySelector(s), d = box.dataset;
@@ -3843,7 +3848,8 @@ class Viewer:
 
         sec = security_box(self.r, request, user, notice if qp.get("at") == "security" else "")
         sec += connections_box(self.r, request, user, notice if qp.get("at") == "connections" else "")
-        if qp.get("at") in ("profile", "security", "connections"):
+        leave = self.r.joins.box(request, user, notice if qp.get("at") == "leave" else "") if self.r.joins else ""
+        if qp.get("at") in ("profile", "security", "connections", "leave"):
             notice = ""
         main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}{sec}
 <section class="setbox sched-set" id="areas"><h2>영역</h2><p class="lead">노트·일정을 개인/업무와 그 아래 소속·주제로 나눠요.</p>
@@ -3858,7 +3864,7 @@ class Viewer:
 <table class="ktable"><thead><tr><th>기능</th><th>단축키</th></tr></thead><tbody>{rows}</tbody></table></section>
 {self._shares_box(request, user, notice if qp.get("at") == "shares" else "")}
 <section class="setbox"><h2>휴지통</h2><p class="tiny">지운 노트·일정은 {TRASH_DAYS}일 동안 남아 되돌릴 수 있어요.</p>
-<a class="gh" href="/notes/trash">휴지통 열기</a></section></div>"""
+<a class="gh" href="/notes/trash">휴지통 열기</a></section>{leave}</div>"""
         return self._shell(request, user, "설정", main, tab="settings")
 
     async def avatar(self, request: Request) -> Response:

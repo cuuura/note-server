@@ -165,11 +165,13 @@ class ImportQueue:
                 continue
         return done
 
-    def worker(self, handle) -> threading.Thread:
+    def worker(self, handle, gone: threading.Event | None = None) -> threading.Thread:
         def loop():
-            while True:
+            while not (gone and gone.is_set()):
                 self._wake.wait(timeout=60)
                 self._wake.clear()
+                if gone and gone.is_set():
+                    return
                 try:
                     self.run_pending(handle)
                 except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다

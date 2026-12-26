@@ -4,8 +4,10 @@
 - 새 회원: 사람(노트 화면 로그인, 승인) 또는 AI 에이전트(MCP로 쓰기). 공간을 고르거나 아이디 이름으로 새로 만든다.
   비밀번호를 비우면 서버가 만들어 한 번만 보여 준다. WebDAV 비밀번호도 같이 만들 수 있다.
 - 회원 한 명: 등급·에이전트 이름·검토자·관리자, 공간 옮기기, 비밀번호 재설정, WebDAV 발급·끄기,
-  연결 끊기(발급한 토큰 모두), 끄기·켜기, 삭제.
+  연결 끊기(발급한 토큰 모두), 끄기·켜기, 내보내기(에이전트 계정은 바로 삭제).
 - 사용량: 공간(회원 노트 폴더)마다 노트·첨부·비밀 노트·수집 원본·변경 이력·휴지통 크기.
+- 새 회원 들이기: 초대 링크, 가입 신청 받기(켜고 끄기, 승인·거절), 직접 만들기(접어 둠).
+- 나간 회원: 30일 동안 보관하고 되살리거나 바로 지운다(members.py).
 - 공간 만들기. 공간 지우기는 노트가 사라지므로 화면에 두지 않는다.
 
 관리자는 note-server user admin 아이디 on 으로 정한다. 처음 버전을 올리면 기본 공간의 검토자가 관리자가 된다.
@@ -30,6 +32,8 @@ from ..core.spaces import check_name
 from ..core.usage import human, measure
 from ..core.vault import GRADES
 from .accounts import User
+from .join_page import day_ko
+from .members import ERASING, INVITE_DAYS, KEEP_DAYS, erase_at
 from .review import COOKIE, ReviewApp, _csrf
 
 GRADE_KO = {"read": "읽기", "draft": "초안 쓰기", "full": "전체"}
@@ -61,8 +65,24 @@ user-select:all;word-break:break-all;margin:6px 0 12px}
 .adm .use td{padding:5px 0;border-top:1px solid var(--line)}.adm .use td+td{text-align:right;font-variant-numeric:tabular-nums}
 .adm .use td:nth-child(2){color:var(--mut)}.adm .use td:last-child{width:96px}
 .adm .use summary{cursor:pointer;font-size:14px;color:var(--mut);margin-top:12px}
-@media (max-width:640px){.adm .grid2{grid-template-columns:1fr}}
-@media (prefers-color-scheme:dark){.adm .pill.off{background:#3a1d19;color:#f4a596}.adm .danger{border-color:#6b2d25}}
+.adm .ls{list-style:none;padding:0;margin:14px 0 0}.adm .ls li{display:flex;justify-content:space-between;align-items:center;gap:8px 12px;
+border-top:1px solid var(--line);padding:12px 0}.adm .ls li:first-child{border-top:0}.adm .ls li:last-child{padding-bottom:0}
+.adm .ls li>span{min-width:0;overflow-wrap:anywhere}.adm .ls small{display:block;color:var(--mut);font-size:13px}
+.adm .ls .due{color:#9f1f13;font-weight:600}.adm .bt2{display:flex;gap:8px;flex:none;align-items:flex-start;flex-wrap:wrap}.adm .bt2 form{margin:0}
+.adm .red{color:#9f1f13}.adm .bt2 details{font-size:14px}.adm .bt2 summary{list-style:none;cursor:pointer}.adm .bt2 summary::-webkit-details-marker{display:none}
+.adm .ls li:has(details[open]){flex-wrap:wrap}.adm .bt2:has(details[open]){flex-basis:100%}.adm .bt2 details[open] summary{display:none}
+.adm .inv{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.adm .inv input[name=memo]{flex:1 1 200px;max-width:300px;height:40px;
+box-sizing:border-box;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--bg);color:inherit;font:inherit}
+.adm .made{background:var(--ok-bg);border-radius:10px;padding:12px 14px;margin-top:14px}.adm .made .secret{background:var(--card);font-size:14px;margin:8px 0}
+.adm .hd{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:12px}.adm .hd h3{margin:0}.adm .hd form{margin:0}
+.adm .swb{display:flex;gap:8px;align-items:center;font-size:14px;background:none;border:0;color:inherit;cursor:pointer;padding:4px 0}
+.adm .swb i{width:38px;height:22px;border-radius:99px;background:var(--line);position:relative;flex:none}
+.adm .swb i::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff}
+.adm .swb[aria-checked=true] i{background:var(--acc)}.adm .swb[aria-checked=true] i::after{left:19px}
+.adm details.box>summary{cursor:pointer;font-weight:600;font-size:15px;padding-top:12px}
+@media (max-width:640px){.adm .grid2{grid-template-columns:1fr}.adm .ls li{flex-wrap:wrap}}
+@media (prefers-color-scheme:dark){.adm .pill.off{background:#3a1d19;color:#f4a596}.adm .danger{border-color:#6b2d25}
+.adm .red,.adm .ls .due{color:#f4a596}}
 </style>"""
 
 
@@ -79,6 +99,7 @@ class AdminPage:
         self.r = review
         self.acc = review.accounts
         self.spaces = review.spaces
+        self.members = review.members
         self.public_url = public_url.rstrip("/")
         import os
 
@@ -135,18 +156,138 @@ class AdminPage:
         new = new and self.spaces.settings.spaces_dir is not None
         opts = ('<option value="__new__" selected>새 공간 (아이디와 같은 이름, 이 회원만의 노트 폴더)</option>'
                 if new else "")
+        held = self.members.held_spaces()
         opts += "".join(f'<option value="{html.escape(n)}"{" selected" if n == selected else ""}>'
                        f'{html.escape(n)}{" (기본)" if n == self.spaces.default else ""}</option>'
-                       for n in self.spaces.names())
+                       for n in self.spaces.names() if n not in held)
         return opts
 
+    # --- 나간 회원 ---
+    def _sizes(self) -> dict[str, str]:
+        """지울 때 노트도 지우는 회원의 노트 수와 크기."""
+        out = {}
+        for u in self.members.left():
+            if self.members.notes_go(u):
+                m = measure(self.spaces.paths(u.space), self.spaces.settings.auth_db.parent)
+                out[u.username] = f"노트 {m.notes.files:,}개, {human(m.total)}"
+        return out
+
+    def _left_box(self, sid: str, sizes: dict[str, str]) -> str:
+        left = self.members.left()
+        if not left:
+            return ""
+        tz, rows = self.spaces.settings.tz, []
+        for u in left:
+            name = html.escape(u.username)
+            hid = f'<input type="hidden" name="csrf" value="{_csrf(sid)}"><input type="hidden" name="u" value="{name}">'
+            what = "모두 삭제" if u.username in sizes else "계정만 삭제"
+            info = f"{day_ko(u.left_at, tz)} 나감 · {sizes.get(u.username, '노트는 공간에 남아요')} · "
+            if u.left_state == ERASING:
+                rows.append(f'<li><span><b>{name}</b><small>{info}지우는 중이에요</small></span></li>')
+                continue
+            rows.append(
+                f'<li><span><b>{name}</b><small>{info}<b class="due">{day_ko(erase_at(u), tz)}에 {what}</b></small></span>'
+                f'<span class="bt2"><form method="post" action="/admin/left">{hid}<button class="gh" name="action" value="restore">되살리기</button></form>'
+                f'<details><summary class="gh red" role="button">지금 삭제</summary><form method="post" action="/admin/left">{hid}'
+                f'<p class="tiny">{"노트·비밀 노트·넣은 원본까지 모두 지워요. " if u.username in sizes else ""}되돌릴 수 없어요.</p>'
+                f'<button class="gh red" name="action" value="erase">{name} {what}</button></form></details></span></li>')
+        return f'<h2 class="sub" id="left">나간 회원 {len(left)}</h2><div class="box"><ul class="ls" style="margin-top:6px">{"".join(rows)}</ul></div>'
+
+    async def left(self, request: Request) -> Response:
+        _, deny = self._admin(request)
+        if deny:
+            return deny
+        form = await request.form()
+        if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
+            return self._back(err="요청이 만료됐습니다. 다시 시도해 주세요.")
+        name = str(form.get("u", ""))
+        try:
+            if form.get("action") == "restore":
+                self.members.restore(name)
+                return self._back(ok=f"되살렸어요: {name}. 예전 비밀번호로 로그인하고, AI 앱과 공개 링크는 다시 켜야 해요.")
+            if form.get("action") == "erase":
+                self.members.erase_now(name)
+                return self._back(ok=f"지우기 시작했어요: {name}. 1분쯤 걸려요.")
+        except ValueError as e:
+            return self._back(err=str(e))
+        return self._back(err="알 수 없는 요청이에요.")
+
+    # --- 새 회원 들이기 ---
+    def _join_box(self, sid: str, made: tuple[str, str] | None) -> str:
+        """초대 링크와 가입 신청. made는 방금 만든 (받는 사람, 주소)로, 이때만 보인다."""
+        if not self.members.can_join:
+            return '<p class="tiny">서버에 NOTE_SPACES_DIR이 없어 초대 링크와 가입 신청을 쓸 수 없어요.</p>'
+        tz, csrf, e = self.spaces.settings.tz, f'<input type="hidden" name="csrf" value="{_csrf(sid)}">', html.escape
+
+        def btn(action: str, label: str, key: str, cls: str = "gh") -> str:
+            return (f'<form method="post" action="/admin/join">{csrf}<input type="hidden" name="id" value="{e(key)}">'
+                    f'<button class="{cls}" name="action" value="{action}">{label}</button></form>')
+
+        new = ""
+        if made:
+            who, url = made
+            new = (f'<div class="made" role="status"><b>{f"{e(who)}에게 보낼 링크예요" if who else "초대 링크를 만들었어요"}</b>'
+                   f'<div class="secret">{e(url)}</div><div class="row2" style="margin-top:0">'
+                   f'<button type="button" class="gh" data-shcopy="{e(url)}">링크 복사</button>'
+                   f'<button type="button" class="gh" data-shsend="{e(url)}" data-title="NeuroNote 초대" hidden>공유하기</button>'
+                   '<span class="tiny">이 주소는 지금만 보여요</span></div></div>')
+        invites = "".join(f'<li><span><b>{e(i["memo"]) or "이름 없음"}</b><small>{day_ko(i["expires"], tz)}까지 · 아직 안 씀</small></span>'
+                          f'{btn("cancel", "취소", i["id"])}</li>' for i in self.members.invites())
+        on, apps = self.members.apply_on, self.members.applications()
+        rows = "".join(
+            f'<li><span><b>{e(a["username"])}</b><small>{day_ko(a["created"], tz)} 신청{f" · “{e(a["note"])}”" if a["note"] else ""}</small></span>'
+            f'<span class="bt2">{btn("approve", "승인", a["username"], "pri")}{btn("reject", "거절", a["username"])}</span></li>' for a in apps)
+        return (f'<div class="box" id="invite"><h3>초대 링크</h3><p class="tiny">링크를 받은 사람이 아이디와 비밀번호를 직접 정해요. '
+                f'한 번 쓰면 끝나고, {INVITE_DAYS}일 뒤 닫혀요.</p>'
+                f'<form method="post" action="/admin/join" class="inv">{csrf}<input name="memo" maxlength="40" '
+                'placeholder="누구에게 보내나요? (예: 엄마)" aria-label="받는 사람">'
+                '<button class="pri" name="action" value="invite">초대 링크 만들기</button></form>'
+                f'{new}{f"""<ul class="ls">{invites}</ul>""" if invites else ""}</div>'
+                f'<div class="box" id="apply"><div class="hd"><h3>가입 신청 받기</h3><form method="post" action="/admin/join">{csrf}'
+                f'<button class="swb" role="switch" aria-checked="{"true" if on else "false"}" aria-label="가입 신청 받기" name="action" '
+                f'value="{"apply_off" if on else "apply_on"}"><i></i>{"켜짐" if on else "꺼짐"}</button></form></div>'
+                '<p class="tiny">켜 두면 로그인 화면에 ‘가입 신청’이 생겨 누구나 신청할 수 있어요. 승인하기 전에는 들어올 수 없어요.</p>'
+                f'{f"""<ul class="ls">{rows}</ul>""" if rows else ""}</div>')
+
+    async def join(self, request: Request) -> Response:
+        user, deny = self._admin(request)
+        if deny:
+            return deny
+        form = await request.form()
+        if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
+            return self._back(err="요청이 만료됐습니다. 다시 시도해 주세요.")
+        action, key = str(form.get("action", "")), str(form.get("id", ""))
+        if not self.members.can_join:
+            return self._back(err="서버에 NOTE_SPACES_DIR이 없어 새 회원의 공간을 만들 수 없어요.")
+        try:
+            if action == "invite":
+                tok = self.members.invite(str(form.get("memo", "")), user.username)
+                base = self.public_url or str(request.base_url).rstrip("/")
+                return await self.index(request, made=(str(form.get("memo", "")).strip()[:40], f"{base}/join/{tok}"))
+            if action == "cancel":
+                ok = self.members.cancel_invite(key)
+                return self._back(**({"ok": "초대 링크를 취소했어요."} if ok else {"err": "이미 썼거나 끝난 링크예요."}))
+            if action in ("apply_on", "apply_off"):
+                self.members.set_apply(action == "apply_on")
+                return self._back(ok="가입 신청을 받아요." if action == "apply_on" else "가입 신청을 받지 않아요.")
+            if action == "approve":
+                await run_in_threadpool(self.members.approve, key)
+                return self._back(ok=f"승인했어요: {key}. 이제 로그인할 수 있다고 알려 주세요.")
+            if action == "reject":
+                ok = self.members.reject(key)
+                return self._back(**({"ok": f"거절했어요: {key}"} if ok else {"err": "이미 처리한 신청이에요."}))
+        except (ValueError, OSError) as e:
+            return self._back(err=str(e))
+        return self._back(err="알 수 없는 요청이에요.")
+
     # --- 목록 ---
-    async def index(self, request: Request) -> Response:
+    async def index(self, request: Request, made: tuple[str, str] | None = None) -> Response:
         user, deny = self._admin(request)
         if deny:
             return deny
         sid = request.cookies.get(COOKIE, "")
-        users = self.acc.list_users()
+        sizes = await run_in_threadpool(self._sizes)
+        users = [u for u in self.acc.list_users() if not u.gone]
         tokens = self.acc.token_counts()
         members: dict[str, int] = {}
         for u in users:
@@ -166,8 +307,10 @@ class AdminPage:
         people = [u for u in users if u.reviewer]
         agents = [u for u in users if not u.reviewer]
         grade_opts = "".join(f'<option value="{g}">{GRADE_KO[g]} — {GRADE_DESC[g]}</option>' for g in GRADES)
-        add = f"""<h2 class="sub" id="add">새 회원</h2>
-<form method="post" action="/admin/user/add" class="form box"><input type="hidden" name="csrf" value="{_csrf(sid)}">
+        add = f"""<h2 class="sub" id="add">새 회원 들이기</h2>{self._join_box(sid, made)}
+<details class="box"{"" if self.members.can_join else " open"}><summary>직접 만들어 전달하기</summary>
+<p class="tiny">아이디를 대신 만들고 임시 비밀번호를 알려 줘요. AI 전용 계정도 여기서 만들어요.</p>
+<form method="post" action="/admin/user/add" class="form"><input type="hidden" name="csrf" value="{_csrf(sid)}">
 <label>종류</label><div class="kinds">
 <label><input type="radio" name="kind" value="person" checked><div><b>사람</b><span>노트 화면에 로그인하고 승인 화면을 써요. AI 앱도 같은 아이디·비밀번호로 연결해요</span></div></label>
 <label><input type="radio" name="kind" value="agent"><div><b>에이전트 계정</b><span>사람과 상관없는 AI 전용 계정이 따로 필요할 때</span></div></label></div>
@@ -180,10 +323,11 @@ class AdminPage:
 <input id="np" name="password" type="password" minlength="12" autocomplete="new-password"></div></div>
 <label class="ck"><input type="checkbox" name="webdav" value="1"><div>WebDAV 비밀번호도 만들기<span>옵시디언 동기화(Remotely Save)용. 사람 계정만</span></div></label>
 <label class="ck"><input type="checkbox" name="admin" value="1"><div>관리자<span>이 화면에 들어올 수 있어요. 사람 계정만</span></div></label>
-<button class="go">회원 만들기</button></form>"""
+<button class="go">회원 만들기</button></form></details>"""
+        held = self.members.held_spaces()
         sp = "".join(f'<a class="pill" href="/admin/space?s={quote(n)}">{html.escape(n)}'
                      f'{" (기본)" if n == self.spaces.default else ""} · {members.get(n, 0)}명 · 설정</a>'
-                     for n in self.spaces.names())
+                     for n in self.spaces.names() if n not in held)
         can_space = self.spaces.settings.spaces_dir is not None
         space_form = (f'<form method="post" action="/admin/space/add" class="form row2">'
                       f'<input type="hidden" name="csrf" value="{_csrf(sid)}">'
@@ -196,8 +340,9 @@ class AdminPage:
                 f'{self._flash(request.query_params)}'
                 f'<h2 class="sub">사람 {len(people)}</h2><div class="ulist">{"".join(map(row, people)) or "<p class=none>없어요</p>"}</div>'
                 f'<h2 class="sub">에이전트 계정 {len(agents)}</h2><div class="ulist">{"".join(map(row, agents)) or "<p class=none>없어요</p>"}</div>'
-                f'{add}<h2 class="sub">공간</h2><div class="box"><p class="tiny">공간마다 볼트·비밀 노트·수집 원본이 따로 있어요. '
-                f'회원은 자기 공간만 봐요. 공간을 누르면 민감정보 필터와 노트 작성 요령을 정해요.</p><div class="spaces" style="margin-top:10px">{sp}</div>{space_form}</div>')
+                f'{self._left_box(sid, sizes)}{add}<h2 class="sub">공간</h2><div class="box"><p class="tiny">공간마다 볼트·비밀 노트·수집 원본이 따로 있어요. '
+                f'회원은 자기 공간만 봐요. 공간을 누르면 민감정보 필터와 노트 작성 요령을 정해요.</p><div class="spaces" style="margin-top:10px">{sp}</div>{space_form}</div>'
+                '<script src="/notes/viewer.js" defer></script>')
         return self._page(request, user, "회원 관리", body)
 
     def _back(self, err: str = "", ok: str = "", u: str = "") -> RedirectResponse:
@@ -214,6 +359,8 @@ class AdminPage:
         if not choice or choice == self.spaces.default:
             return ""
         check_name(choice)
+        if choice in self.members.held_spaces():
+            raise ValueError("나간 회원의 공간이라 쓸 수 없습니다.")
         if not self.spaces.exists(choice):
             raise ValueError(f"없는 공간입니다: {choice}")
         return choice
@@ -308,6 +455,8 @@ class AdminPage:
         if not u:
             return self._page(request, me, "없는 회원", '<p class="empty">없는 회원이에요.</p><a href="/admin">목록으로</a>',
                               status=404)
+        if u.gone:
+            return RedirectResponse("/admin#left", status_code=303)
         t = self.acc.token_counts().get(u.username, {})
         hid = f'<input type="hidden" name="csrf" value="{_csrf(sid)}"><input type="hidden" name="u" value="{html.escape(u.username)}">'
         me_self = u.username == me.username
@@ -370,12 +519,17 @@ class AdminPage:
             danger = '<div class="box danger"><h3>끄기·삭제</h3><p class="tiny">자기 계정은 여기서 끄거나 지울 수 없어요.</p></div>'
         else:
             toggle = btn("enable", "다시 켜기", "pri") if u.disabled else btn("disable", "계정 끄기")
-            danger = (f'<div class="box danger"><h3>끄기·삭제</h3><p class="tiny">끄면 로그인·MCP·WebDAV가 모두 막혀요. '
-                      f'다시 켜면 예전 비밀번호 그대로 써요. 지워도 노트는 남아요.</p><div class="row2">{toggle}</div>'
+            what = ("" if not u.reviewer else
+                    f"<p class='tiny'>내보내면 바로 막히고, {KEEP_DAYS}일 동안은 되살릴 수 있어요. 그 뒤에는 "
+                    + ("비밀 노트와 넣은 원본까지 모두 지워져요.</p>" if self.members.notes_go(u)
+                       else "계정이 지워지고, 노트는 공간에 남아요.</p>"))
+            end = "내보내" if u.reviewer else "지우"
+            danger = (f'<div class="box danger"><h3>끄기·{"내보내기" if u.reviewer else "삭제"}</h3><p class="tiny">끄면 로그인·MCP·WebDAV가 모두 막혀요. '
+                      f'다시 켜면 예전 비밀번호 그대로 써요.{"" if u.reviewer else " 지워도 노트는 남아요."}</p><div class="row2">{toggle}</div>{what}'
                       f'<form method="post" action="/admin/user" class="form">{hid}<input type="hidden" name="action" value="delete">'
-                      f'<label for="cf">지우려면 아이디 <b>{html.escape(u.username)}</b>를 똑같이 적어 주세요</label>'
+                      f'<label for="cf">{end}려면 아이디 <b>{html.escape(u.username)}</b>를 똑같이 적어 주세요</label>'
                       f'<input id="cf" name="confirm" autocomplete="off" autocapitalize="off" required>'
-                      f'<div class="row2"><button class="gh">계정 삭제</button></div></form></div>')
+                      f'<div class="row2"><button class="gh red">{"내보내기" if u.reviewer else "계정 삭제"}</button></div></form></div>')
         body = (f'<a class="crumb" href="/admin">← 회원 관리</a>'
                 f'<div class="phead"><h1 class="title">{html.escape(u.username)}</h1>{self._pills(u, has_dav)}</div>'
                 f'{self._flash(request.query_params)}{info}{perms}{space}{pw}{mfa}{mcp}{dav}{conn}{danger}')
@@ -508,6 +662,8 @@ class AdminPage:
         u = self.acc.get_user(name)
         if not u:
             return self._back(err=f"없는 계정입니다: {name}")
+        if u.gone:
+            return self._back(err="나간 회원이에요. 먼저 되살려 주세요.")
         try:
             if action == "perms":
                 grade = str(form.get("grade", u.grade))
@@ -567,6 +723,9 @@ class AdminPage:
             if action == "delete":
                 if str(form.get("confirm", "")).strip() != name:
                     raise ValueError("확인용 아이디가 맞지 않아요.")
+                if u.reviewer:
+                    self.members.leave(name, self.r.push)
+                    return self._back(ok=f"내보냈어요: {name}. {KEEP_DAYS}일 동안은 되살릴 수 있어요.")
                 self.acc.delete_user(name)
                 return self._back(ok=f"계정을 지웠어요: {name}")
         except ValueError as e:
@@ -575,6 +734,8 @@ class AdminPage:
 
     def mount(self, server) -> None:
         server.custom_route("/admin", methods=["GET"], include_in_schema=False)(self.index)
+        server.custom_route("/admin/join", methods=["POST"], include_in_schema=False)(self.join)
+        server.custom_route("/admin/left", methods=["POST"], include_in_schema=False)(self.left)
         server.custom_route("/admin/user", methods=["GET", "POST"], include_in_schema=False)(self.user)
         server.custom_route("/admin/user/add", methods=["POST"], include_in_schema=False)(self.add_user)
         server.custom_route("/admin/usage", methods=["GET"], include_in_schema=False)(self.usage)

@@ -400,6 +400,7 @@ def loop_spaces(spaces, cfg: RemindConfig, every: float) -> None:
     store = open_store(cfg)
     print(f"일정 알림 시작: 웹 푸시, 알림함 {cfg.push_db}", flush=True)
     while True:
+        spaces.forget_gone()
         for name in spaces.names():
             try:
                 sent = run_once(spaces.vault(name, git=False, readonly=True), space_config(cfg, name, spaces.default), store, name)

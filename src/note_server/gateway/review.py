@@ -27,6 +27,7 @@ from ..core.vault import Agent, Vault
 from . import ask_view
 from .accounts import DEVICE_COOKIE, Accounts, User, client_ip
 from .logins import open_session
+from .members import Members
 from .links import note_url, ref_q, target
 from .obsidian_md import render as md_render
 
@@ -132,6 +133,7 @@ cursor:pointer;margin-top:4px}}.err{{color:var(--err);font-size:14px;margin:0 0 
 .or::before,.or::after{{content:"";flex:1;border-top:1px solid var(--line)}}
 button.pk{{background:transparent;color:var(--fg);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;gap:8px}}
 button.pk svg{{width:20px;height:20px}}button:disabled{{opacity:.6;cursor:wait}}
+.foot a{{color:var(--acc)}}
 .code{{font-size:22px;letter-spacing:.3em;text-align:center}}
 </style></head><body><main class="box"><div class="brand">{BRAND_ICON}<h1>NeuroNote</h1></div>
 <p class="sub">{sub}</p>{err}{form}<p class="foot">{foot}</p></main></body></html>"""
@@ -170,14 +172,16 @@ def totp_page(where: str, action: str, mfa: str, *, error: str = "", status: int
 
 
 def login_page(where: str, action: str, *, error: str = "", status: int = 200, next_: str = "",
-               passkey: str = "") -> HTMLResponse:
+               passkey: str = "", apply: bool = False) -> HTMLResponse:
     """사람 화면 공통 로그인 화면(노트 보기·승인·일정은 창구, 수집은 수집 컨테이너가 띄운다).
-    passkey는 패스키를 쓸 수 있는 공개 주소(origin). 비면 패스키 버튼을 그리지 않는다."""
+    passkey는 패스키를 쓸 수 있는 공개 주소(origin). 비면 패스키 버튼을 그리지 않는다.
+    apply는 가입 신청을 받는 중인지."""
     hidden = f'<input type="hidden" name="next" value="{html.escape(next_)}">' if next_ else ""
     form = f"""<form method="post" action="{action}">{hidden}
 <label for="u">아이디</label><input id="u" name="username" autocomplete="username" required autofocus>
 <label for="p">비밀번호</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-<button>로그인</button></form>{passkey_button(passkey, next_ or '/review')}"""
+<button>로그인</button></form>{passkey_button(passkey, next_ or '/review')}{
+    '<p class="foot">계정이 없으면 <a href="/join">가입 신청</a></p>' if apply else ""}"""
     return _auth_card("로그인", f"{where} · 로그인이 필요해요", error, form,
                       "노트 보기 · 승인 · 일정 · 수집이 같은 계정을 써요", status, script=bool(passkey))
 
@@ -214,12 +218,14 @@ class ReviewApp:
     def __init__(self, spaces: Spaces, accounts: Accounts, public_url: str):
         self.spaces = spaces
         self.accounts = accounts
+        self.members = Members(accounts, spaces)
         self.secure = public_url.startswith("https://")
         from .passkey import rp_of
 
         self.rp = rp_of(public_url)  # (rp_id, origin) 패스키를 쓸 수 있는 주소일 때만
         self.shell = None  # 노트 보기(Viewer)가 자기를 넣는다. 사람 화면이 모두 같은 틀을 쓴다.
         self.logins = None  # 새 기기·새 AI 앱 알림(LoginAlerts). mcp_app이 넣는다
+        self.joins = None  # 초대·가입 신청·나가기(JoinPage). mcp_app이 넣는다
         self.push = None  # 알림함(AlertsPage)이 넣는다. 화면 틀의 알림 배지에 쓴다.
 
     def ui(self, request: Request, user, title: str, main: str, *, tab: str, status: int = 200,
@@ -246,7 +252,7 @@ class ReviewApp:
             return RedirectResponse("/setup", status_code=303)
         nxt = next_ if next_ in NEXT_PAGES else "/review"
         return login_page(self._where(nxt), "/review/login", error=error, status=status, next_=nxt,
-                          passkey=self.rp[1] if self.rp else "")
+                          passkey=self.rp[1] if self.rp else "", apply=self.members.apply_on)
 
     @staticmethod
     def _where(nxt: str) -> str:
@@ -255,6 +261,9 @@ class ReviewApp:
 
     def start_session(self, request: Request, user: User, nxt: str) -> Response:
         """로그인 성공: 세션 쿠키(노트 보기·승인·일정·수집 공통)와 아는 기기 쿠키를 주고 nxt로 보낸다."""
+        if user.welcome:  # 새 회원의 첫 로그인
+            self.accounts.seen_welcome(user.username)
+            nxt = "/notes/welcome"
         return self.set_session(RedirectResponse(nxt, status_code=303), request, user)
 
     def set_session(self, r: Response, request: Request, user: User) -> Response:

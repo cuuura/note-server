@@ -310,6 +310,9 @@ def test_reminder_opens_read_only_space_with_inbox_left(vault_dir, tmp_path, mon
         def names(self):
             return ["main"]
 
+        def forget_gone(self):
+            pass
+
         def vault(self, name, **kw):
             return Vault(vault_dir, tmp_path / "i.db", **kw)
 

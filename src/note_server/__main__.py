@@ -71,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
 
         sp = Spaces(settings)
         while True:
+            sp.forget_gone()
             for name in sp.names():  # 새로 만든 공간도 다음 바퀴에 들어온다
                 try:
                     r = run(sp.vault(name), opts)

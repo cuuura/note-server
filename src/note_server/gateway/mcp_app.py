@@ -140,6 +140,10 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         from .admin_page import AdminPage
 
         AdminPage(review, settings.public_url).mount(server)
+        from .join_page import JoinPage
+
+        review.joins = JoinPage(review, settings.public_url)
+        review.joins.mount(server)
         Viewer(review).mount(server)
 
     def tool(kind: ToolAnnotations) -> Callable[[Callable[..., dict]], Callable[..., dict]]:

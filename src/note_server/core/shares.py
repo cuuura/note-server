@@ -158,6 +158,15 @@ class Shares:
                 self._save(links, self.people())
             return bool(gone)
 
+    def clear(self, by: str = "") -> int:
+        """회원이 나갈 때: 켜 둔 링크를 모두 끈다. by를 주면 그 회원이 켠 것만."""
+        with self._lock:
+            links = self.load()
+            keep = {t: e for t, e in links.items() if by and e.get("by") != by}
+            if len(keep) != len(links):
+                self._save(keep, self.people())
+            return len(links) - len(keep)
+
     def revoke_token(self, token: str) -> bool:
         with self._lock:
             links = self.load()

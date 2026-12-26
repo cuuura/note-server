@@ -140,19 +140,26 @@ class AlertsPage:
         """안 읽은 로그인 알림(새 기기·새 AI 앱). 맨 위에 보인다."""
         if not rows:
             return ""
+        def btns(a: dict) -> str:
+            if a["key"].split("|")[1] == "member":  # 관리자에게 온 가입 신청·삭제 예정
+                return ('<button class="pri" name="action" value="open">열기</button>'
+                        '<button class="gh" name="action" value="read">확인</button>')
+            return ('<button class="pri" name="action" value="read">내가 했어요</button>'
+                    '<button class="gh" name="action" value="notme">내가 아니에요</button>')
+
         cards = "".join(
             f'<div class="card alert unread"><div class="row"><b>{html.escape(a["title"])}</b>'
             f'<span class="pills"><span class="tiny">{_when(a["created"], now, self.tz)}</span></span></div>'
             f'<div class="sm">{html.escape(a["body"])}</div>'
             f'<form method="post" action="/alerts" class="acts"><input type="hidden" name="csrf" value="{csrf}">'
-            f'<input type="hidden" name="id" value="{a["id"]}">'
-            '<button class="pri" name="action" value="read">내가 했어요</button>'
-            '<button class="gh" name="action" value="notme">내가 아니에요</button></form></div>' for a in rows)
-        return f'<section class="ablk" id="logins"><h2>로그인 알림</h2>{cards}</section>'
+            f'<input type="hidden" name="id" value="{a["id"]}">{btns(a)}</form></div>' for a in rows)
+        return f'<section class="ablk" id="logins"><h2>로그인·회원 알림</h2>{cards}</section>'
 
     def _not_me(self, user, a: dict, sid: str) -> tuple[str, str]:
         """'내가 아니에요': 그 기기나 AI 앱을 바로 끊고 비밀번호 바꾸기로 보낸다."""
         _, kind, key = a["key"].split("|", 2)
+        if kind not in ("dev", "app"):
+            return "!로그인 알림이 아니에요.", ""
         acc = self.r.accounts
         if kind == "dev":
             if key == acc.device_key(sid):

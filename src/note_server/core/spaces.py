@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -59,6 +60,7 @@ class Spaces:
         self.settings = settings
         self.default = settings.default_space
         self._vaults: dict[str, Vault] = dict(vaults or {})
+        self._opened: dict[str, tuple[int, int] | None] = {}  # 볼트를 열 때의 색인 파일. 지운 공간을 다시 만들면 달라진다
         self._lock = threading.Lock()
 
     @classmethod
@@ -113,8 +115,9 @@ class Spaces:
         name = self.key(name)
         with self._lock:
             v = self._vaults.get(name)
-            if v is not None:
+            if v is not None and (name not in self._opened or self._opened[name] == self._index_id(name)):
                 return v
+            self._vaults.pop(name, None)  # 회원이 나가 지워진 공간(다른 컨테이너가 지운다)
             if not self.exists(name):
                 raise NoteError("no_space", f"공간 '{name}'이 없습니다. 관리자가 만들어야 합니다.")
             p = self.paths(name)
@@ -125,7 +128,47 @@ class Spaces:
             opts.update(kw)
             v = Vault(p.vault, p.index, **opts)
             self._vaults[name] = v
+            self._opened[name] = self._index_id(name)
             return v
+
+    def _index_id(self, name: str) -> tuple[int, int] | None:
+        try:
+            st = self.paths(name).index.stat()
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
+
+    def erase(self, name: str) -> None:
+        """나간 회원의 공간을 통째로 지운다. 되돌릴 수 없다. 볼트·비밀 노트·원본을 모두 쓸 수 있는 수집 컨테이너에서만 부른다.
+        중간에 멈추면 예외가 나고, 다시 부르면 이어서 지운다."""
+        check_name(name)
+        if name == self.default:
+            raise ValueError("기본 공간은 지우지 않습니다.")
+        p = self.paths(name)
+        if p.private is None or p.raw is None:
+            raise ValueError("비밀 노트와 원본 폴더가 있는 수집 서비스에서만 공간을 지웁니다.")
+        with self._lock:
+            self._vaults.pop(name, None)
+            self._opened.pop(name, None)
+        gone = p.vault.with_name(f".gone-{name}")  # 이름부터 바꿔 다른 컨테이너의 공간 목록에서 먼저 뺀다
+        if p.vault.exists():
+            p.vault.rename(gone)
+        for d in (p.private, p.raw, p.index.parent, gone):
+            if d.exists():
+                shutil.rmtree(d)
+
+    def forget_gone(self) -> None:
+        """이 컨테이너의 색인·기록 가운데 볼트가 지워진 공간의 것을 지운다(점검·알림 컨테이너가 매 바퀴)."""
+        root, spaces_dir = self.settings.index_path.parent / "spaces", self.settings.spaces_dir
+        if spaces_dir is None or not spaces_dir.is_dir() or not root.is_dir():
+            return
+        live = set(self.names())
+        for d in root.iterdir():
+            if d.is_dir() and d.name not in live:
+                with self._lock:
+                    self._vaults.pop(d.name, None)
+                    self._opened.pop(d.name, None)
+                shutil.rmtree(d, ignore_errors=True)
 
     def create(self, name: str) -> SpacePaths:
         """새 공간: 볼트 폴더 뼈대와 git 저장소를 만든다(deploy/init-vault.sh와 같음)."""

@@ -93,7 +93,7 @@ def test_temporary_password_must_be_replaced(web):
     assert send(NEW, "x").status_code == 400 and send(pw, pw).status_code == 400 and send("short", "short").status_code == 400
     assert send(NEW, NEW, "bogus").status_code == 401
     ok = send(NEW, NEW)
-    assert ok.status_code == 303 and ok.headers["location"] == "/notes" and _in(c)
+    assert ok.status_code == 303 and ok.headers["location"] == "/notes/welcome" and _in(c)  # 새 회원은 AI 앱 연결 안내부터
     assert not acc.get_user("mom").must_change and send(NEW + "2", NEW + "2").status_code == 401  # 표는 한 번만
     # 관리자가 남의 비밀번호를 다시 정하면 또 임시, 에이전트 계정은 웹에 못 들어오므로 임시로 두지 않는다
     admin.post("/admin/user", data={"csrf": tok, "u": "mom", "action": "password"})

@@ -49,6 +49,7 @@ from ..core.spaces import SpacePaths, Spaces
 from ..core.usage import save_raw
 from ..core.vault import Vault
 from ..gateway.accounts import Accounts
+from ..gateway.members import Members, erase_at
 from ..gateway.review import login_page
 from ..gateway.viewer import CSS as VIEW_CSS
 from ..gateway.viewer import I_CAL, I_CHECK, I_FOLDER, I_GRAPH, I_PLUS, I_SEARCH, ICON
@@ -198,6 +199,8 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         self._submit_lock = threading.Lock()
         self._queue_on = False  # 일꾼이 돌 때만 대기열에 넣는다(아니면 그 자리에서 처리)
         self._queue_kick = threading.Event()
+        self.gone = threading.Event()  # 나간 회원의 공간을 지우기 전에 켠다. 일꾼이 하던 일을 마치고 멈춘다
+        self._workers: list[threading.Thread] = []
         self._held_lock = threading.Lock()
         self._share_last: dict[str, str] = {}  # 계정마다 마지막 공유가 서버에 어떻게 왔는지(메모리에만)
         self._queue_now = ""  # 지금 처리 중인 것
@@ -271,7 +274,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         if not self.accounts.has_users():  # 새로 설치한 서버: 창구의 첫 관리자 만들기로
             return RedirectResponse("/setup", status_code=303)
         return login_page("새로 넣기(수집)", "/collect/login", error=error, status=status, next_="/collect",
-                          passkey=self.pk_origin)
+                          passkey=self.pk_origin, apply=Members(self.accounts, Spaces(self.settings)).apply_on)
 
     def _desk_csrf(self, request: Request) -> str:
         return _csrf(_sid(self.accounts, request))
@@ -679,7 +682,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
 
         def loop():
             measured = None
-            while True:
+            while not self.gone.is_set():
                 try:
                     self._held_purge()
                     self.queue_run()
@@ -695,6 +698,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 self._queue_kick.clear()
 
         t = threading.Thread(target=loop, name=f"note-queue-{self.space}", daemon=True)
+        self._workers.append(t)
         t.start()
         return t
 
@@ -1140,7 +1144,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
 
     def start_stt(self, every: float = 120):
         def loop():
-            while True:
+            while not self.gone.is_set():
                 try:
                     n = self.stt_run()
                     if n:
@@ -1151,6 +1155,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 self._stt_kick.clear()
 
         t = threading.Thread(target=loop, name=f"note-stt-{self.space}", daemon=True)
+        self._workers.append(t)
         t.start()
         return t
 
@@ -1478,12 +1483,23 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         return done
 
     def start_worker(self):
-        return self.queue.worker(self.handle_import)
+        t = self.queue.worker(self.handle_import, self.gone)
+        self._workers.append(t)
+        return t
+
+    def close(self, wait: float = 20) -> bool:
+        """일꾼을 모두 멈춘다. 아직 하던 일이 끝나지 않았으면 False(조금 뒤 다시 부른다)."""
+        self.gone.set()
+        for k in (self._queue_kick, self._stt_kick, self._check_kick, self.queue._wake):
+            k.set()
+        until = time.monotonic() + wait
+        for t in self._workers:
+            t.join(max(0, until - time.monotonic()))
+        return not any(t.is_alive() for t in self._workers)
 
     def start_maintenance(self, every: float = 1800):
         """예전 노트 한 번 정리, 이후 PC(로컬 AI)가 켜져 있을 때마다 사전 재검사."""
         import threading
-        import time
 
         def loop():
             try:
@@ -1502,7 +1518,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                     print(f"예전 핵심 로직 다시 나눔: {r}", flush=True)
             except Exception as e:  # noqa: BLE001
                 print(f"핵심 로직 다시 나누기 오류: {type(e).__name__}: {e}", flush=True)
-            while every > 0:
+            while every > 0 and not self.gone.is_set():
                 try:
                     n = self.flow.relink_moved()
                     if n:
@@ -1527,9 +1543,10 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                         print(f"AI 검사 실패했던 수집물 다시 검사: {n}건", flush=True)
                 except Exception as e:  # noqa: BLE001
                     print(f"수집물 AI 재검토 오류: {type(e).__name__}: {e}", flush=True)
-                time.sleep(every)
+                self.gone.wait(every)
 
         t = threading.Thread(target=loop, name=f"note-secrets-{self.space}", daemon=True)
+        self._workers.append(t)
         t.start()
         return t
 
@@ -1546,19 +1563,18 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                      body=f"노트 {notes}개에 있던 값을 비밀 노트로 옮겼어요.", url="/alerts#masked", status="sent")
 
     def start_sweep(self, every: float = 120):
-        import time
-
         def loop():
-            while True:
+            while not self.gone.is_set():
                 try:
                     n = self.sweep.run()
                     if n:
                         print(f"노트에서 비밀값 가림: {n}개", flush=True)
                 except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
                     print(f"비밀값 찾기 오류: {type(e).__name__}: {e}", flush=True)
-                time.sleep(every)
+                self.gone.wait(every)
 
         t = threading.Thread(target=loop, name=f"note-sweep-{self.space}", daemon=True)
+        self._workers.append(t)
         t.start()
         return t
 
@@ -1691,6 +1707,43 @@ class IntakeRouter:
                 self.space_app(name)
             except (NoteError, ValueError, OSError) as e:
                 print(f"공간 {name} 수집 준비 실패: {e}", flush=True)
+
+        def loop():
+            while True:
+                try:
+                    self.sweep_left()
+                except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
+                    print(f"나간 회원 정리 오류: {type(e).__name__}: {e}", flush=True)
+                time.sleep(60)
+
+        threading.Thread(target=loop, name="note-left", daemon=True).start()
+
+    def sweep_left(self, now: float | None = None) -> int:
+        """나간 회원: 지우기 사흘 전에 관리자에게 알리고, 보관 기간이 지나면 노트·비밀 노트·원본까지 지운다."""
+        from ..gateway.logins import LoginAlerts
+        from ..push import PushStore
+
+        s = self.settings
+        members = Members(self.accounts, self.spaces)
+        push = PushStore(s.push_path, s.public_url)
+
+        def warn(u) -> None:
+            d = datetime.fromtimestamp(erase_at(u), ZoneInfo(s.tz))
+            what = "노트가 모두 지워져요" if members.notes_go(u) else "계정이 지워져요"
+            LoginAlerts(push, s.default_space, s.tz).admins(
+                self.accounts, u.username, f"나간 회원 {u.username}의 {what}",
+                f"{d.month}월 {d.day}일에 지워요. 그전에는 회원 관리에서 되살릴 수 있어요.", "/admin#left")
+
+        return members.sweep(self._close_space, push, warn, now)
+
+    def _close_space(self, name: str) -> bool:
+        with self._lock:
+            app = self._apps.get(name)
+        if app is not None and not app.close():
+            return False
+        with self._lock:
+            self._apps.pop(name, None)
+        return True
 
     def _route(self, handler: str):
         async def endpoint(request: Request) -> Response:
