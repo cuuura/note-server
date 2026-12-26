@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -50,11 +50,11 @@ def test_daily_digest_contents_and_window():
     a = plan(tasks, at(2026, 12, 10, 8, 31), cfg())
     daily = [x for x in a if x.key == "daily|2026-12-10"][0]
     assert "12월 10일(목)" in daily.text
-    assert "기한 지남 1건\n- (기한 12/8) 늦은 일" in daily.text
+    assert "기한 지남: 늦은 일 (기한 12/8)" in daily.text
     assert "오늘 일정 2건\n- 긴 작업\n- 14:00 A사 점검" in daily.text
-    assert "오늘 기한 1건\n- B사 견적" in daily.text
+    assert "오늘 기한: B사 견적" in daily.text
     assert "보류" not in daily.text and "끝난 일" not in daily.text
-    assert daily.title == "📅 12월 10일(목) 일정" and daily.url == "/schedule?view=day&d=2026-12-10"
+    assert daily.title == "12월 10일(목) 업무 4건" and daily.url == "/schedule?view=day&d=2026-12-10"
     assert "확인할 자료" not in daily.text
     only = plan([], at(2026, 12, 10, 8, 31), cfg(), 2)[0]
     assert only.body == "확인할 자료 2건" and only.url == "/alerts"
@@ -63,6 +63,77 @@ def test_daily_digest_contents_and_window():
     # 제목 끄기
     off = [x for x in plan(tasks, at(2026, 12, 10, 8, 31), cfg(titles=False)) if x.key.startswith("daily")][0]
     assert "A사" not in off.text and "기한 지남 1건, 오늘 일정 2건, 오늘 기한 1건" in off.text
+
+
+HOL = {date(2027, 1, 1): "신정"}
+
+
+def test_daily_digest_groups_work_and_personal_in_order():
+    def P(title, **pr):
+        return task_from_props(f"50-schedule/{title}.md", title, pr, TZ, personal=True)
+
+    late = task_from_props("50-schedule/늦은 일.md", "늦은 일", {"due": "2026-12-28"}, TZ, postponed=2)
+    tasks = [T("장애", form="issue"), T("언젠가", state="todo", date=None), T("진행", due="2027-01-20", state="doing"),
+             T("신정 기한", due="2027-01-01"), T("월요일 기한", due="2027-01-04"), late, P("저녁 약속", date="2026-12-31T18:30"),
+             P("집세", due="2027-01-01")]
+    tasks = [t for t in tasks if t]
+    a = plan(tasks, at(2026, 12, 31, 8, 31), cfg(), holidays=HOL)[0]
+    assert a.title == "12월 31일(목) 업무 4건 · 개인 1건"
+    assert a.body == ("[업무]\n기한 지남: 늦은 일 (기한 12/28, 2번 미룸)\n오늘이 마지막 근무일: 신정 기한 (기한 1/1)\n"
+                      "진행 중: 진행 (기한 1/20)\n날짜 없는 요청·장애: 장애\n\n[개인]\n오늘 일정: 18:30 저녁 약속")
+    # 공휴일: 개인만. 업무는 그날 날짜가 잡힌 것만
+    a = plan(tasks, at(2027, 1, 1, 8, 31), cfg(), holidays=HOL)[0]
+    assert a.title == "1월 1일(금) 신정 · 개인 1건" and a.body == "[개인]\n오늘 기한: 집세" and "area=" in a.url
+    a = plan([*tasks, T("서버 작업", date="2027-01-01T10:00")], at(2027, 1, 1, 8, 31), cfg(), holidays=HOL)[0]
+    assert "[업무]\n오늘 일정: 10:00 서버 작업" in a.body and "area=" not in a.url and "늦은 일" not in a.body
+    # 쉬는 날에 알릴 것이 없으면 보내지 않는다
+    assert plan([late], at(2027, 1, 2, 8, 31), cfg(), 3, HOL) == []
+
+
+def test_due_alert_moves_to_last_workday():
+    work = [T("보고서", due="2027-01-04")]  # 월요일 기한 → 전날은 일요일, 금요일은 신정
+    assert keys(plan(work, at(2026, 12, 31, 18, 1), cfg(), holidays=HOL)) == ["due"]
+    for now in (at(2026, 12, 31, 17, 59), at(2027, 1, 1, 9), at(2027, 1, 3, 18, 1), at(2027, 1, 4, 0, 1)):
+        assert "due" not in keys(plan(work, now, cfg(), holidays=HOL)), now
+    mine = [task_from_props("a.md", "a", {"due": "2027-01-04"}, TZ, personal=True)]
+    assert "due" in keys(plan(mine, at(2027, 1, 3, 18, 1), cfg(), holidays=HOL))
+    asked = [T("보고서", due="2027-01-04", remind="1d")]
+    assert "due" in keys(plan(asked, at(2027, 1, 3, 18, 1), cfg(), holidays=HOL))
+
+
+def test_postponed_count_and_day_page(vault, full, tmp_path):
+    from note_server.core.daylist import postponed_count
+
+    log = ("- 2026-12-25 17:46 a: due: 2026-12-23 → 2027-01-01; 미룸\n- 2026-12-26 09:00 a: due: 2027-01-01 → 2026-12-30\n"
+           "- 2026-12-27 09:00 a: date: 2026-12-30T10:00 → 2026-12-31T10:00, due: 2026-12-30 → 2026-12-31\n"
+           "- 2026-12-27 10:00 a: state: todo → doing")
+    assert postponed_count(log) == 2
+    today = vault._now().date()
+    props = {"늦은 일": {"due": (today - timedelta(days=3)).isoformat()}, "오늘 일": {"due": today.isoformat()},
+             "진행 일": {"due": (today + timedelta(days=40)).isoformat(), "state": "doing"},
+             "먼 일": {"due": (today + timedelta(days=40)).isoformat()}, "언젠가": {}}
+    for t, pr in props.items():
+        vault.create(full, type="task", title=t, properties=pr, sections={"내용": "x"})
+    for _ in range(2):
+        vault.postpone_task(full, task="진행 일", days=7)
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/schedule"})
+    page = c.get("/schedule?view=day").text
+    body = page.split('class="daylist"', 1)[1]
+    order = [body.index(x) for x in ("기한 지남", "늦은 일", "오늘 기한", "오늘 일", "진행 일", "날짜 없는 할 일 1건")]
+    assert order == sorted(order) and "먼 일" not in body and "2번 미룸" in body
+    assert 'class="dfilt"' in page and "+ 일정" in page
+    # 다른 날에는 그날 일정만
+    far = c.get("/schedule", params={"view": "day", "d": (today + timedelta(days=40)).isoformat()}).text
+    day = far.split('class="daylist"', 1)[1]
+    assert "먼 일" in day and "늦은 일" not in day
+
+
+def test_push_body_fits_in_one_record():
+    from note_server.reminder import Alert, _message
+
+    m = _message(Alert("daily|x", "제목", "가" * 3000))
+    assert len(m["body"].encode()) < 2900 and m["body"].endswith("…")
 
 
 def test_start_and_due_alerts():
