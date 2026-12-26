@@ -313,7 +313,8 @@ def by_meaning(q: str) -> bool:
 
 def start(folder: Path, each: Callable[[], Iterable[Meaning]], every: float = 10.0) -> threading.Thread | None:
     """모델을 읽고, each()가 주는 공간들의 바뀐 노트를 계속 계산하는 스레드. 모델 파일이 없으면 켜지 않는다."""
-    if not (folder / "model_int8.onnx").is_file():
+    if not os.access(folder / "model_int8.onnx", os.R_OK):  # is_file()은 폴더를 못 열면 오류를 내 창구까지 멈춘다
+        print(f"뜻으로 찾기를 켜지 않습니다: {folder}의 모델을 읽을 수 없습니다.", flush=True)
         return None
 
     def work() -> None:
