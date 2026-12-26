@@ -487,7 +487,7 @@ def test_ignore_excluded_value(vault, tmp_path):
     app, _ = _app(vault, tmp_path)
     c = _client(app)
     _, _, csrf = _edit(c)
-    _excluded(app, "portal1", "총무처2")
+    _excluded(app, "portal1", "행정실7")
     assert "확인할 값 2개" in c.get("/collect/secret").text
     r = _act(c, csrf, "ignore", "portal1")
     assert r.status_code == 303 and "ignored=1" in r.headers["location"]
@@ -507,15 +507,15 @@ def test_unexclude_into_new_note(vault, tmp_path):
     app, _ = _app(vault, tmp_path)
     c = _client(app)
     _, _, csrf = _edit(c)
-    _excluded(app, "총무처2")
+    _excluded(app, "행정실7")
     # 이름이 비었거나 값이 들었거나 이미 있으면 거부하고, 값은 제외 목록에 그대로 둔다
-    for bad in ("", "총무처2 PC", NOTE):
-        assert _act(c, csrf, "unexclude", "총무처2", kind="account", into="+new", new=bad).status_code == 400
-        assert "총무처2" in app.private.excluded()
-    assert _act(c, csrf, "unexclude", "총무처2", kind="account", into="미분류").status_code == 400
-    r = _act(c, csrf, "unexclude", "총무처2", kind="account", into="+new", new="A사 원격 PC")
+    for bad in ("", "행정실7 PC", NOTE):
+        assert _act(c, csrf, "unexclude", "행정실7", kind="account", into="+new", new=bad).status_code == 400
+        assert "행정실7" in app.private.excluded()
+    assert _act(c, csrf, "unexclude", "행정실7", kind="account", into="미분류").status_code == 400
+    r = _act(c, csrf, "unexclude", "행정실7", kind="account", into="+new", new="A사 원격 PC")
     assert r.status_code == 303, r.text
-    assert app.private.find("총무처2") == "A사 원격 PC" and "총무처2" not in app.private.excluded()
+    assert app.private.find("행정실7") == "A사 원격 PC" and "행정실7" not in app.private.excluded()
 
 
 def test_unexclude_hides_value_already_in_notes(vault, tmp_path):
@@ -524,8 +524,8 @@ def test_unexclude_hides_value_already_in_notes(vault, tmp_path):
     _, _, csrf = _edit(c)
     p = vault.root / "00-inbox" / "a.md"
     p.parent.mkdir(exist_ok=True)
-    p.write_text("---\ntype: inbox\nstatus: done\n---\n\n| ID | 총무처2 |\n| --- | --- |\n| PW | x |\n", encoding="utf-8")
-    _excluded(app, "총무처2")
-    assert app.sweep.run(ai=False) == 0 and "총무처2" in p.read_text(encoding="utf-8")
-    assert _act(c, csrf, "unexclude", "총무처2", kind="account", into=NOTE).status_code == 303
+    p.write_text("---\ntype: inbox\nstatus: done\n---\n\n| ID | 행정실7 |\n| --- | --- |\n| PW | x |\n", encoding="utf-8")
+    _excluded(app, "행정실7")
+    assert app.sweep.run(ai=False) == 0 and "행정실7" in p.read_text(encoding="utf-8")
+    assert _act(c, csrf, "unexclude", "행정실7", kind="account", into=NOTE).status_code == 303
     assert app.sweep.run(ai=False) == 1 and f"[[{NOTE}|🔒계정 1]]" in p.read_text(encoding="utf-8")

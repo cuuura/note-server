@@ -123,7 +123,7 @@ def _pick(cell: tuple[int, str], kind: str, sure: bool) -> Iterator[Span]:
             yield s
 
 
-# "ID: 총무처2"처럼 줄에 이름 하나만 적힌 한글 계정. 숫자가 섞였거나 바로 옆 줄이 비밀번호일 때만
+# "ID: 행정실7"처럼 줄에 이름 하나만 적힌 한글 계정. 숫자가 섞였거나 바로 옆 줄이 비밀번호일 때만
 _KO_ACCOUNT = re.compile(r"(?im)^[ \t>*•-]*(?:접속\s*|로그인\s*)?(?:ID|아이디|계정\s*명?|계정\s*ID)\s*[:：=]\s*"
                          r"(?=[^\n]*[가-힣])([가-힣A-Za-z0-9_]{2,20})[ \t]*$")
 _PW_LINE = re.compile(r"(?i)^[ \t>*•-]*(?:접속\s*|로그인\s*)?(?:pw|pwd|password|비번|비밀번호|패스워드|암호)\s*[:：=]")

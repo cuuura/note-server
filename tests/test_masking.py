@@ -74,9 +74,9 @@ def test_masker_add_respects_word_boundaries():
 def test_masked_links_and_prose_are_not_passwords():
     # 이미 비밀 노트 링크로 가린 값, 설명 문장은 비밀번호가 아니다
     # (한글 계정 이름은 2026-12-26부터 계정으로 가린다)
-    assert kinds("- ID: 총무처2\n- PW: [[원격 PC 접속정보|<PASSWORD-1>]]") == ["account"]
+    assert kinds("- ID: 행정실7\n- PW: [[원격 PC 접속정보|<PASSWORD-1>]]") == ["account"]
     assert kinds("비밀번호: [[원격 PC 접속정보|<PASSWORD-1>]]") == []
-    assert kinds("ID/PW: 총무처2 / [[원격 PC 접속정보|<PASSWORD-1>]]") == []
+    assert kinds("ID/PW: 행정실7 / [[원격 PC 접속정보|<PASSWORD-1>]]") == []
     assert kinds("비밀번호는 비밀 노트 참고") == []
     assert kinds("PW: 별도 보관") == []
     assert kinds("ID/PW: <ACCOUNT-1> / x1234") == ["password"]
