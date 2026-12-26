@@ -104,3 +104,17 @@ def test_model_process_death_keeps_letter_search(notes, tmp_path):
     notes.meaning.embed = dead
     assert titles(notes, "빌드") == ["빌드 절차"]
     assert notes.meaning.embed is None and notes.search("배관 고친 돈")["count"] == 0
+
+
+def test_unreadable_model_does_not_stop_server(tmp_path, monkeypatch):
+    """폴더 권한이 막히면 is_file()은 오류를 낸다. 그래도 창구는 떠야 한다(2026-12-26 장애)."""
+    from pathlib import Path
+
+    from note_server.core import semantic
+
+    def denied(self, **kw):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "stat", denied)
+    monkeypatch.setattr(semantic.os, "access", lambda *a: False)
+    assert semantic.start(tmp_path, lambda: []) is None
