@@ -17,6 +17,7 @@ from ..core.schedule import parse_when
 STATES = {"todo": "할 일", "doing": "진행 중", "hold": "보류", "done": "끝남"}
 ORDER = (progress.SECTION, "다음 할 일", "요청 내용", "원인", "완료 조건")
 LOG = "진행 기록"
+SHOWN = 10  # 앞뒤 일의 경과는 이만큼만 펴 두고 나머지는 접는다
 SLOT = "nn-progress-slot"  # 본문을 그린 뒤 경과 목록으로 바꿀 자리
 _WEEK = "월화수목금토일"
 _LOG_LINE = re.compile(r"^- (\d{4}-\d\d-\d\d) (\d\d:\d\d) ([^:\n]{1,80}?): (.*)$")
@@ -36,7 +37,12 @@ CSS = """
 .wadd summary::-webkit-details-marker{display:none}.wadd form{display:flex;flex-direction:column;gap:8px;margin:8px 0 4px}
 .wadd textarea{width:100%;box-sizing:border-box;font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg)}
 .wadd button{align-self:flex-end;cursor:pointer;font:inherit}
-@media(max-width:600px){.wcard{padding:16px}.body .tl>li{grid-template-columns:66px minmax(0,1fr);gap:10px}
+.chain{margin:14px 0 0;padding:12px 0 0;border-top:1px solid var(--line);font-size:14px;line-height:1.5;display:flex;flex-direction:column;gap:8px}
+.wcard.only .chain{margin:0;padding:0;border:0}
+.chain .ln{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;color:var(--fg)}.chain .k{color:var(--mut)}.chain .st{white-space:nowrap}
+.tls{margin-top:12px}.tls>.sep{font-size:14px;color:var(--mut);border-top:1px solid var(--line);margin:6px 0 0;padding:14px 0 0}
+.tls>.sep:first-child{border:0;margin:0;padding:0}.tls .old summary{font-size:14px;color:var(--acc);cursor:pointer;margin:0 0 12px}
+@media(max-width:600px){.chain .ln{grid-template-columns:48px minmax(0,1fr)}.chain .st{grid-column:2}.wcard{padding:16px}.body .tl>li{grid-template-columns:66px minmax(0,1fr);gap:10px}
 .wst{display:grid;grid-template-columns:repeat(4,1fr);width:100%}.wst button{padding:9px 4px}}
 """
 
@@ -99,8 +105,32 @@ def say_change(text: str, names: dict[str, str], values: dict[str, dict]) -> str
     return "; ".join(out)
 
 
+def _state(props: dict[str, Any]) -> str:
+    """'12월 23일 끝남' 또는 '할 일 · 기한 12월 28일(월)'."""
+    state = str(props.get("state") or "todo")
+    if state == "done":
+        day = day_ko(str(props["completed"])[:10]).split("(")[0] + " " if props.get("completed") else ""
+        return f"{day}끝남"
+    return STATES.get(state, state) + (f" · 기한 {day_ko(props['due'])}" if props.get("due") else "")
+
+
+def links(chain: dict[str, list[dict]], url: Callable[[str], str]) -> str:
+    """카드 아래 '앞선 일'·'다음 일' 줄."""
+    rows = "".join(
+        f'<a class="ln" href="{url(x["path"])}"><span class="k">{label}</span><span>'
+        + (f'<span class="k">#{x["number"]}</span> ' if x["number"] else "")
+        + f'{html.escape(x["title"])}</span><span class="k st">{html.escape(_state(x))}</span></a>'
+        for label, key in (("앞선 일", "prev"), ("다음 일", "next")) for x in chain[key])
+    return f'<div class="chain">{rows}</div>' if rows else ""
+
+
+def _entries(body: str) -> list[progress.Entry] | None:
+    sec = Note.parse(body).section(progress.SECTION)
+    return progress.parse(sec.content) if sec else []
+
+
 def card(props: dict[str, Any], entries: list[progress.Entry] | None, ref: str, csrf: str,
-         render: Callable[[str], str]) -> str:
+         render: Callable[[str], str], chain: dict[str, list[dict]], url: Callable[[str], str]) -> str:
     state = str(props.get("state") or "todo")
     buttons = "".join(
         f'<button name="state" value="{k}"{" class=on aria-current=true disabled" if k == state else ""}>{v}</button>'
@@ -108,26 +138,53 @@ def card(props: dict[str, Any], entries: list[progress.Entry] | None, ref: str, 
     facts = "".join(f"<span>{label} <b>{html.escape(v)}</b></span>" for label, v in (
         ("기한" if props.get("due") else "날짜", day_ko(props.get("due") or props.get("date")) if props.get("due") or props.get("date") else ""),
         ("담당", re.sub(r"[\[\]]", "", str(props.get("owner") or "")))) if v)
-    e = progress.last(entries)
+    e, label = progress.last(entries), "마지막 경과"
+    if not e and entries == []:  # 막 이어받은 일이면 앞선 일이 어디까지 됐는지
+        e, label = next((x for p in chain["prev"] if (x := progress.last(_entries(p["body"])))), None), "앞선 일의 마지막 경과"
     if e:
-        now = f'<h2>마지막 경과{" · " + html.escape(e.when) if e.when else ""}</h2><div class="now">{render(e.text)}</div>'
+        now = f'<h2>{label}{" · " + html.escape(e.when) if e.when else ""}</h2><div class="now">{render(e.text)}</div>'
     else:
         now = '<div class="now none">아직 적힌 경과가 없어요.</div>'
     return (f'<section class="wcard" aria-label="지금 상태"><div class="wtop"><form class="wst" method="post" action="/notes/progress">'
             f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="n" value="{html.escape(ref)}">{buttons}</form>'
-            f'{facts}</div>{now}</section>')
+            f'{facts}</div>{now}{links(chain, url)}</section>')
 
 
 def timeline(entries: list[progress.Entry], ref: str, csrf: str, render: Callable[[str], str],
-             who: Callable[[str], str], source: Callable[[int], str]) -> str:
+             who: Callable[[str], str], source: Callable[[int], str], props: dict[str, Any],
+             chain: dict[str, list[dict]], url: Callable[[str], str]) -> str:
+    """이 일의 경과에 앞뒤 일의 경과를 이어 붙인다. 최근 것이 위라서 다음 일이 먼저, 앞선 일이 나중이다."""
+    def part(label: str, x: dict) -> str:
+        found = _entries(x["body"])
+        if found is None:
+            inner = f'<div class="x">{render(Note.parse(x["body"]).section(progress.SECTION).content)}</div>'
+        else:
+            inner = _items(found, render, who, source, SHOWN) or '<p class="empty">아직 적힌 경과가 없어요.</p>'
+        no = f"#{x['number']}" if x["number"] else html.escape(x["title"])
+        return f'<div class="sep">{label} <a href="{url(x["path"])}">{no}</a> · {html.escape(_state(x))}</div>{inner}'
+
+    own = _items(entries, render, who, source) or ('<p class="empty">이 일에는 아직 적힌 경과가 없어요.</p>'
+                                                   if chain["prev"] or chain["next"] else '<p class="empty">아직 없어요.</p>')
+    body = "".join(part("다음 일", x) for x in reversed(chain["next"]))
+    body += (f'<div class="sep">이 일 · {html.escape(_state(props))}</div>' if body else "") + own
+    body += "".join(part("앞선 일", x) for x in chain["prev"])
+    return ('<details class="wadd"><summary>직접 적기</summary><form method="post" action="/notes/progress">'
+            f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="n" value="{html.escape(ref)}">'
+            '<textarea name="memo" rows="3" maxlength="2000" required aria-label="경과"></textarea>'
+            f'<button class="pri">남기기</button></form></details><div class="tls">{body}</div>')
+
+
+def _items(entries: list[progress.Entry], render: Callable[[str], str], who: Callable[[str], str],
+           source: Callable[[int], str], shown: int = 0) -> str:
+    """경과 목록. shown을 주면 그보다 오래된 것은 접어 둔다."""
     items = []
     for e in entries:
         links = ", ".join(x for x in map(source, e.sources) if x)
         by = " · ".join(x for x in (html.escape(who(e.who)) if e.who else "", f"{links}에서" if links else "") if x)
         items.append(f'<li><span class="d">{html.escape(e.when)}</span><div class="x">{render(e.text)}'
                      + (f"<small>{by}</small>" if by else "") + "</div></li>")
-    return ('<details class="wadd"><summary>직접 적기</summary><form method="post" action="/notes/progress">'
-            f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="n" value="{html.escape(ref)}">'
-            '<textarea name="memo" rows="3" maxlength="2000" required aria-label="경과"></textarea>'
-            '<button class="pri">남기기</button></form></details>'
-            + (f'<ul class="tl">{"".join(items)}</ul>' if items else '<p class="empty">아직 없어요.</p>'))
+    if not items:
+        return ""
+    head, rest = (items[:shown], items[shown:]) if shown and len(items) > shown + 2 else (items, [])
+    return f'<ul class="tl">{"".join(head)}</ul>' + (
+        f'<details class="old"><summary>이전 경과 {len(rest)}개 더 보기</summary><ul class="tl">{"".join(rest)}</ul></details>' if rest else "")

@@ -31,7 +31,7 @@ from .numbers import is_key, number_ref, numbered, read_number, title_key, with_
 from .reviews import REVIEW_DIR, Entry, ReviewLog, close, cut_section, parse_section, pending, reply_text
 from .reviews import SECTION as REVIEW_SECTION
 from .risky import risky_commands
-from .sametask import OpenTask, cause_hint, same_task_hint
+from .sametask import RECENT_DONE_DAYS, OpenTask, cause_hint, same_task_hint
 from .proposals import PROPOSAL_DIR, Proposal, ProposalStore
 from .area_requests import RequestStore
 from .areas import PERSONAL, AreaSettings, AreaView
@@ -117,7 +117,8 @@ def _parse(data: bytes, rel: str) -> Note:
         raise NoteError("broken_note", f"노트 형식이 깨져 읽을 수 없습니다: {rel}", details={"reason": str(e)[:200]}) from e
 
 
-TASK_EXTRA = ("area", "priority", "category", "related", "links", "internal_due", "condition", "done_check", "due_basis",
+MAX_CHAIN = 10  # 한 화면에 이어 보일 앞뒤 일의 수
+TASK_EXTRA = ("area", "priority", "category", "related", "follows", "links", "internal_due", "condition", "done_check", "due_basis",
               "estimated", "project", "customer", "form")
 
 
@@ -1372,6 +1373,16 @@ class Vault:
             out["area"] = view.path_of(a)
             if view.source_of(rel) in ("project", "customer"):
                 out["area_from"] = view.source_of(rel)
+        if note.properties.get("type") == "task":
+            links = []
+            for key, label in (("prev", "앞선 일"), ("next", "다음 일")):
+                for x in self.chain(rel)[key]:
+                    sec = Note.parse(x["body"]).section(progress.SECTION)
+                    e = progress.last(progress.parse(sec.content)) if sec else None
+                    links.append({"relation": label, "number": x["number"], "title": x["title"], "state": x["state"],
+                                  "due": x["due"], **({"last": f"{e.when}: {e.text}".removeprefix(": ")} if e else {})})
+            if links:
+                out["chain"] = links
         props = self.proposals.for_note(rel)
         if props:
             out["proposals"] = [p.summary() for p in props]
@@ -1440,7 +1451,8 @@ class Vault:
                 d["review_comments"] = waiting[h.path]
             results.append(d)
         out: dict[str, Any] = {"ok": True, "count": len(hits), "results": results}
-        if len(hits) >= 2 and hits[0].score > 0 and hits[1].score >= hits[0].score * 0.8:
+        live = [h for h in hits if h.status != "outdated"]  # 지난 내용은 뒤에 있고, 고를 후보로 치지 않는다
+        if len(live) >= 2 and live[0].score > 0 and live[1].score >= live[0].score * 0.8:
             out["ambiguous"] = True
             out["hint"] = "후보가 비슷합니다. 추측하지 말고 사용자에게 어느 것인지 물어보세요."
         if not hits:
@@ -1491,6 +1503,8 @@ class Vault:
                             fix=f"작업 경과는 {RETIRED[type]}(요청·장애)의 '경과'에 적으세요. create_task(form=\"issue\")나 update_task를 쓰세요.")
         with self._write_lock():
             self.index.sync()
+            if type == "task" and (properties or {}).get("follows"):
+                properties = {**properties, "follows": self._follow_links(properties["follows"])}
             out = self._create_locked(agent, type, title, properties, sections, lead,
                                       template=tpl if strict else None)
             if type == "meeting":
@@ -1503,14 +1517,16 @@ class Vault:
             made = _parse(self._resolve(out["path"])[1].read_bytes(), out["path"])
             self._add_link_hints(out, out["title"], made)
             if strict:  # AI가 쓸 때만: 같은 일을 두 노트로 나누지 않게 알린다
-                same = same_task_hint(out["title"], made, self._open_tasks(skip=out["path"])) + cause_hint(made)
+                tasks = self._near_tasks(skip=out["path"])
+                same = same_task_hint(out["title"], made, tasks) + cause_hint(made)
                 if same:
                     out["link_hints"] = same + out.get("link_hints", [])
         return out
 
-    def _open_tasks(self, skip: str = "") -> list[OpenTask]:
-        """끝나지 않은 일정(같은 일 알림의 후보)."""
+    def _near_tasks(self, skip: str = "") -> list[OpenTask]:
+        """끝나지 않은 일정과 최근에 끝난 일정(같은 일·앞선 일 알림의 후보)."""
         out = []
+        since = (self._now().date() - timedelta(days=RECENT_DONE_DAYS)).isoformat()
         for m in self.index.list(type="task"):
             if m["path"] == skip:
                 continue
@@ -1519,10 +1535,65 @@ class Vault:
             except (NoteError, OSError):
                 continue
             pr = note.properties
-            if pr.get("state") == "done":
+            if pr.get("state") == "done" and str(pr.get("completed") or "")[:10] <= since:
                 continue
             out.append(OpenTask(m["path"], m["title"], m["number"], str(pr.get("state") or "todo"), str(_fmt(pr.get("due")) or ""),
                                 link_targets(pr.get("customer")), link_targets(pr.get("project")), note))
+        return out
+
+    def _follow_links(self, value: Any, rel: str = "") -> list[str]:
+        """앞선 일로 준 이름·번호를 일정 노트 링크로. rel은 이 일정의 경로(자기 자신이나 뒤따르는 일은 앞선 일이 될 수 없다)."""
+        after = {rel, *(x["path"] for x in self.chain(rel)["next"])} if rel else set()
+        out: list[str] = []
+        for x in value if isinstance(value, list) else [value]:
+            x = str(x).strip()
+            if not x:
+                continue
+            p = self.locate((link_targets(x) or [x])[0])
+            if (self.index.get_meta(p) or {}).get("type") != "task":
+                raise NoteError("not_task", f"앞선 일은 일정 노트만 됩니다: {x}", fix="지식 노트나 기록은 related로 이으세요.")
+            if p in after:
+                raise NoteError("bad_property", f"이 일이나 이 일에 이어진 일은 앞선 일이 될 수 없습니다: {x}",
+                                fix="먼저 한 일을 나중 일의 follows에 넣으세요.", details={"property": "follows"})
+            link = f"[[{PurePosixPath(p).stem}]]"
+            if link not in out:
+                out.append(link)
+        return out
+
+    def _task_at(self, rel: str) -> Note | None:
+        try:
+            note = _parse(self._resolve(rel)[1].read_bytes(), rel)
+        except (NoteError, OSError):
+            return None
+        return note if note.properties.get("type") == "task" else None
+
+    def chain(self, rel: str) -> dict[str, list[dict[str, Any]]]:
+        """이어진 일. prev: 앞선 일(가까운 것부터), next: 다음 일(가까운 것부터). 다음 일은 저쪽의 follows에서 찾는다."""
+        def before(p: str, note: Note) -> list[str]:
+            return [q for t in link_targets(note.properties.get("follows")) if (q := self.index.path_of(t))]
+
+        def after(p: str, note: Note) -> list[str]:
+            name = PurePosixPath(p).stem.lower()
+            return [q for q in self._backlinks(PurePosixPath(p).stem) if q != p and (n := self._task_at(q))
+                    and name in (t.lower() for t in link_targets(n.properties.get("follows")))]
+
+        out: dict[str, list[dict[str, Any]]] = {"prev": [], "next": []}
+        for key, step in (("prev", before), ("next", after)):
+            seen, queue = {rel}, [rel]
+            while queue and len(out[key]) < MAX_CHAIN:
+                p = queue.pop(0)
+                note = self._task_at(p)
+                if note is None:
+                    continue
+                if p != rel:
+                    pr = note.properties
+                    out[key].append({"path": p, "title": PurePosixPath(p).stem, "number": pr.get("number"),
+                                     "state": str(pr.get("state") or "todo"), "due": _fmt(pr.get("due")),
+                                     "completed": _fmt(pr.get("completed")), "body": note.body})
+                for q in step(p, note):
+                    if q not in seen:
+                        seen.add(q)
+                        queue.append(q)
         return out
 
     def _inbox_numbers(self, names: list[str]) -> list[int]:
@@ -1883,7 +1954,11 @@ class Vault:
         return out
 
     def merged_into(self, rel: str) -> list[str]:
-        """병합된 수집함 노트의 내용이 들어간 노트 경로들. 병합됨이 아니면 빈 목록."""
+        """병합된 수집함 노트나, 다른 노트로 합쳐진 옛 노트(지난 내용 + 대신 볼 노트)의 내용이 들어간 노트 경로들.
+        합쳐진 것이 아니면 빈 목록."""
+        if not rel.startswith(INBOX + "/"):
+            to = self._replacement(rel)
+            return [to] if to else []
         if not rel.startswith(INBOX + "/") or (self.index.get_meta(rel) or {}).get("status") != "merged":
             return []
         try:
@@ -1892,6 +1967,23 @@ class Vault:
             return []
         found = [self.index.path_of(t) for t in link_targets(props.get("notes"))]
         return [p for p in found if p and p.split("/", 1)[0] not in {INBOX, *SEALED_FOLDERS}]
+
+    def _replacement(self, rel: str) -> str | None:
+        """지난 내용(outdated) 노트를 대신하는 노트. 거듭 대신했으면 마지막 것, 서로 가리키면 없음."""
+        seen, at = {rel}, rel
+        while (self.index.get_meta(at) or {}).get("status") == "outdated":
+            try:
+                pr = Note.parse(self._resolve(at)[1].read_text(encoding="utf-8")).properties
+            except (OSError, ValueError, NoteError):
+                break
+            to = self.index.path_of((link_targets(pr.get("replaced_by")) or [""])[0])
+            if not to or to.split("/", 1)[0] in {INBOX, *SEALED_FOLDERS}:
+                break
+            if to in seen:
+                return None
+            seen.add(to)
+            at = to
+        return at if at != rel else None
 
     def tidy_inbox(self, reviewer: str, *, path: str, base_hash: str, into: str = "") -> dict[str, Any]:
         """사람이 수집함 노트를 정리됨으로 바꾼다(웹에서 직접 옮겨 적은 경우). into는 합친 노트(선택): 서로 잇는다.
@@ -2221,7 +2313,7 @@ class Vault:
         """일정의 상태·날짜·담당·알림을 바꾼다. 일정은 진행 상황이라 작성자·검증 여부와 상관없이
         draft 등급이면 바꿀 수 있다. 값을 ""로 주면 지운다(end, due, owner, date).
         extra: 그 밖의 일정 값(priority, category, related, links, internal_due, condition, done_check,
-        due_basis, estimated, project, customer). project·customer·related는 링크 괄호 없이 줘도 된다.
+        due_basis, estimated, project, customer, follows=앞선 일). project·customer·related는 링크 괄호 없이 줘도 된다.
         sections: 고쳐 쓸 본문 항목 {이름: 고친 뒤 내용 전체}(null이면 지움). '진행 기록'은 서버가 쓴다.
         요청·장애(form=issue)의 memo는 '경과' 맨 위에 날짜·작성자·자료(inbox)와 함께 들어가고, 기한이 바뀌면 그 문장도 들어간다.
         via: 어디서 바꿨는지(예: "일정 페이지에서"). '진행 기록'에만 남긴다.
@@ -2265,6 +2357,8 @@ class Vault:
                 raise NoteError("conflict", "그사이 다른 곳(에이전트 등)에서 이 일정이 바뀌었습니다.",
                                 fix="다시 열어 바뀐 내용을 확인한 뒤 고치세요.")
             original = note.render()
+            if changes.get("follows"):
+                changes["follows"] = self._follow_links(changes["follows"], rel)
             # 일정은 진행 상황이라 검증된 일정의 영역도 AI가 승인 없이 바꾼다(2026-12-21 사용자 결정)
             if "category" in changes:
                 cat_errs = self._check_category(changes["category"])

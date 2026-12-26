@@ -93,8 +93,8 @@ GRAPH_DEFAULT = frozenset({"log", "task", "missing", "orphan"})
 
 
 def _tucked(it: dict) -> bool:
-    """정리가 끝난(done·merged) 수집함 노트. 목록·트리·그래프에서는 숨기고, 수집함 화면의 '정리된 노트 보기'로만 본다."""
-    return it.get("status") in ("done", "merged") and it["path"].startswith(INBOX + "/")
+    """정리가 끝난(done·merged) 수집함 노트와, 다른 노트로 합쳐진 지난 내용. 목록·트리·그래프에서는 숨기고, 폴더 화면의 '정리된 노트 보기'로만 본다."""
+    return it.get("status") == "outdated" or it.get("status") in ("done", "merged") and it["path"].startswith(INBOX + "/")
 KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 노트"}
 # 노트 목록 '고객사·프로젝트로 묶기'에서 '지정 안 됨'에 넣을 종류. 허브·개념·사람·참고 자료·영역처럼
 # 고객사·프로젝트보다 위에 있어 소속될 필요가 없는 노트(일정 포함)는 빈 칸이어도 넣지 않는다(2026-12-21 사용자 요청).
@@ -1554,7 +1554,7 @@ padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
-           "project": "프로젝트", "hubs": "허브", "related": "관련", "source": "출처", "secrets": "비밀 노트",
+           "project": "프로젝트", "hubs": "허브", "related": "관련", "follows": "앞선 일", "source": "출처", "secrets": "비밀 노트",
            "owner": "담당", "due": "기한", "date": "날짜", "end": "끝", "state": "상태", "author": "작성",
            "priority": "중요도", "category": "구분", "links": "링크", "internal_due": "내부 마감",
            "condition": "마감 조건", "done_check": "완료 확인 문구", "due_basis": "마감 근거", "estimated": "추정 기한",
@@ -2124,7 +2124,7 @@ class Viewer:
             topic = view.path_of(view.area_of(d["path"])).partition("/")[2]
         tiny = " · ".join(x for x in (f"#{d['number']}" if d.get("number") else "", kind or folder, topic,
                                       _day(d.get("updated") or "")) if x)
-        into = vault.merged_into(d["path"]) if d.get("status") == "merged" else []
+        into = vault.merged_into(d["path"]) if d.get("status") in ("merged", "outdated") else []
         if into:
             more = f" 외 {len(into) - 1}건" if len(into) > 1 else ""
             tiny = f"→ {self._note_label(vault, into[0])}{more} · {tiny}"
@@ -2481,12 +2481,16 @@ class Viewer:
             def small(text: str) -> str:
                 return _mark_links(md_render(text), kind)
 
-            top = issue_view.card(props_d, entries, ref, csrf, small)
+            chain = vault.chain(path)
+            top = issue_view.card(props_d, entries, ref, csrf, small, chain, lambda p: note_url(vault, p))
             if entries is not None:
                 rendered = rendered.replace(f"<p>{issue_view.SLOT}</p>", issue_view.timeline(
                     entries, ref, csrf, small, lambda w: "나" if w == user.username else self._display(w),
-                    lambda n: self._source_link(vault, n)), 1)
+                    lambda n: self._source_link(vault, n), props_d, chain, lambda p: note_url(vault, p)), 1)
         else:
+            chain = vault.chain(path) if props_d.get("type") == "task" else {}
+            if any(chain.values()):
+                top = f'<section class="wcard only">{issue_view.links(chain, lambda p: note_url(vault, p))}</section>'
             rendered, toc = self.body_html(user, vault, data["body"], kind)
         status = str(props_d.get("status") or "")
         typ = str(props_d.get("type") or "")

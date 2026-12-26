@@ -337,6 +337,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         priority: str | None = None,
         category: str | None = None,
         related: list[str] | None = None,
+        follows: list[str] | None = None,
         links: list[str] | None = None,
         internal_due: str | None = None,
         condition: str | None = None,
@@ -355,7 +356,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         remind는 알림(휴대폰 웹앱·브라우저 푸시) 시점: 비우면 기본(시각 있는 일정은 30분 전, 기한은 전날 저녁),
         '2h'·'1d'처럼 기준 시각 전 간격(쉼표로 여럿), 'none'이면 알림 안 함. 사용자가 말할 때만 준다.
         선택 값: priority(low·normal·high·urgent = 낮음·일반·중요·매우 중요), category(업무 구분: list_categories의
-        이름만), related(관련 노트 이름 목록: 기존 노트), links(웹 주소 목록, 'https://…' 또는 '[이름](https://…)', 10개까지),
+        이름만), related(관련 노트 이름 목록: 기존 노트), follows(앞선 일: 이 일이 이어받은 일정의 이름이나
+        "#63" 목록. 남은 일을 새 기한으로 만들거나 끝난 일이 다시 생겼을 때), links(웹 주소 목록, 'https://…' 또는 '[이름](https://…)', 10개까지),
         internal_due(내부 취합 마감 날짜), condition(마감 조건), done_check(완료 확인 문구),
         due_basis(user=사용자 지정, source=원문 명시, rule=반복 규칙, unknown=출처 미확인), estimated(기한을 추정했으면 true).
         area는 영역 이름(개인 일정이면 '개인'이나 그 아래 주제, 업무면 소속). project·customer가 있으면 비워 둔다(물려받음).
@@ -372,6 +374,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
             props["links"] = list(links)
         if related:
             props["related"] = [x if x.startswith("[[") else f"[[{x}]]" for x in related]
+        if follows:
+            props["follows"] = list(follows)
         for k, v in (("project", project), ("customer", customer), ("source", source), ("area", area)):
             if v:
                 props[k] = v if v.startswith("[[") else f"[[{v}]]"
@@ -400,6 +404,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         priority: str | None = None,
         category: str | None = None,
         related: list[str] | None = None,
+        follows: list[str] | None = None,
         links: list[str] | None = None,
         internal_due: str | None = None,
         condition: str | None = None,
@@ -416,8 +421,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         """일정의 상태·날짜·담당을 바꾼다. "A사 점검 끝났어"면 list_schedule이나 search(type="task")로 찾아
         state="done". 일정 변경은 date·end·due를 새 값으로, ""를 주면 그 값을 지운다.
         remind는 알림 시점(create_task 설명과 같음). 바뀐 내용은 일정 노트의 '진행 기록'에 남는다.
-        priority·category·related·links·internal_due·condition·done_check·due_basis·estimated·project·customer는
-        create_task 설명과 같다(area는 영역 이름). ""(목록은 [])를 주면 지운다. related·links는 목록 전체를 새 값으로 바꾼다.
+        priority·category·related·follows·links·internal_due·condition·done_check·due_basis·estimated·project·customer는
+        create_task 설명과 같다(area는 영역 이름). ""(목록은 [])를 주면 지운다. related·follows·links는 목록 전체를 새 값으로 바꾼다.
         sections는 고쳐 쓸 본문 항목 {이름: 고친 뒤 내용 전체}(null이면 지움). 요청·장애는 바뀔 때마다 memo에
         무엇을 했고 무엇을 알았는지 1~2문장으로 준다(서버가 날짜·작성자를 붙여 '경과' 맨 위에 넣는다). 끝낼 때는 무엇을 해서
         해결됐는지 적는다. 기한 변경은 서버가 경과에 적는다. form="issue"면 보통 일정을 요청·장애로 바꾼다.
@@ -428,7 +433,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         from ..push import snooze_until
 
         a, vault, space = ctx("draft")
-        extra = {k: v for k, v in (("priority", priority), ("category", category), ("related", related),
+        extra = {k: v for k, v in (("priority", priority), ("category", category), ("related", related), ("follows", follows),
                                    ("links", links), ("internal_due", internal_due), ("condition", condition),
                                    ("done_check", done_check), ("due_basis", due_basis), ("estimated", estimated),
                                    ("project", project), ("customer", customer), ("area", area), ("form", form)) if v is not None}

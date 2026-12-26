@@ -439,5 +439,5 @@ class Index:
                 matched.add("number")
                 score += 100.0
             hits.append((Hit(path, title, ty, st, summary or "", score, sorted(matched), number), body or ""))
-        hits.sort(key=lambda hb: (-hb[0].score, hb[0].path))
+        hits.sort(key=lambda hb: (hb[0].status == "outdated", -hb[0].score, hb[0].path))  # 지난 내용은 뒤로
         return hits
