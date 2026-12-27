@@ -103,6 +103,17 @@ class Secret:
     note: str  # 비밀 노트 이름
 
 
+def homes(secrets: list[Secret]) -> dict[str, list[str]]:
+    """값(norm) -> 그 값이 적힌 비밀 노트들(지금 값으로 적힌 노트가 먼저). 갈 곳이 정해졌으면 '미분류'는 뺀다."""
+    out: dict[str, list[str]] = {}
+    for s in secrets:
+        if s.kind != "logic":
+            lst = out.setdefault(norm(s.value), [])
+            if s.note not in lst:
+                lst.append(s.note)
+    return {v: [n for n in lst if n != "미분류"] or lst for v, lst in out.items()}
+
+
 def _bounded(value: str, flags: int = 0) -> re.Pattern:
     """값이 다른 낱말 속에서 바뀌지 않게 경계를 둔 패턴. 조사가 바로 붙은 것("appadmin으로")은 값으로 본다."""
     head = r"(?<![\w.-])" if "가" <= value[0] <= "힣" else r"(?<![A-Za-z0-9_.-])"
@@ -171,6 +182,7 @@ class Masker:
                 self._known.setdefault(norm(s.value), s)
         self._rx = [(s, rx) for s in sorted(self.secrets, key=lambda s: -len(s.value)) if (rx := _dict_rx(s))]
         self._logic = [s for s in self.secrets if s.kind == "logic"]
+        self._homes = homes(self.secrets)
 
     def seed(self, mapping: dict) -> None:
         """이미 가린 노트의 대응표를 이어받는다: 같은 값은 같은 번호, 새 값은 그다음 번호."""
@@ -324,12 +336,12 @@ class Masker:
         return {ph: kv for ph, kv in self.mapping.items() if kv[0] != "logic" and norm(kv[1]) not in self._known}
 
     def notes(self) -> dict[str, str]:
-        """사전에 있던 값의 자리표시자 -> 비밀 노트 이름."""
+        """사전에 있던 값의 자리표시자 -> 비밀 노트 이름. 여러 노트에 있는 값은 뺀다(자리마다 달라 나중에 정한다)."""
         out = {}
         for ph, (kind, value) in self.mapping.items():
             if kind == "logic":
                 out[ph] = value
-            elif norm(value) in self._known:
+            elif norm(value) in self._known and len(self._homes[norm(value)]) == 1:
                 out[ph] = self._known[norm(value)].note
         return out
 
@@ -484,11 +496,13 @@ KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "�
 _WIKILINK = re.compile(r"!?\[\[[^\]\n]{0,900}\]\]")
 
 
-def link_known(text: str, secrets: list[Secret], excluded: frozenset[str] | set[str] = frozenset()) -> tuple[str, int]:
+def link_known(text: str, secrets: list[Secret], excluded: frozenset[str] | set[str] = frozenset(),
+               choose=None) -> tuple[str, int]:
     """비밀 노트(마스킹 사전)에 이미 있는 값만 그 비밀 노트 링크 `[[A사 WAS|🔒비밀번호]]`로 바꾼다.
 
     AI·사람이 일반 노트에 쓴 글을 저장할 때 쓴다(2026-12-19 결정: 거부하지 않고, 이미 비밀로 분류된 값만 링크로).
     사전에 없는 새 값은 건드리지 않는다. 이미 있는 [[링크]] 안은 건드리지 않는다. (바꾼 글, 바꾼 개수).
+    choose(종류, 값, 자리): 그 자리에 맞는 비밀 노트. 빈 글이면 잇지 않고 가리기만 한다.
     """
     if not secrets or not text:
         return text, 0
@@ -512,8 +526,11 @@ def link_known(text: str, secrets: list[Secret], excluded: frozenset[str] | set[
     for start, stop, kind, note in spans:
         if start < pos:
             continue
+        if choose and kind != "logic":
+            note = choose(kind, text[start:stop], start)
         out.append(text[pos:start])
-        out.append(f"[[{note}|🔒{KIND_KO.get(kind, kind)}]]")
+        label = f"🔒{KIND_KO.get(kind, kind)}"
+        out.append(f"[[{note}|{label}]]" if note else label)
         pos, n = stop, n + 1
     out.append(text[pos:])
     return "".join(out), n

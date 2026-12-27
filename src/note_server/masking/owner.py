@@ -89,3 +89,68 @@ class Owners:
         for a, b, _ in reversed(mine):
             out = out[:a] + found[0] + out[b:]
         return out
+
+
+_SECRET_LINK = re.compile(r"\[\[[^\[\]|\n]+\\?\|(?=🔒|<[A-Z]+-\d+>)|^- \[\[[^\[\]\n]+\]\](?=: <)", re.M)
+_HEADING = re.compile(r"^(#{1,6})\s+(.+)$", re.M)
+
+
+class Placer:
+    """같은 값이 여러 비밀 노트에 있을 때 글의 그 자리가 어느 노트의 값인지 정한다.
+
+    가까운 말부터 본다: 같은 줄 → 그 자리를 감싼 제목 → 노트의 고객사·프로젝트·제목(hint) → 글 전체.
+    이미 붙은 비밀 노트 링크의 이름은 근거로 쓰지 않는다(잘못 이어진 링크가 스스로를 뒷받침하지 않게)."""
+
+    def __init__(self, owners: Owners, text: str, hint: str, notes: list[str]):
+        self._text = _SECRET_LINK.sub(lambda m: " " * len(m.group(0)), text)  # 자리는 그대로 둔다
+        leads = " ".join(f"{m.group(1)}대학교" for n in notes if (m := _LEAD_UNIV.match(n)))
+        self._rx = owners._patterns(self._text, hint, *notes, leads)
+        self._mine = {n: set(self._names(n)) for n in notes}
+        self._hint = self._names(hint)
+        self._all: list[str] | None = None
+        self._heads = [(m.start(), len(m.group(1)), self._names(m.group(2))) for m in _HEADING.finditer(self._text)]
+
+    def _spans(self, text: str) -> list[tuple[int, int, str]]:
+        out: list[tuple[int, int, str]] = []
+        for key, rx in self._rx:
+            for m in rx.finditer(text):
+                if not any(a < m.end() and m.start() < b for a, b, _ in out):
+                    out.append((m.start(), m.end(), key))
+        return sorted(out)
+
+    def _names(self, text: str) -> list[str]:
+        return list(dict.fromkeys(k for _, _, k in self._spans(text)))
+
+    def _scopes(self, pos: int):
+        a = self._text.rfind("\n", 0, pos) + 1
+        b = self._text.find("\n", pos)
+        yield self._names(self._text[a:b if b >= 0 else len(self._text)])
+        level = 7
+        for start, depth, names in reversed(self._heads):
+            if start < pos and depth < level:
+                yield names
+                level = depth
+        yield self._hint
+        if self._all is None:
+            self._all = self._names(self._text)
+        yield self._all
+
+    def place(self, homes: list[str], pos: int) -> tuple[str, str]:
+        """(비밀 노트, 새 고객사). 노트를 정했으면 앞, 어느 노트도 아닌 다른 고객사의 값이면 뒤만. 모르면 둘 다 빈 글."""
+        for names in self._scopes(pos):
+            if not names:
+                continue
+            fit = [h for h in homes if self._mine[h] and self._mine[h] <= set(names)]
+            if fit:
+                return (fit[0], "") if len({frozenset(self._mine[h]) for h in fit}) == 1 else ("", "")
+            common = [h for h in homes if not self._mine[h]]
+            if common:  # 고객사 이름이 없는 비밀 노트는 어디서나 쓴다
+                return common[0], ""
+            return "", names[0] if len(names) == 1 else ""
+        return (homes[0], "") if len({frozenset(self._mine[h]) for h in homes}) == 1 else ("", "")
+
+    def rename(self, note: str, owner: str) -> str:
+        """비밀 노트 이름 속 고객사를 owner로 바꾼 이름."""
+        for a, b, _ in reversed(self._spans(note)):
+            note = note[:a] + owner + note[b:]
+        return note

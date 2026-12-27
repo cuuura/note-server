@@ -67,6 +67,7 @@ from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import _split
+from ..masking.private import KIND_LABEL, OLD
 from . import ask_view, issue_view
 from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
@@ -787,10 +788,10 @@ SHARE_JS = r"""
     const text = fetch(b.dataset.src, {credentials: 'same-origin'}).then(r => { if (!r.ok) throw new Error(); return r.text(); });
     copyFrom(text).then(() => { msg.textContent = '내용을 복사했어요.'; }, () => { msg.textContent = '복사하지 못했어요.'; });
   }));
-  document.querySelectorAll('[data-shcopy]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-shcopy]').forEach(b => { const name = b.textContent; b.addEventListener('click', () => {
     copyFrom(Promise.resolve(b.dataset.shcopy)).then(() => { b.textContent = '복사했어요'; }, () => { b.textContent = '복사 실패'; });
-    setTimeout(() => { b.textContent = '링크 복사'; }, 2000);
-  }));
+    setTimeout(() => { b.textContent = name; }, 2000);
+  }); });
   document.querySelectorAll('[data-shsend]').forEach(b => {  // 앱 고르는 창이 있는 기기에서만 보인다
     if (!navigator.share) return;
     b.hidden = false;
@@ -1081,6 +1082,11 @@ details.props{margin:20px 0;border:1px solid var(--line);border-radius:10px;back
 details.props summary{padding:10px 16px;font-size:13px;font-weight:500;cursor:pointer}
 details.props dl{display:grid;grid-template-columns:110px 1fr;gap:6px 16px;margin:0;padding:4px 16px 14px;font-size:14px}
 details.props dt{color:var(--mut)}details.props dd{margin:0;overflow-wrap:anywhere}
+.sv{display:flex;align-items:center;gap:10px;padding:4px 0}.sv+.sv{border-top:1px solid var(--line)}
+.sv code{flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:all}.sv.old code{color:var(--mut)}
+.sv button{flex:none;min-width:64px}
+.svals dl{align-items:start}.svals dt{padding-top:8px}.svals dd.plain{padding-top:8px}
+@media(max-width:899px){details.svals dl{grid-template-columns:1fr;gap:0}.svals dt{font-size:12.5px;padding-top:10px}.svals dd.plain{padding-top:2px}.sv{min-height:44px}.sv button{min-height:40px}}
 details.hist table{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 6px}
 details.hist th,details.hist td{text-align:left;padding:6px 16px;border-top:1px solid var(--line);vertical-align:top}
 details.hist th{color:var(--mut);font-weight:500}details.hist td.hw{white-space:nowrap;color:var(--mut)}
@@ -1804,6 +1810,28 @@ def _links(md: str) -> str:
 def _secret_name(title: str) -> str:
     name = title.strip().removeprefix("[[").removesuffix("]]").split("|", 1)[0].split("#", 1)[0]
     return name.removesuffix(".md").rsplit("/", 1)[-1].strip()
+
+
+_SECRET_PROPS = {"added": "넣은 때", "source": "넣은 곳", "aliases": "다른 이름", "customer": "고객사", "project": "프로젝트"}
+
+
+def _secret_values(props: dict) -> str:
+    """비밀 노트의 속성. 값마다 한 줄씩 복사 버튼을 달고, 이름은 한글로 보여 준다."""
+    esc, out = html.escape, []
+    for k, v in props.items():
+        k, vals = str(k), [str(x) for x in (v if isinstance(v, list) else [v]) if x not in (None, "")]
+        if k == "type" or not vals:
+            continue
+        kind = k.removeprefix(OLD)
+        if kind not in KIND_LABEL:
+            out.append(f'<dt>{esc(_SECRET_PROPS.get(k, k))}</dt><dd class="plain">{esc(", ".join(vals))}</dd>')
+            continue
+        old = k != kind
+        name = ("옛 " if old else "") + KIND_LABEL[kind]
+        rows = "".join(f'<div class="sv{" old" if old else ""}"><code>{esc(x)}</code><button type="button" class="gh" '
+                       f'data-shcopy="{esc(x)}" aria-label="{esc(name)} 복사">복사</button></div>' for x in vals)
+        out.append(f"<dt>{esc(name)}</dt><dd>{rows}</dd>")
+    return "".join(out)
 
 
 def _secret_url(title: str) -> str:
@@ -3656,18 +3684,14 @@ class Viewer:
             return self._shell(request, user, "없는 노트", f'<div class="inner">{body}</div>', status=404,
                                keep_copy=False)
         props_d, text = _split(full.read_text(encoding="utf-8"))
-        props = "".join(
-            f"<dt>{html.escape(str(k))}</dt><dd>"
-            + html.escape(", ".join(map(str, v)) if isinstance(v, list) else str(v)) + "</dd>"
-            for k, v in props_d.items()
-        )
+        props = _secret_values(props_d)
         rendered, toc = _outline(_mark_links(md_render(text), self._link_kind(user, vault)))
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><a href="/collect/secret">{I_LOCK} 비밀 노트</a></nav>'
                 f'<h1 class="title">{html.escape(full.stem)}</h1>'
                 '<div class="meta"><span class="pill long">이 화면은 기기에 사본을 남기지 않습니다</span>'
                 + (f'<a class="gh" href="/collect/secret/edit?t={quote(full.stem, safe="")}">비밀 작업실에서 고치기</a>'
                    if user.reviewer else "") + '</div>'
-                + (f'<details class="props" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
+                + (f'<details class="props svals" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
                 + f'<article class="body">{rendered}</article></div>')
         g, center, cards = self._secret_graph(user, vault, full)
         gq = _secret_url(full.stem).split("?", 1)[1]
