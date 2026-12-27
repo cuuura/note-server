@@ -153,9 +153,12 @@ class SecretFlow:
 
     # --- 새 값 기록 ---
     def resolve(self, new: dict[str, tuple[str, str]], context: str, source: str, use_ai: bool,
-                project: str = "") -> tuple[dict[str, str], bool]:
+                project: str = "", clear: set[str] | frozenset[str] = frozenset()) -> tuple[dict[str, str], bool]:
         """사전에 없던 값(자리표시자 -> (종류, 값))을 비밀 노트에 적고 자리표시자 -> 노트 이름을 돌려준다.
+        clear: 표의 ID·PW 칸이나 접속 명령처럼 자리가 분명한 값. 재검사는 값만 보고 판단하므로 이런 값은 묻지 않는다.
         두 번째 값은 AI가 응답하지 않았는지."""
+        if sure := [v for _, v in new.values() if v in clear]:
+            self.store.mark_reviewed(sure)  # 사전에 적기 전에 표시해야 그사이 재검사가 끼지 않는다
         notes: dict[str, str] = {}
         todo: dict[str, tuple[str, str]] = {}
         for ph, (kind, value) in new.items():

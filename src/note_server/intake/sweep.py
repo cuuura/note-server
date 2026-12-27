@@ -201,7 +201,7 @@ class SecretSweep:
         ctx.append(body[pos:])
         owner = "".join((link_targets(props.get("customer")) or link_targets(props.get("project")))[:1])
         notes, _ = self.flow.resolve({ph: kv for ph, kv in marks.items() if kv[0] != "logic"}, "".join(ctx), f"[[{title}]]",
-                                     use_ai=ai, project=owner)
+                                     use_ai=ai, project=owner, clear={body[a:b] for a, b, _ in shape_spans(body)})
         labels: dict[str, str] = {}
         recs: dict[str, dict] = {}
         now = datetime.now(self.flow.tz).isoformat(timespec="seconds")

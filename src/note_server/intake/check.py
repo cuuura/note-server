@@ -362,7 +362,7 @@ class CheckDesk:
                     new_rel = f"{INBOX}/{name}.md"
             self._each_text(card, lambda s: self._mask_with(card["masks"], masker, masker.mask(s)))
             card["edited"] = sorted({*card["edited"], *(k for k in FIELDS if card[k] != before[k])})
-            self.flow.resolve(masker.new_values(), body, f"[[{PurePosixPath(new_rel).stem}]]", use_ai=False)
+            self.flow.resolve(masker.new_values(), body, f"[[{PurePosixPath(new_rel).stem}]]", use_ai=False, clear=masker.clear)
             mapping = {**(self.flow.load_mapping(raw) or {}), **masker.mapping}
             self.flow.save_mapping(raw, mapping)
             new = self.flow.render(f"---\n{_dump(props)}\n---\n\n{body}", mapping, inbox=True)

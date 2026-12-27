@@ -976,7 +976,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             if done and (name := self._card(rid)["title"]):
                 again["props"]["summary"] = name  # 자리 번호가 바뀌었을 수 있다
         new_notes, failed = self.flow.resolve(masker.new_values(), body, f"[[{title}]]",
-                                              use_ai=ai_state == "ok", project=project)
+                                              use_ai=ai_state == "ok", project=project, clear=masker.clear)
         if failed:
             ai_state = "failed"
         body = link(body, {**masker.notes(), **new_notes})
@@ -1447,7 +1447,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         md_body = (f"## 지시\n\n기존 노트 이관. 내용을 읽고 맞는 종류의 노트로 다시 정리해 주세요. "
                    f"원래 위치는 `{original}`입니다.\n\n## 원본 노트 (가린 사본)\n\n{_fence(body)}\n")
         new_notes, _ = self.flow.resolve(masker.new_values(), md_body, f"[[{title}]]", use_ai=True,
-                                         project=state.get("project") or "")
+                                         project=state.get("project") or "", clear=masker.clear)
         md_body = link(md_body, {**masker.notes(), **new_notes})
         props = {"type": "inbox", "status": CHECK, "source": "기존 노트 이관", "raw": source,
                  "author": state["user"], "created": now.isoformat(timespec="seconds"), "original": original}

@@ -163,6 +163,7 @@ class Masker:
 
     def __post_init__(self):
         self._numbers: dict[tuple[str, str], str] = {}
+        self.clear: set[str] = set()  # 표의 ID·PW 칸이나 접속 명령처럼 자리가 분명했던 값
         self._counter: dict[str, int] = {}
         self._known: dict[str, Secret] = {}
         for s in self.secrets:  # 여러 노트에 있으면 앞의 것(지금 값이 옛 값보다 앞에 온다)
@@ -252,6 +253,7 @@ class Masker:
         for start, stop, kind in shape_spans(text):
             if not self._skip(text[start:stop]):
                 spans.append((start, stop, kind, text[start:stop], False))
+                self.clear.add(text[start:stop])
         for start, stop, kind in spoken_spans(text):
             if not self._skip(text[start:stop]):
                 spans.append((start, stop, kind, text[start:stop], False))

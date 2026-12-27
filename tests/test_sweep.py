@@ -107,6 +107,26 @@ def test_ai_finds_sorts_and_gives_back(vault, tmp_path):
     assert len(fake.seen) == seen  # 바뀌지 않은 노트는 AI에게 다시 묻지 않는다
 
 
+def test_recheck_cannot_drop_clear_position(vault, tmp_path):
+    """표의 ID·PW 칸처럼 자리가 분명한 값은 AI 재검사가 빼지 못한다. 사람은 '비밀 아님'으로 뺄 수 있다."""
+    app, _ = _app(vault, tmp_path)
+    user = "행정실7"
+    table = f"| ID | {user} |\n| --- | --- |\n| PW | Zx9!kfield |"
+    p = _put(vault, "10-notes/표.md", table)
+    app.checker = LocalChecker("http://127.0.0.1:1", "m", opener=FakeOllama(drop={user, "행정실8"}))
+    assert app.sweep.run(ai=False) == 2
+    app.flow.recheck()
+    app.sweep.run(ai=False)
+    assert user not in p.read_text(encoding="utf-8") and user not in app.private.excluded()
+    # 수집으로 들어온 값도 같다
+    app.process("me", table.replace(user, "행정실8"), "", [])
+    app.flow.recheck()
+    assert app.private.find("행정실8") and "행정실8" not in app.private.excluded()
+    rid = next(r["id"] for r in app.sweep.records() if r["value"] == user)
+    app.sweep.not_secret("me", rid)
+    assert user in p.read_text(encoding="utf-8")
+
+
 def test_follows_renames_and_alert(vault, tmp_path):
     from note_server.push import PushStore
 
