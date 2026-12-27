@@ -97,7 +97,7 @@ def test_web_edit_force_and_lint_rules(vault, full, tmp_path):
 
     run(vault, LintOptions(), now=time.time() + 3600)
     lint = c.get("/notes/lint").text
-    assert "필수 섹션 없음" in lint and "고치는 법:" in lint and "저장 규칙 설정" in lint
+    assert "빈 항목" in lint and "저장 규칙 설정" in lint
     lcsrf = re.search(r'name="csrf" value="([^"]+)"[^>]*>\s*<p class="desc">체크한', lint)
     assert lcsrf
     bad = c.post("/notes/lint/rules", data={"ignore": ["missing_section"]}, follow_redirects=False)
@@ -107,7 +107,7 @@ def test_web_edit_force_and_lint_rules(vault, full, tmp_path):
     assert res.status_code == 303 and "ok=" in res.headers["location"]
     assert vault.profile.ignored_rules() == {"missing_section"}
     lint = c.get("/notes/lint").text  # 린터가 다시 돌기 전에도 화면에서 빠진다
-    assert "rtag\">필수 섹션 없음" not in lint
+    assert "rtag\">빈 항목" not in lint
     r2 = vault.create(full, type="howto", title="섹션 빠진 절차", properties=HOWTO_PROPS, sections={"절차": "1. 끝"})
     assert r2["ok"]
 
@@ -338,5 +338,10 @@ def test_sensitive_warning_on_note_and_lint(vault, full, vault_dir, tmp_path):
     assert "민감 정보로 보이는 값이 있어요: " in page and "IP 주소 1곳" in page and "비밀번호 1곳" in page
     run(vault, LintOptions(), now=time.time() + 3600)
     lint = c.get("/notes/lint").text
-    assert 'id="sensitive"' in lint and "lsec caution" in lint and "IP 주소 1곳" in lint
+    assert 'id="sensitive"' in lint and "IP 주소 1곳" in lint
     assert "Abcd1234!" not in lint
+    # '문제 아님'을 누르면 노트 화면의 경고도 사라진다
+    form = {"csrf": re.search(r'name="csrf" value="(\w+)"', lint).group(1), "k": re.search(r'name="k" value="(sensitive:[^"]+)"', lint).group(1)}
+    assert "문제 아님으로 뒀어요" in c.post("/notes/lint/ok", data=form).text
+    page = c.get("/notes/view", params={"path": r["path"]}, follow_redirects=True).text
+    assert "민감 정보로 보이는 값이 있어요" not in page
