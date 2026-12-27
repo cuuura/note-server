@@ -18,6 +18,10 @@ dependencies = [
     "onnxruntime>=1.22",
     "tokenizers>=0.21,<1",
     "numpy>=2",
+    "pypdfium2>=5",
+    "olefile>=0.47",
+    "xlrd>=2",
+    "openpyxl>=3.1",
 ]
 
 [project.scripts]

@@ -57,6 +57,7 @@ from ..masking.llm import CheckFailed, LocalChecker, ModelError, interactive
 from ..masking.mask import code_segments, link
 from ..masking.private import PrivateStore
 from ..masking.spoken import spoken_value
+from ..core.doctext import DOC_EXT, Unreadable, read_document
 from ..core.textfile import AUDIO_EXT, read_text
 from ..core.upload_guard import request_too_big
 from .migrate import ImportQueue, unpack
@@ -71,6 +72,7 @@ _LOGIC_SOURCE = re.compile(r"^(\S+) 수집 (\S+)$")
 COOKIE = "note_collect"  # 예전 수집 전용 로그인(남아 있으면 계속 받아 준다)
 SHARED = "note_review"  # 노트 보기·승인·일정과 같은 로그인
 MAX_FILE = 5 * 1024 * 1024
+MAX_DOC = 30 * 1024 * 1024  # PDF·한글·워드·엑셀
 MAX_AUDIO = 100 * 1024 * 1024  # 녹음 파일(통화·회의)은 길어서 따로 둔다
 MAX_FILES = 10
 QUEUE_TRIES = 3
@@ -84,6 +86,7 @@ CODE_EXT = {".sql", ".java", ".js", ".ts", ".py", ".sh", ".c", ".cpp", ".cs", ".
             ".pkb", ".pks", ".prc", ".fnc", ".jsp", ".xml"}
 TEXT_EXT = {".txt", ".log", ".md", ".conf", ".cfg", ".ini", ".yaml", ".yml", ".json", ".xml", ".properties",
             ".sql", ".sh", ".csv", ".java", ".js", ".py", ".out", ".err"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"}
 
 
 _LOGIC_WORD = re.compile(r"핵심\s*로직")
@@ -115,7 +118,22 @@ def _fence(text: str) -> str:
 
 
 def _limit(name: str) -> int:
-    return MAX_AUDIO if Path(name).suffix.lower() in AUDIO_EXT else MAX_FILE
+    ext = Path(name).suffix.lower()
+    return MAX_AUDIO if ext in AUDIO_EXT else MAX_DOC if ext in DOC_EXT else MAX_FILE
+
+
+def _read(name: str, data: bytes) -> tuple[str | None, str]:
+    """첨부 하나의 글. (글, 알릴 점) 또는 (None, 못 읽은 까닭)."""
+    ext = Path(name).suffix.lower()
+    if ext in DOC_EXT:
+        try:
+            return read_document(data)
+        except Unreadable as e:
+            return None, str(e)
+    if ext in TEXT_EXT or not ext:
+        text = read_text(data)
+        return text, "" if text is not None else "글자로 된 파일이 아님"
+    return None, "사진의 글자 인식은 아직 지원하지 않음" if ext in IMAGE_EXT else "이 형식은 읽지 못함"
 
 
 def _is_order(memo: str) -> bool:
@@ -131,7 +149,7 @@ class _Stopped(Exception):
 _PICK = "급하면 아래 버튼으로 파일을 직접 골라 넣을 수 있어요."
 SHARE_NOTE = {
     "open": "공유한 파일 없이 화면만 열렸어요. 녹음 앱에서 한 번 더 공유해 주세요. " + _PICK,
-    "big": f"공유한 파일이 너무 커서 받지 못했어요(녹음은 100MB, 다른 파일은 5MB, 모두 {MAX_FILES}개까지).",
+    "big": f"공유한 파일이 너무 커서 받지 못했어요(녹음은 100MB, 문서는 30MB, 다른 파일은 5MB, 모두 {MAX_FILES}개까지).",
     "empty": f"공유는 됐지만 브라우저가 파일을 넘겨주지 않았어요. {_PICK}",
     "zero": f"공유한 파일 가운데 내용이 비어서 온 것이 있어 담지 못했어요. {_PICK}",
     "error": f"공유한 파일을 읽지 못했어요. 한 번 더 공유해 주세요. {_PICK}",
@@ -308,7 +326,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
 <textarea id="memo" name="memo" rows="7" placeholder="메모·로그·설정을 적거나 붙여 넣고, 무엇을 남길지 한 줄 적어 주세요.&#10;예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로">{html.escape(chr(10).join(memo))}</textarea>
 <ul class="chips"></ul><ul class="chips held">{chips}</ul>
 <div class="cbar"><label class="attach" title="파일·사진 넣기" data-key="Ctrl+Alt+U">{I_PLUS}<input class="fpick" type="file" name="files" multiple></label>
-<span class="chint">파일·사진은 + 버튼, 붙여넣기, 끌어놓기로 넣어요 (최대 {MAX_FILES}개, 각 5MB, 녹음은 100MB)</span>
+<span class="chint">파일·사진은 + 버튼, 붙여넣기, 끌어놓기로 넣어요 (최대 {MAX_FILES}개, 각 5MB, 문서는 30MB, 녹음은 100MB)</span>
 <select name="project" aria-label="프로젝트">{opts}</select></div></div>
 <details class="adv"><summary>고급</summary>
 <label>종류 <small>보통은 자동으로 판단해요</small></label><div class="kinds k3">
@@ -321,7 +339,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
 
     def _form(self, sid: str, notice: str = "") -> HTMLResponse:
         return self._page(f"""<div class="phead"><h1 class="title">새로 넣기</h1></div>
-<p class="lead">메모·로그·설정·사진을 넣으면 수집함에 들어가요. 원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봐요.
+<p class="lead">메모·로그·문서(PDF·한글·워드·엑셀)·사진을 넣으면 수집함에 들어가요. 원본은 서버에만 남고, AI는 민감한 값을 가린 사본만 봐요.
 휴대폰에서는 녹음 앱 등의 공유하기에서 NeuroNote를 골라도 돼요. 어느 화면에서나 <kbd>Ctrl</kbd>+<kbd>Space</kbd>로 바로 넣을 수 있어요.</p>{notice}
 {self.form_html(sid)}
 <p class="foot"><a href="/alerts#put">처리 상황(알림) →</a> · <a href="/collect/import">기존 노트 이관 →</a> · <a href="/collect/secret">비밀 작업실(비밀 노트 고치기) →</a></p>""", sid=sid)
@@ -829,14 +847,12 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         return RedirectResponse("/alerts", status_code=303)
 
     def _texts(self, memo: str, files: list[tuple[str, bytes]]) -> list[tuple[str, str]]:
-        """(이름, 글) 메모와 읽을 수 있는 텍스트 첨부."""
+        """(이름, 글) 메모와 읽을 수 있는 첨부."""
         out = [("memo.txt", memo)] if memo else []
         for name, data in files:
-            ext = Path(name).suffix.lower()
-            if ext in TEXT_EXT or not ext:
-                t = read_text(data)
-                if t is not None:
-                    out.append((name, t))
+            t, _ = _read(name, data)
+            if t is not None:
+                out.append((name, t))
         return out
 
     def logic_parts(self, memo: str, files: list[tuple[str, bytes]]) -> list[str]:
@@ -868,12 +884,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             return "logic", (m.group(1).strip() if m else "")
         if not self.checker or not self.flow.policy().logic_judge:
             return "note", ""
-        texts = [memo] if memo else []
-        for name, data in files:
-            if Path(name).suffix.lower() in TEXT_EXT:
-                t = read_text(data)
-                if t:
-                    texts.append(t)
+        texts = [t for _, t in self._texts(memo, files) if t]
         if not texts:
             return "note", ""
         masked = self.flow.masker().mask("\n\n".join(texts))
@@ -910,10 +921,9 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         masker = self.flow.masker()
         parts = []
         sources = [("memo.txt", memo)] if memo else []
-        attachments = []
+        attachments, said = [], {}  # said: 파일마다 알릴 점(앞부분만 넣음)이나 못 읽은 까닭
         for name, data in files:
-            ext = Path(name).suffix.lower()
-            text = read_text(data) if ext in TEXT_EXT or not ext else None
+            text, said[name] = _read(name, data)
             if text is None:
                 attachments.append(name)
             else:
@@ -942,7 +952,11 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                               "PC의 AI가 받아쓴 글이라 잘못 들은 곳이 있을 수 있음. 원본 녹음은 서버에만 있음\n\n"
                               + _fence(masked_text)))
             else:
-                parts.append((f"첨부: {masker.mask(name)}", _fence(masked_text)))
+                doc = ""
+                if Path(name).suffix.lower() in DOC_EXT:
+                    doc = "문서에서 뽑은 글. " + (f"{masker.mask(said[name])}. 전체는 서버의 원본에만 있음" if said.get(name)
+                                             else "원본은 서버에만 있음") + "\n\n"
+                parts.append((f"첨부: {masker.mask(name)}", doc + _fence(masked_text)))
         if diffs:
             parts.append(("스크립트와 녹음이 다르게 적힌 곳",
                           "휴대폰 스크립트와 PC 받아쓰기를 맞대어 본 것. 어느 쪽이 맞는지는 확인되지 않음\n\n" + "\n".join(diffs)))
@@ -954,7 +968,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         if attachments:
             parts.append(("본문을 읽지 못한 첨부", "\n".join(
                 f"- {masker.mask(a)} (원본은 서버에만 있음. "
-                + (stt_note if a in audio else "사진의 글자 인식은 아직 지원하지 않음") + ")"
+                + (stt_note if a in audio else said[a]) + ")"
                 for a in attachments)))
 
         memo_view = sources[0][1] if memo else ""
@@ -1299,14 +1313,22 @@ class IntakeApp(SecretWorkshop, CheckDesk):
 
     def add_logic(self, username: str, title: str, memo: str, files: list[tuple[str, bytes]]) -> dict:
         """핵심 로직: 원본 폴더와 80-private에만 둔다."""
-        texts = [memo] if memo.strip() else []
-        for _, data in files:
-            t = read_text(data)
+        texts, keep, why = [memo] if memo.strip() else [], [], ""
+        for name, data in files:
+            t, note = _read(name, data)
+            if t is None and Path(name).suffix.lower() not in DOC_EXT:  # 확장자가 낯선 코드 파일도 글이면 읽는다
+                t = read_text(data)
             if t is not None:
                 texts.append(t)
+            if t is None or Path(name).suffix.lower() in DOC_EXT:  # 뽑은 글만으로는 다 담기지 않는다
+                keep.append((name, data))
+            if t is None or note:
+                why = why or f"{name}: {note}"
         text = "\n\n".join(x.strip() for x in texts if x.strip())
         if not text:
-            return {"error": "로직 본문(메모나 텍스트 파일)을 넣어 주세요."}
+            return {"error": f"글을 읽지 못했습니다. {why}" if why else "로직 본문(메모나 읽을 수 있는 파일)을 넣어 주세요."}
+        if why:
+            text += f"\n\n({why}. 전체는 서버의 원본에 있음)"
         now = datetime.now(self.tz)
         name = self.private.safe_title(title) if title.strip() else None
         if title.strip() and not name:
@@ -1316,6 +1338,8 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         raw = self.raw / now.strftime("%Y/%m") / rid
         raw.mkdir(parents=True, exist_ok=True)
         (raw / "logic.txt").write_text(text, encoding="utf-8")
+        for i, (name, data) in enumerate(keep):
+            (raw / (f"{i}-{name}" if name == "logic.txt" or (raw / name).exists() else name)).write_bytes(data)
         self.private.add_logic(name, text, f"{username} 수집 {rid}", now.strftime("%Y-%m-%d %H:%M"))
         return {"title": name, "raw": rid}
 

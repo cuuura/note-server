@@ -418,8 +418,9 @@ function initCollect(form) {
   if (form.dataset.ready) return; form.dataset.ready = '1';
   const ta = form.querySelector('textarea'), pick = form.querySelector('.fpick'),
     list = form.querySelector('.chips'), box = form.querySelector('.cbox'), err = form.querySelector('.cerr');
-  const MAX = 10, MAXB = 5 * 1048576, MAXA = 100 * 1048576;  // 녹음은 100MB까지
+  const MAX = 10, MAXB = 5 * 1048576, MAXD = 30 * 1048576, MAXA = 100 * 1048576;  // 문서는 30MB, 녹음은 100MB까지
   const isAudio = n => /\.(m4a|mp3|wav|aac|amr|3ga|ogg|oga|opus|flac)$/i.test(n);
+  const isDoc = n => /\.(pdf|hwpx?|docx?|xls[xm]?|pptx)$/i.test(n);
   let files = [];
   const shared = new Map();  // 공유하기로 받은 파일 -> 기기에 잠시 둔 자리
   function dropShared(f) { const k = shared.get(f); if (k) { shared.delete(f); caches.open('shared-v1').then(c => c.delete(k)); } }
@@ -444,7 +445,7 @@ function initCollect(form) {
     if (!keep) say('');  // 공유한 파일은 하나씩 담으므로 앞 파일의 오류를 지우지 않는다
     for (let f of fs) {
       if (files.length >= MAX) { say('파일은 ' + MAX + '개까지 넣을 수 있어요.'); break; }
-      const cap = isAudio(f.name) ? MAXA : MAXB;
+      const cap = isAudio(f.name) ? MAXA : isDoc(f.name) ? MAXD : MAXB;
       if (f.size > cap) { say(f.name + ': ' + cap / 1048576 + 'MB를 넘어요.'); dropShared(f); continue; }
       if (!f.name || /^image\.(png|jpe?g|gif|webp)$/i.test(f.name)) {
         const d = new Date(), p = n => String(n).padStart(2, '0');
