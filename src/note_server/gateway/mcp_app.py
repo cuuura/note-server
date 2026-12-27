@@ -276,9 +276,10 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         """상황을 한 번에 모아 준다. 일을 시작하거나 이어 할 때, 고객사 연락을 받았을 때, 오늘 할 일을 물을 때 먼저 부른다.
         about이 노트 번호("#84")나 제목이면 그 노트 본문과 이어진 일(linked)·비슷한 노트(similar)·사람·출처, 같은 고객사의
         진행 중인 일과 지식을 준다. 고객사나 프로젝트 이름(일부만 써도 된다)이면 끝나지 않은 일(open_tasks)과 마지막 경과,
-        최근 30일에 끝난 일, 지식, 담당자를 준다. 비우면 오늘: 지난 기한(overdue), 오늘(today_tasks), 7일 안(upcoming),
+        최근 30일에 끝난 일, 지식, 담당자, 다른 곳에서 겪은 비슷한 일(similar_cases, for는 어느 일과 비슷한지)을 준다. 비우면 오늘: 지난 기한(overdue), 오늘(today_tasks), 7일 안(upcoming),
         7일 넘게 바뀌지 않은 일(stale), 날짜 없는 일(undated), 사용자의 처리를 기다리는 건수(waiting_for_user:
         unsure(AI가 헷갈려 물은 것)·edit_proposals·area_requests는 웹 승인 화면, inbox_to_check는 웹 알림 화면의 '확인 대기').
+        similar와 similar_cases의 passage는 말이 달라도 뜻이 비슷한 대목이다. 같은 원인이라는 뜻이 아니니 읽어 보고 맞을 때만 참고로 말한다.
         waiting이 true인 일은 다른 사람의 답이나 작업을 기다리는 것이다.
         본문은 about이 가리킨 노트만 있고 나머지는 요약이니, 필요한 것만 read_note로 읽는다. more는 목록에서 잘린 건수다."""
         _, vault, _ = ctx("read")

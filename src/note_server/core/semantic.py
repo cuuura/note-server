@@ -286,11 +286,30 @@ class Meaning:
             return []
         paths = set(paths)
         try:
-            scores = matrix @ self._query(q)
+            v = self._query(q)
         except Exception as e:  # noqa: BLE001 - 모델이 꺼졌으면 글자로만 찾는다. 다시 켜는 것은 start가 한다
             print(f"뜻으로 찾지 못했습니다: {type(e).__name__}: {e}", flush=True)
             self.embed = None
             return []
+        out = self._closest(rows, matrix @ v, paths)
+        if not out:
+            return []
+        floor = max(MIN_SCORE, out[0].score - NEAR_TOP)
+        return [n for n in out if n.score >= floor][:MAX_NOTES]
+
+    def like(self, path: str, paths: Iterable[str], floor: float) -> list[Near]:
+        """paths 안에서 노트 path의 제목·요약과 뜻이 가까운 노트. 계산해 둔 값만 쓰므로 모델을 부르지 않는다."""
+        with self._lock:
+            rows, matrix = self._rows, self._matrix
+        # 노트마다 첫 대목이 제목과 요약이다(refresh). 방금 만든 노트는 아직 없을 수 있다
+        me = next((i for i, (p, _) in enumerate(rows) if p == path), None)
+        if me is None:
+            return []
+        return [n for n in self._closest(rows, matrix @ matrix[me], set(paths) - {path}) if n.score >= floor][:MAX_NOTES]
+
+    @staticmethod
+    def _closest(rows: list[tuple[str, Piece]], scores: Any, paths: set[str]) -> list[Near]:
+        """노트마다 가장 가까운 대목 하나, 가까운 순."""
         best: dict[str, tuple[float, float, int]] = {}  # 노트 → (가장 가까운 점수, 보일 대목의 점수, 그 대목)
         for i, (path, piece) in enumerate(rows):
             if path not in paths:
@@ -299,11 +318,7 @@ class Meaning:
             shown = score + (SECTION_EDGE if piece.section else 0)
             top, was, at = best.get(path, (-1.0, -1.0, i))
             best[path] = (max(top, score), max(was, shown), i if shown > was else at)
-        out = sorted((Near(p, top, rows[i][1]) for p, (top, _, i) in best.items()), key=lambda n: (-n.score, n.path))
-        if not out:
-            return []
-        floor = max(MIN_SCORE, out[0].score - NEAR_TOP)
-        return [n for n in out if n.score >= floor][:MAX_NOTES]
+        return sorted((Near(p, top, rows[i][1]) for p, (top, _, i) in best.items()), key=lambda n: (-n.score, n.path))
 
 
 def by_meaning(q: str) -> bool:

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date as date_type
@@ -1593,6 +1594,17 @@ class Vault(AskMixin, RelateMixin):
                 h.meaning, h.score, h.matched, h.section, h.passage = True, n.score, ["meaning"], n.piece.section, n.piece.text
                 out.append(h)
         return out
+
+    def alike(self, rel: str, paths: Iterable[str]) -> list[tuple[str, str]]:
+        """노트 rel과 뜻이 비슷한 노트와 그 대목. 사람이 끊은 짝은 뺀다."""
+        d = self.links.load()
+
+        def number(p: str) -> int | None:
+            return (self.index.get_meta(p) or {}).get("number")
+
+        me = number(rel)
+        pool = {p for p in paths if not cut_between(d, me, number(p))}
+        return [(n.path, n.piece.text) for n in self.meaning.like(rel, pool, ALIKE)]
 
     # --- 쓰기 ---
     def _writable(self, rel: str) -> None:

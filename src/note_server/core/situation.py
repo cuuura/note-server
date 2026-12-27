@@ -1,6 +1,6 @@
 """상황 모으기: 일 하나·고객사(프로젝트)·오늘에 이어진 노트와 일정을 AI에게 한 번에 준다(MCP get_context).
 
-노트에 이미 있는 속성(고객사·프로젝트·관련 노트·기한)과 링크만 따라 모은다. AI 모델은 쓰지 않는다.
+노트에 이미 있는 속성(고객사·프로젝트·관련 노트·기한)과 링크를 따라 모으고, 말이 달라도 뜻이 비슷한 노트를 더한다(core.semantic).
 본문은 이어 할 노트 하나만 주고, 나머지는 번호·제목·한 줄 요약이다. 폐기된 노트는 빼고 검증된 노트를 앞에 둔다.
 목록이 길어 잘리면 more에 남은 건수를 적는다. AI가 전부 본 것처럼 답하지 않게 하기 위해서다.
 """
@@ -28,6 +28,7 @@ DONE_DAYS = 30  # '최근에 끝난 일'로 보는 기간
 SOON_DAYS = 7  # '다가오는 일'로 보는 기간
 STALE_DAYS = 7  # 이만큼 바뀌지 않았으면 '멈춘 일'
 BODY_MAX = 8000
+CASES = 5  # 고객사·프로젝트에서 비슷한 사례를 찾아볼 일의 수, 보여 줄 사례의 수
 _TEXT_MAX = 200
 _KNOWLEDGE = frozenset({NOTES, CONCEPTS, LOGS})
 _OUTSIDE = frozenset({HUBS, AREAS, META, INBOX, CUSTOMERS, PROJECTS})  # 관련 노트로 치지 않는 폴더
@@ -71,6 +72,11 @@ def _find(vault: Vault, rows: dict[str, dict], about: str) -> str:
             if hits:
                 raise NoteError("ambiguous", f"'{about}'에 맞는 것이 여럿입니다.", fix="사용자에게 어느 것인지 물어보세요.",
                                 details={"candidates": [{"number": r["number"], "title": r["title"]} for r in hits[:LIMIT]]})
+    found = [h for h in vault.search(about, limit=5)["results"] if h["path"] in rows]
+    if found:
+        raise NoteError("not_found", f"그 이름의 노트가 없습니다: {about}",
+                        fix="candidates는 글자나 뜻이 비슷한 노트입니다. 맞는 것이 있으면 그 번호로 다시 부르고, 확실하지 않으면 사용자에게 물어보세요.",
+                        details={"candidates": [_brief(rows[h["path"]]) for h in found]})
     raise NoteError("not_found", f"노트를 찾지 못했습니다: {about}",
                     fix="낱말을 줄여 search로 찾은 뒤 번호('#12')나 고객사·프로젝트 이름으로 다시 부르세요.")
 
@@ -147,6 +153,26 @@ def _belongs(rows: dict[str, dict], key: str, title: str) -> list[dict]:
             and low in (x.lower() for x in link_targets(r["props"].get(key)))]
 
 
+def _pool(rows: dict[str, dict]) -> dict[str, dict]:
+    """비슷한 노트로 보일 수 있는 것: 지식·기록·일정. 지난 내용은 뺀다."""
+    return {p: r for p, r in rows.items() if r["status"] != "outdated"
+            and (p.split("/", 1)[0] in (NOTES, LOGS) or _is_task(r)) and r["type"] != "person"}
+
+
+def _cases(vault: Vault, rows: dict[str, dict], tasks: list[dict], mine: list[dict]) -> list[dict]:
+    """끝나지 않은 일마다, 다른 곳에서 겪은 뜻이 비슷한 노트. for는 어느 일과 비슷한지."""
+    pool = _pool(rows).keys() - {r["path"] for r in mine}
+    out: dict[str, dict] = {}
+    for t in tasks[:CASES]:
+        for p, passage in vault.alike(t["path"], pool):
+            if p in out:
+                out[p]["for"].append(t["number"])
+                continue
+            who = link_targets(rows[p]["props"].get("customer"))
+            out[p] = _brief(rows[p], passage=_cut(passage), **({"customer": who[0]} if who else {}), **{"for": [t["number"]]})
+    return list(out.values())
+
+
 # --- 고객사·프로젝트 ---
 def _subject(vault: Vault, rows: dict[str, dict], rel: str) -> dict[str, Any]:
     me = rows[rel]
@@ -160,11 +186,13 @@ def _subject(vault: Vault, rows: dict[str, dict], rel: str) -> dict[str, Any]:
         out["about"]["body_cut"] = True
     if kind == "customer":
         _put(out, "projects", (_brief(r, project_state=r["props"].get("state")) for r in mine if r["type"] == "project"))
-    _put(out, "open_tasks", (_brief(r) for r in _in_order(r for r in mine if _is_open(r))), 20)
+    tasks = _in_order(r for r in mine if _is_open(r))
+    _put(out, "open_tasks", (_brief(r) for r in tasks), 20)
     _put(out, "recently_done", (_brief(r) for r in _done_since(mine, today - timedelta(days=DONE_DAYS))))
     _put(out, "knowledge", (_brief(r) for r in _best(r for r in mine if r["path"].split("/", 1)[0] in _KNOWLEDGE
                                                      and r["type"] != "person")))
     _put(out, "people", (_brief(r) for r in _best(r for r in mine if r["type"] == "person")))
+    _put(out, "similar_cases", _cases(vault, rows, [r for r in tasks if r["props"].get("state") != "hold"], mine), CASES)
     return out
 
 
@@ -198,18 +226,19 @@ def _note(vault: Vault, rows: dict[str, dict], rel: str) -> dict[str, Any]:
     def take(key: str, items: Iterable[dict], limit: int = LIMIT) -> None:
         items = [r for r in items if r["path"] not in shown]
         shown.update(r["path"] for r in items)
-        _put(out, key, (_brief(r) for r in items), limit)
+        _put(out, key, (_brief(r, **({"passage": says[r["path"]]} if r["path"] in says else {})) for r in items), limit)
 
+    says: dict[str, str] = {}  # 뜻이 비슷한 노트 → 비슷한 대목
     take("sources", (rows[p] for p in sorted(source)))
     take("people", (r for r in near if r["type"] == "person"))
     linked = [r for r in near if r["path"].split("/", 1)[0] not in _OUTSIDE]
     take("linked", [*_in_order(r for r in linked if _is_open(r)), *_best(r for r in linked if not _is_open(r))])
 
-    pool = {p: r for p, r in rows.items() if r["status"] != "outdated"
-            and (p == rel or p.split("/", 1)[0] in (NOTES, LOGS) or _is_task(r))}
+    pool = _pool(rows)
+    says = {p: _cut(t) for p, t in vault.alike(rel, pool.keys() - shown)}
     pool[rel] = me
     found = suggest({p: {k: r[k] for k in ("title", "aliases", "body")} for p, r in pool.items()}, [rel], {rel: shown})
-    take("similar", (rows[x["path"]] for x in found.get(rel, [])))
+    take("similar", (rows[p] for p in dict.fromkeys([*says, *(x["path"] for x in found.get(rel, []))])))
     # 같은 고객사(없으면 같은 프로젝트)의 진행 중인 일과 지식
     for key in ("customer", "project"):
         titles = link_targets(me["props"].get(key))

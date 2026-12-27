@@ -15,6 +15,8 @@ from note_server.gateway.mcp_app import build
 from .conftest import HOWTO_PROPS, HOWTO_SECTIONS
 from .test_gateway import _payload, _settings
 from .test_inbox_merge import _put
+from .test_query import _put as _file
+from .test_semantic import Fake
 
 AI = Agent("me-ai", "draft", via="Claude")
 ME = Agent("me", "full")
@@ -132,3 +134,47 @@ def test_tools_say_whether_they_only_read(vault_dir, tmp_path):
             assert _payload(await c.call_tool("get_context", {}))["kind"] == "day"
 
     asyncio.run(run())
+
+
+# --- 뜻이 비슷한 노트(core.semantic) ---
+@pytest.fixture
+def alike(vault):
+    vault.ensure_areas()
+    _at(vault, "2026-12-26")
+    _task(vault, "A사 하수구 막힘")
+    _file(vault, "10-notes", "배관 청소 요령", "뚫는 차례를 적는다.", type="howto", number=901)
+    _file(vault, "10-notes", "옛 배관 청소 요령", "뚫는 차례를 적는다.", type="howto", status="outdated", number=902)
+    _file(vault, "80-private", "배관 업체 계좌", "배관", type="secret")
+    vault.index.sync()
+    vault.meaning.embed = Fake()
+    vault.meaning.refresh()
+    return vault
+
+
+def test_similar_by_meaning(alike):
+    calls = alike.meaning.embed.calls
+    [hit] = situation.gather(alike, "A사 하수구 막힘")["similar"]
+    assert hit["title"] == "배관 청소 요령" and hit["passage"]
+    out = situation.gather(alike, "A사")
+    [case] = out["similar_cases"]
+    assert case["title"] == "배관 청소 요령" and case["for"] == [out["open_tasks"][0]["number"]]
+    assert alike.meaning.embed.calls == calls  # 계산해 둔 값만 쓴다
+
+
+def test_cut_pair_is_not_similar(alike):
+    n = alike.index.get_meta(alike.locate("A사 하수구 막힘"))["number"]
+    alike.links.load = lambda: {"cuts": [{"a": n, "b": 901}]}
+    assert "similar" not in situation.gather(alike, f"#{n}") and "similar_cases" not in situation.gather(alike, "A사")
+
+
+def test_unknown_name_gives_candidates(alike):
+    with pytest.raises(NoteError) as e:
+        situation.gather(alike, "배관이 샌다는 전화")
+    assert e.value.code == "not_found"
+    assert {c["title"] for c in e.value.details["candidates"]} == {"A사 하수구 막힘", "배관 청소 요령"}
+
+
+def test_works_without_model(vault):
+    vault.ensure_areas()
+    _task(vault, "A사 하수구 막힘")
+    assert situation.gather(vault, "A사")["open_tasks"] and situation.gather(vault, "A사 하수구 막힘")["ok"]
