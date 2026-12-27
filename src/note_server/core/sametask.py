@@ -111,12 +111,17 @@ def same_task_hint(title: str, note: Note, tasks: list[OpenTask]) -> list[dict]:
     return out
 
 
+def not_sure(text: str) -> bool:
+    """원인을 아직 모른다고 적은 글인지."""
+    return bool(_NOT_SURE.search(text))
+
+
 def cause_hint(note: Note) -> list[dict]:
     """원인을 확인하지 못한 문제 해결 노트. 아직 끝나지 않은 일이니 요청·장애에 적어야 한다."""
     if note.properties.get("type") != "troubleshooting":
         return []
     sec = note.section("원인")
-    if sec is None or not _NOT_SURE.search(sec.content):
+    if sec is None or not not_sure(sec.content):
         return []
     return [{"code": "cause_not_confirmed", "message": "원인을 확인하지 못한 문제 해결 노트입니다.",
              "fix": "아직 조사 중이면 요청·장애에 적습니다. 같은 일의 일정이 있으면 update_task(memo=...)로 옮기고, 없으면 "

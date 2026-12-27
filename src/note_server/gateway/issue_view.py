@@ -105,12 +105,16 @@ def say_change(text: str, names: dict[str, str], values: dict[str, dict]) -> str
     return "; ".join(out)
 
 
+def done_day(completed: Any) -> str:
+    """'12월 23일 끝남'."""
+    return (day_ko(str(completed)[:10]).split("(")[0] + " " if completed else "") + "끝남"
+
+
 def _state(props: dict[str, Any]) -> str:
     """'12월 23일 끝남' 또는 '할 일 · 기한 12월 28일(월)'."""
     state = str(props.get("state") or "todo")
     if state == "done":
-        day = day_ko(str(props["completed"])[:10]).split("(")[0] + " " if props.get("completed") else ""
-        return f"{day}끝남"
+        return done_day(props.get("completed"))
     return STATES.get(state, state) + (f" · 기한 {day_ko(props['due'])}" if props.get("due") else "")
 
 
@@ -130,7 +134,9 @@ def _entries(body: str) -> list[progress.Entry] | None:
 
 
 def card(props: dict[str, Any], entries: list[progress.Entry] | None, ref: str, csrf: str,
-         render: Callable[[str], str], chain: dict[str, list[dict]], url: Callable[[str], str]) -> str:
+         render: Callable[[str], str], chain: dict[str, list[dict]], url: Callable[[str], str],
+         foot: str = "") -> str:
+    """맨 위 카드. foot은 카드 아래쪽에 붙일 것(지식 노트로 정리)."""
     state = str(props.get("state") or "todo")
     buttons = "".join(
         f'<button name="state" value="{k}"{" class=on aria-current=true disabled" if k == state else ""}>{v}</button>'
@@ -147,7 +153,7 @@ def card(props: dict[str, Any], entries: list[progress.Entry] | None, ref: str, 
         now = '<div class="now none">아직 적힌 경과가 없어요.</div>'
     return (f'<section class="wcard" aria-label="지금 상태"><div class="wtop"><form class="wst" method="post" action="/notes/progress">'
             f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="n" value="{html.escape(ref)}">{buttons}</form>'
-            f'{facts}</div>{now}{links(chain, url)}</section>')
+            f'{facts}</div>{now}{links(chain, url)}{foot}</section>')
 
 
 def timeline(entries: list[progress.Entry], ref: str, csrf: str, render: Callable[[str], str],
