@@ -38,6 +38,11 @@ from ..masking.mask import DICT_KINDS, Masker, norm
 from ..masking.private import EXCLUDE, OLD, RESERVED, UNSORTED, _vals
 
 
+def _part(request: Request) -> bool:
+    """화면을 옮기지 않고 스크립트가 보낸 요청인가. 결과를 JSON으로 돌려준다."""
+    return request.headers.get("X-Part") == "1"
+
+
 def _locked(json_reply: bool = False):
     """비밀 노트 열 때 인증(설정 › 로그인 보안)을 켠 사람은 인증한 뒤에만. 인증 화면은 창구(/review/unlock)가 띄운다."""
     def deco(fn):
@@ -48,7 +53,7 @@ def _locked(json_reply: bool = False):
             if user and user.secret_lock:
                 sid = _sid(self.accounts, request)
                 if not self.accounts.secret_left(sid, user):
-                    if json_reply:
+                    if json_reply or _part(request):
                         return JSONResponse({"error": "비밀 노트 인증 시간이 지났어요. 새 탭에서 인증한 뒤 다시 눌러 주세요.",
                                              "unlock": unlock_url("/collect/secret")}, status_code=423)
                     here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
@@ -63,6 +68,7 @@ def _locked(json_reply: bool = False):
 KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키·인증서",
            "conn": "접속 문자열"}
 _ACTIONS = ("rename", "merge", "delete", "restore", "move", "declassify", "unexclude", "ignore")
+EXC_SHOWN = 100  # '비밀 아님으로 뺀 값'에서 한 번에 보이는 줄 수
 NEW_NOTE = "+new"  # 비밀 노트 고르는 칸에서 '새 비밀 노트'를 고른 값
 
 
@@ -103,7 +109,8 @@ background:var(--card);color:inherit;font:inherit;font-size:14px}.ws-ai-sum{font
 .ws-ask-a .v{filter:blur(4px);cursor:pointer;background:var(--ok-bg);border-radius:4px;padding:0 3px}.ws-ask-a .v.on{filter:none}
 .ws-ask-a .v.bad{background:#fde7e4;color:#9f1f13;text-decoration:underline wavy}.ws-ask-n a{margin-right:10px}
 .ws-exc{padding:8px 0;border-bottom:1px solid var(--line)}.ws-exc input[hidden]{display:none}.ws-exc .grow{flex:1 1 100%;overflow-wrap:anywhere}
-.ws-seen{margin-top:12px}.ws-seen>summary{color:var(--mut);font-size:13px}
+.ws-exc.done>:not(.grow):not(.ws-res){display:none}.ws-res{flex:1 1 100%;margin:0;font-size:13px;color:var(--ok-fg,var(--mut))}.ws-res.err{color:#9f1f13}
+.ws-seen{margin-top:12px}.ws-seen[hidden]{display:none}.ws-seen>summary{color:var(--mut);font-size:13px}
 .ws-blur{filter:blur(4px)}.ws-blur:hover,.ws-blur:focus{filter:none}#ws-decl{padding:10px;border:1px solid var(--line);border-radius:10px}#ws-decl[hidden],#ws-move[hidden]{display:none}
 </style>"""
 
@@ -260,6 +267,14 @@ class SecretWorkshop:
                 '<script src="/collect/secret.js" defer></script>')
         return self._ws_page(body, sid)
 
+    def _ws_exc_reply(self, into: str = "") -> Response:
+        """'비밀 아님으로 뺀 값'에서 누른 결과: 남은 수와, 비밀로 돌렸으면 넣은 노트."""
+        done = self.private.reviewed_values()
+        vals = [norm(v) for v, _ in self.private.excluded_values()]
+        seen = sum(v in done for v in vals)
+        return JSONResponse({"ok": True, "left": len(vals) - seen, "seen": seen, "note": into, "url": _q(into) if into else ""},
+                            headers={"Cache-Control": "no-store"})
+
     def _ws_excluded(self, csrf: str, notes: list[str], opened: bool = False) -> str:
         """'비밀 아님으로 뺀 값': 아직 확인하지 않은 값(다시 비밀로·무시)과, 사람이 확인한 값(접어 둠)."""
         exc = self.private.excluded_values()
@@ -284,11 +299,13 @@ class SecretWorkshop:
         todo = [(v, w) for v, w in exc if norm(v) not in done]
         seen = [(v, w) for v, w in exc if norm(v) in done]
         return (f'<section class="ws-sec" id="ws-exc"><details{" open" if opened else ""}><summary><b>비밀 아님으로 뺀 값</b> '
-                f'<small style="color:var(--mut)">확인할 값 {len(todo)}개</small></summary>'
+                f'<small style="color:var(--mut)">확인할 값 <span id="ws-left">{len(todo)}</span>개</small></summary>'
                 '<p class="ws-hint">비밀이면 다시 비밀로 돌리고, 아니면 무시하세요. 돌린 값은 AI가 다시 빼지 못해요.</p>'
-                + ("".join(row(v, w, False) for v, w in todo[-100:][::-1]) or '<p class="ws-hint">확인할 값이 없어요.</p>')
-                + (f'<details class="ws-seen"><summary>무시한 값 {len(seen)}개</summary>'
-                   + "".join(row(v, w, True) for v, w in seen[-100:][::-1]) + "</details>" if seen else "")
+                + (f'<p class="ws-hint">최근 {EXC_SHOWN}개만 보여요. 다 처리하면 나머지가 이어서 나와요.</p>' if len(todo) > EXC_SHOWN else "")
+                + "".join(row(v, w, False) for v, w in todo[-EXC_SHOWN:][::-1])
+                + f'<p class="ws-hint" id="ws-none"{" hidden" if todo else ""}>확인할 값이 없어요.</p>'
+                f'<details class="ws-seen"{"" if seen else " hidden"}><summary>무시한 값 <span id="ws-seen-n">{len(seen)}</span>개</summary>'
+                + "".join(row(v, w, True) for v, w in seen[-EXC_SHOWN:][::-1]) + "</details>"
                 + '</details></section>')
 
     @_locked()
@@ -646,14 +663,18 @@ class SecretWorkshop:
     @_locked()
     async def ws_action(self, request: Request) -> Response:
         from .app import _csrf, _sid
-        user = self._ws_user(request)
+        user, part = self._ws_user(request), _part(request)
         if not user:
+            if part:
+                return JSONResponse({"error": "로그인이 풀렸어요. 새로 고침해서 다시 로그인해 주세요."}, status_code=401)
             return RedirectResponse("/collect/secret", status_code=303)
         sid = _sid(self.accounts, request)
         form = await request.form()
         title = str(form.get("t", ""))
         back = f'<a href="{_esc(_q(title))}">← 돌아가기</a>'
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
+            if part:
+                return JSONResponse({"error": "요청이 만료됐어요. 새로 고침한 뒤 다시 눌러 주세요."}, status_code=403)
             return self._ws_page(f'<p class="flash err">요청이 만료됐어요. 다시 해 주세요.</p>{back}', sid, 400)
         op, ver = str(form.get("op", "")), str(form.get("version", ""))
         if op not in _ACTIONS or (title == EXCLUDE and op not in ("unexclude", "ignore")):
@@ -681,6 +702,8 @@ class SecretWorkshop:
                 return RedirectResponse(_q(title) + "&ok=declassified", status_code=303)
             if op == "ignore":
                 await run_in_threadpool(self.private.ignore, user.username, str(form.get("value", "")))
+                if part:
+                    return await run_in_threadpool(self._ws_exc_reply)
                 return RedirectResponse("/collect/secret?ignored=1#ws-exc", status_code=303)
             if op == "unexclude":
                 into = str(form.get("into", ""))
@@ -689,10 +712,14 @@ class SecretWorkshop:
                     self.private.unexclude, user.username, str(form.get("value", "")),
                     str(form.get("new", "")).strip() if fresh else into, str(form.get("kind", "")), create=fresh))
                 self.sweep.again()  # 이미 노트에 있던 이 값도 다시 가린다
+                if part:
+                    return await run_in_threadpool(self._ws_exc_reply, into)
                 return RedirectResponse(_q(into) + "&ok=saved", status_code=303)
             await run_in_threadpool(self.private.restore_version, user.username, title, str(form.get("stamp", "")), ver)
             return RedirectResponse(_q(title) + "&ok=restored", status_code=303)
         except NoteError as e:
+            if part:
+                return JSONResponse({"error": e.message, "gone": e.code == "not_found"}, status_code=400)
             if e.code == "not_found" and not self.private.exists(title):
                 # 링크를 고치는 동안 버튼을 또 누르면 옛 이름으로 다시 온다. 지금 노트로 보낸다
                 now = self.private.moved_to(title)
@@ -796,7 +823,51 @@ WORKSHOP_JS = r"""'use strict';
     const sync = () => { name.hidden = into.value !== '+new'; name.required = !name.hidden; };
     into.addEventListener('change', () => { sync(); if (!name.hidden) name.focus(); });
     window.addEventListener('pageshow', sync); sync();
+    f.addEventListener('submit', e => { e.preventDefault(); excSend(f, e.submitter); });
   });
+  // 다시 비밀로·무시: 화면을 옮기지 않고 그 줄만 바꾼다
+  function excNote(f, cls) {
+    let p = f.querySelector('.ws-res');
+    if (!p) { p = document.createElement('p'); p.setAttribute('role', 'status'); f.append(p); }
+    p.className = 'ws-res' + (cls ? ' ' + cls : ''); p.textContent = ''; return p;
+  }
+  async function excSend(f, btn) {
+    if (!btn || f.dataset.busy) return;
+    f.dataset.busy = '1';
+    const data = new FormData(f), label = btn.textContent, btns = [...f.querySelectorAll('button')];
+    data.set('op', btn.value);
+    btns.forEach(b => { b.disabled = true; }); btn.textContent = '처리 중…';
+    let d = {}, ok = false;
+    try {
+      const r = await fetch('/collect/secret/action', {method: 'POST', credentials: 'same-origin', headers: {'X-Part': '1'}, body: data});
+      d = await r.json().catch(() => ({error: '처리하지 못했어요 (' + r.status + ').'})); ok = r.ok && d.ok;
+    } catch (err) { d = {error: '서버에 닿지 못했어요. 다시 눌러 주세요.'}; }
+    btn.textContent = label;
+    if (!ok) {
+      btns.forEach(b => { b.disabled = false; }); delete f.dataset.busy;
+      const p = excNote(f, 'err');
+      p.textContent = d.gone ? '이미 처리된 값이에요. 새로 고침하면 목록에서 사라져요.' : d.error || '처리하지 못했어요.';
+      unlock(p, d); return;
+    }
+    const seen = document.querySelector('.ws-seen');
+    document.getElementById('ws-left').textContent = d.left;
+    document.getElementById('ws-seen-n').textContent = d.seen;
+    seen.hidden = !d.seen;
+    if (d.note) {
+      const known = [...f.querySelector('select[name=into]').options].some(o => o.value === d.note);
+      if (!known) document.querySelectorAll('form.ws-exc select[name=into]').forEach(s => {
+        const o = document.createElement('option'); o.textContent = d.note; s.lastElementChild.before(o); });
+      f.classList.add('done');
+      const a = document.createElement('a'); a.href = d.url; a.textContent = d.note;
+      excNote(f).append('비밀로 돌렸어요: ', a);
+    } else {
+      btn.remove(); btns.forEach(b => { b.disabled = false; }); delete f.dataset.busy;
+      seen.querySelector('summary').after(f);
+    }
+    const more = document.querySelector('#ws-exc>details>form.ws-exc:not(.done)');
+    document.getElementById('ws-none').hidden = d.left > 0;
+    if (!more && d.left > 0) location.href = '/collect/secret?ignored=1&n=' + d.left + '#ws-exc';
+  }
   const form = document.getElementById('ws-form');
   if (!form) return;
   const msg = document.getElementById('ws-msg');

@@ -490,11 +490,11 @@ def test_ignore_excluded_value(vault, tmp_path):
     c = _client(app)
     _, _, csrf = _edit(c)
     _excluded(app, "portal1", "행정실7")
-    assert "확인할 값 2개" in c.get("/collect/secret").text
+    assert 'id="ws-left">2<' in c.get("/collect/secret").text
     r = _act(c, csrf, "ignore", "portal1")
     assert r.status_code == 303 and "ignored=1" in r.headers["location"]
     page = c.get("/collect/secret").text
-    assert "확인할 값 1개" in page and "무시한 값 1개" in page
+    assert 'id="ws-left">1<' in page and 'id="ws-seen-n">1<' in page
     assert "portal1" in app.private.excluded()  # 계속 가리지 않는다
     assert "portal1" not in (tmp_path / "private" / ".changes.jsonl").read_text(encoding="utf-8")
     # AI가 다른 값을 더 빼도 무시한 표시는 남고, 다시 비밀로 돌리면 사라진다
@@ -531,3 +531,22 @@ def test_unexclude_hides_value_already_in_notes(vault, tmp_path):
     assert app.sweep.run(ai=False) == 0 and "행정실7" in p.read_text(encoding="utf-8")
     assert _act(c, csrf, "unexclude", "행정실7", kind="account", into=NOTE).status_code == 303
     assert app.sweep.run(ai=False) == 1 and f"[[{NOTE}|🔒계정 1]]" in p.read_text(encoding="utf-8")
+
+
+def test_excluded_buttons_answer_in_place(vault, tmp_path):
+    """스크립트가 보내면(X-Part) 화면을 옮기지 않고 남은 수를 돌려준다."""
+    app, _ = _app(vault, tmp_path)
+    c = _client(app)
+    _, _, csrf = _edit(c)
+    _excluded(app, "portal1", "행정실7", "another9")
+
+    def act(op, value, token=csrf, **kw):
+        return c.post("/collect/secret/action", headers={"X-Part": "1"},
+                      data={"csrf": token, "op": op, "t": "제외 목록", "value": value, **kw})
+
+    assert act("ignore", "portal1").json() == {"ok": True, "left": 2, "seen": 1, "note": "", "url": ""}
+    d = act("unexclude", "행정실7", kind="account", into="+new", new="A사 원격 PC").json()
+    assert (d["left"], d["seen"], d["note"]) == (1, 1, "A사 원격 PC") and d["url"]
+    r = act("ignore", "행정실7")  # 두 번 눌렀을 때
+    assert r.status_code == 400 and r.json()["gone"]
+    assert act("ignore", "another9", token="x").status_code == 403
