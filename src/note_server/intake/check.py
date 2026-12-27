@@ -25,7 +25,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
-from ..core.claude_link import FireFailed, fire
+from ..core.claude_link import ASK, FireFailed, fire
 from ..core.errors import NoteError
 from ..core.note import link_targets, version_hash
 from ..core.schema import CHECK, INBOX
@@ -42,8 +42,6 @@ RUN_WAIT = 30 * 60  # 내 Claude에 맡긴 뒤 이 시간(초)이 지나도 그�
 RUN_KEEP = 7 * 86400
 FIELDS = ("title", "kind", "project", "todos", "order")
 MASK_KINDS = ("password", "ip", "account", "id", "key")
-ASK = ("NeuroNote 수집함의 {n} 노트를 정리해 줘. get_guidelines와 get_guidelines(type=\"inbox\")를 먼저 읽고, 각 노트의 '확인한 내용'에 적힌 "
-       "제목·종류·프로젝트·할 일·지시를 따라 노트와 일정 초안을 만들어 줘. 끝나면 만든 것을 번호와 함께 짧게 알려 줘.")
 _SECTION_RX = re.compile(rf"\A## {SECTION}\n.*?(?=^## |\Z)", re.S | re.M)
 _BAD_NAME = re.compile(r"[\[\]|#^\\/:*?\"<>]")
 
@@ -477,7 +475,10 @@ class CheckDesk:
         try:
             d = json.loads((self.raw / ".tidy.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {}
+            d = {}
+        for k, v in self.vault.knowledge_runs().items():  # 승인 화면의 지식 후보에서 맡긴 것
+            if k not in d or d[k]["at"] < v["at"]:
+                d[k] = {**v, "made": 0}
         return {k: v for k, v in d.items() if time.time() - v["at"] < RUN_KEEP}
 
     def _set_run(self, nums: list[str], run: dict) -> None:

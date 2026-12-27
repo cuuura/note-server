@@ -24,7 +24,7 @@ from ..core.risky import risky_commands
 from ..core.spaces import Spaces
 from ..core.templates import TYPE_LABELS
 from ..core.vault import Agent, Vault
-from . import ask_view
+from . import ask_view, knowledge_view
 from .accounts import DEVICE_COOKIE, Accounts, User, client_ip
 from .logins import open_session
 from .members import Members
@@ -283,7 +283,7 @@ class ReviewApp:
         groups = vault.ask_groups()
         proposals = vault.pending_proposals()
         area_reqs = vault.area_requests.pending()
-        counts = {"fix": len(groups), "edits": len(proposals), "areas": len(area_reqs)}
+        counts = {"fix": len(groups), "edits": len(proposals), "areas": len(area_reqs), "know": len(vault.knowledge_candidates())}
         tab = q.get("tab", "")
         if tab not in counts:  # 할 일이 있는 첫 칸을 연다
             tab = "edits" if "proposal" in q or "pdone" in q else next((k for k, n in counts.items() if n), "fix")
@@ -291,18 +291,23 @@ class ReviewApp:
         if q.get("ans"):
             skip = q.get("skip", "0")
             notice += ask_view.answered_notice(vault, q["ans"], csrf, int(skip) if skip.isdigit() else 0)
+        notice += knowledge_view.notice(q, csrf)
         if q.get("undone"):
             notice += '<p class="flash" role="status">✓ 되돌리고 질문을 다시 열었어요.</p>'
         if q.get("err"):
             notice += f'<p class="flash err" role="alert">{html.escape(q["err"][:200])}</p>'
         cats = "".join(f'<a href="/review?tab={k}"{" class=on aria-current=page" if k == tab else ""}>{name}<i>{counts[k]}</i></a>'
-                       for k, name in (("fix", "AI 보정"), ("edits", "수정 제안"), ("areas", "영역 변경")))
+                       for k, name in (("fix", "AI 보정"), ("edits", "수정 제안"), ("areas", "영역 변경"), ("know", "지식 후보")))
         if tab == "fix":
             lead = "AI가 제대로 적었는지 자신 없는 곳이에요. 맞는 답을 누르면 노트에 바로 들어가요."
             body, none = ask_view.fix_list(vault, groups, csrf, q.get("k", "")), "답할 것이 없어요."
         elif tab == "edits":
             lead = "검증된 노트를 AI가 고치자고 제안했어요. 바뀐 부분을 보고 반영하거나 반려하세요."
             body, none = self._proposal_cards(proposals, vault, sid), "수정 제안이 없어요."
+        elif tab == "know":
+            lead = "끝난 일 중 원인이 확인된 것이에요. 다시 쓸 만한 것만 정리하면 AI가 지식 노트로 써요."
+            body = knowledge_view.tab(vault, csrf, bool(self.accounts and self.accounts.claude(user.username)))
+            none = "지식으로 남길 만한 끝난 일이 없어요."
         else:
             lead = "AI가 영역(개인/업무·소속·주제)을 바꾸자고 요청했어요. 열어서 전부 또는 골라서 반영하거나 반려하세요."
             body, none = self._area_cards(area_reqs), "영역 변경 요청이 없어요."
@@ -311,6 +316,10 @@ class ReviewApp:
         main = (f'<div class="inner"><div class="phead"><h1 class="title">승인</h1></div>'
                 f'<nav class="cats" aria-label="승인 종류">{cats}</nav><p class="lead">{lead}</p>{notice}{body}</div>')
         return self.ui(request, user, "승인", main, tab="review")
+
+    async def knowledge(self, request: Request) -> Response:
+        """지식 후보의 '정리'·'남기지 않음'·되돌리기."""
+        return await knowledge_view.act(self, request, request.cookies.get(COOKIE, ""))
 
     async def ask(self, request: Request) -> Response:
         """AI 보정의 질문에 답한다."""
@@ -789,6 +798,7 @@ class ReviewApp:
         server.custom_route("/review/open", methods=["GET"], include_in_schema=False)(self.open_title)
         server.custom_route("/review/ask", methods=["POST"], include_in_schema=False)(self.ask)
         server.custom_route("/review/ask/undo", methods=["POST"], include_in_schema=False)(self.ask_undo)
+        server.custom_route("/review/knowledge", methods=["POST"], include_in_schema=False)(self.knowledge)
         server.custom_route("/review/bulk", methods=["POST"], include_in_schema=False)(self.bulk)
         server.custom_route("/review/note", methods=["GET", "POST"], include_in_schema=False)(self.note)
         server.custom_route("/review/proposal", methods=["GET", "POST"], include_in_schema=False)(self.proposal)
