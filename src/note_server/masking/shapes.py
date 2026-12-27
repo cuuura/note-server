@@ -105,9 +105,25 @@ def _table(rows: list[list[tuple[int, str]]]) -> Iterator[Span]:
                 if i < len(r):
                     yield from _pick(r[i], kind, sure)
         return
+    top: list[tuple[int, str]] = []  # 구분선 없는 표(문서·엑셀에서 옮긴 것)의 머리글 줄
     for r in body:
-        for (_, name), cell in zip(r, r[1:]):
-            yield from _pick(cell, _label(name), sure)
+        kinds = [_label(c) for _, c in r]
+        if any(kinds):
+            top = r if rule is None and _heading(r, kinds, sure) else []
+        for i, cell in enumerate(r):
+            if top:
+                if r is not top and i < len(top):
+                    yield from _pick(cell, _label(top[i][1]), sure)
+            elif i:
+                yield from _pick(cell, kinds[i - 1], sure)
+
+
+def _heading(row: list[tuple[int, str]], kinds: list[str], sure: bool) -> bool:
+    """칸 이름만 적힌 줄인가. 이름표가 나란하거나(계정 | 비밀번호), 이름표 옆에 값이 없으면 그렇다."""
+    if len(row) > 2 and any(a and b for a, b in zip(kinds, kinds[1:])):
+        return True
+    return len(row) > 1 and not any(
+        list(_pick(cell, kind, sure)) or cell[1] == "" for kind, cell in zip(kinds, row[1:]) if kind)
 
 
 def _pick(cell: tuple[int, str], kind: str, sure: bool) -> Iterator[Span]:
