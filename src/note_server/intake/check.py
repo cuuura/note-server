@@ -42,7 +42,7 @@ RUN_WAIT = 30 * 60  # 내 Claude에 맡긴 뒤 이 시간(초)이 지나도 그�
 RUN_KEEP = 7 * 86400
 FIELDS = ("title", "kind", "project", "todos", "order")
 MASK_KINDS = ("password", "ip", "account", "id", "key")
-ASK = ("NeuroNote 수집함의 {n} 노트를 정리해 줘. get_guidelines를 먼저 읽고, 각 노트의 '확인한 내용'에 적힌 "
+ASK = ("NeuroNote 수집함의 {n} 노트를 정리해 줘. get_guidelines와 get_guidelines(type=\"inbox\")를 먼저 읽고, 각 노트의 '확인한 내용'에 적힌 "
        "제목·종류·프로젝트·할 일·지시를 따라 노트와 일정 초안을 만들어 줘. 끝나면 만든 것을 번호와 함께 짧게 알려 줘.")
 _SECTION_RX = re.compile(rf"\A## {SECTION}\n.*?(?=^## |\Z)", re.S | re.M)
 _BAD_NAME = re.compile(r"[\[\]|#^\\/:*?\"<>]")

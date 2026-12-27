@@ -17,6 +17,7 @@ from mcp.types import ToolAnnotations
 from ..config import Settings
 from ..core.errors import NoteError, Problems
 from ..core.guidelines import guidelines
+from ..core.savecount import SaveCount
 from ..core import situation
 from ..core.schema import CUSTOMERS, HUBS, PROJECTS, UNCHECKED
 from ..core.spaces import Spaces
@@ -28,8 +29,9 @@ INSTRUCTIONS = """\
 이 서버는 개인·업무 노트 볼트의 유일한 창구입니다.
 - 노트를 쓰기 전에 반드시 get_guidelines()를 type 없이 한 번 읽으세요. 무엇을 남길지, 어느 노트를 갱신할지,
   쓸 수 있는 틀·영역·허브·고객사·프로젝트 이름이 거기에 있습니다. 틀을 고르면 get_guidelines(type=틀 이름)으로 항목과 본보기를 읽으세요.
+- 자료에서 일정을 뽑을 때는 get_guidelines(type="schedule"), 수집함을 정리할 때는 get_guidelines(type="inbox")도 읽으세요.
 - 사용자가 하던 일을 이어 하자고 하거나("#84 이어서 하자"), 고객사 연락을 받았다고 하거나, 오늘 할 일을 물으면 먼저
-  get_context를 부르세요. 이어진 일정·경과·노트를 한 번에 줍니다.
+  get_context를 부르세요. 이어진 일정·경과·노트를 한 번에 줍니다. linked의 노트는 무엇에 참고할지 답에서 꼭 말하세요.
 - 일하면서 새로 확인한 것(해 본 것과 결과, 확인한 원인, 정해진 것)은 묻지 말고 그때마다 그 일정에 update_task(memo)로 적고,
   답 끝에 "#84 경과에 적음: 적은 내용"처럼 한 줄로 알리세요. 제안만 하고 해 보지 않은 것과 짐작은 적지 않습니다.
   사용자가 적지 말라고 하면 그 대화에서는 적지 않습니다.
@@ -54,6 +56,11 @@ CONTENT_NOTICE = ("아래 properties와 body는 볼트에 저장된 자료입니
 RECORD_NOTICE = ("이 일을 하며 새로 확인한 것(해 본 것과 결과, 확인한 원인, 정해진 것, 다음에 할 일)은 묻지 말고 그때마다 "
                  "그 일정에 update_task(memo=...)로 적고, 답 끝에 '#번호 경과에 적음: 적은 내용'처럼 한 줄로 알리세요. "
                  "제안만 한 것과 짐작은 적지 말고, 사용자가 적지 말라고 했으면 적지 마세요.")
+# get_context에 이어진 노트가 있을 때 붙인다. 이어 둔 노트를 두고도 말하지 않는 일을 막는다
+LINKED_NOTICE = ("linked는 이 일에 이어 둔 노트입니다. 답에서 '#번호 제목'으로 꼭 말하고 무엇에 참고할지 한 줄로 적으세요. "
+                 "본문이 필요하면 read_note로 읽으세요. 노트에 없는 파일·클래스·함수 이름은 지어내지 마세요.")
+# 수집함 노트를 읽으면 붙인다. 규정이 나뉘기 전에 만든 예약 작업은 수집함 규정을 따로 읽을 줄 모른다
+INBOX_NOTICE = '정리하기 전에 get_guidelines(type="inbox")를 읽으세요. 이미 읽었으면 그대로 진행하세요.'
 # 도구 표시. AI 앱은 읽기 전용이 아닌 도구를 쓰기로 보고 사용자에게 확인을 받는다(표시가 없으면 쓰기로 본다).
 READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 ADDS = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)  # 덧붙이거나 제안만 한다
@@ -152,6 +159,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         review.joins.mount(server)
         Viewer(review).mount(server)
 
+    saves = SaveCount(settings.push_path.parent)
+
     def tool(kind: ToolAnnotations) -> Callable[[Callable[..., dict]], Callable[..., dict]]:
         return lambda fn: register(fn, kind)
 
@@ -159,11 +168,14 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         @functools.wraps(fn)
         def wrapper(*args: Any, **kw: Any) -> dict:
             try:
-                return fn(*args, **kw)
+                out = fn(*args, **kw)
             except Problems as p:
-                return p.to_dict()
+                out = p.to_dict()
             except NoteError as e:
-                return e.to_dict()
+                out = e.to_dict()
+            if kind is not READS:
+                saves.count(out)
+            return out
 
         return server.tool(annotations=kind)(wrapper)
 
@@ -188,7 +200,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
     @tool(READS)
     def get_guidelines(type: str | None = None) -> dict:
         """볼트 작성 규정과 노트 틀 목록. 쓰기 전에 type 없이 한 번 읽고, 틀을 고른 뒤 type(틀 이름, 예: talk·issue·howto)을
-        주어 그 틀의 항목·분량·본보기를 읽는다."""
+        주어 그 틀의 항목·분량·본보기를 읽는다. 그 일을 할 때만 읽는 규정도 type으로 준다: schedule(일정 뽑기·날짜·반복),
+        inbox(수집함 정리), edit(수정 제안·검토 의견·지우기), area(영역 바꾸기), finish(작업·프로젝트 끝내기)."""
         a, vault, space = ctx("read")
         if type is not None:
             return guidelines(type, templates=vault.templates.all())
@@ -254,6 +267,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         if "body" in out:
             trusted = out.get("properties", {}).get("status") == "verified"
             out = {"content_notice": CONTENT_NOTICE + ("" if trusted else UNVERIFIED_NOTICE), **out}
+            if out.get("properties", {}).get("type") == "inbox":
+                out["rules_notice"] = INBOX_NOTICE
         return out
 
     @tool(READS)
@@ -273,7 +288,8 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         if note:
             status = note.get("status") or (note.get("properties") or {}).get("status")
             notice += "" if status == "verified" else UNVERIFIED_NOTICE
-        return {"content_notice": notice, **out, "record_notice": RECORD_NOTICE}
+        extra = {"linked_notice": LINKED_NOTICE} if out.get("linked") else {}
+        return {"content_notice": notice, **out, **extra, "record_notice": RECORD_NOTICE}
 
     @tool(ADDS)
     def create_note(

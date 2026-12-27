@@ -15,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from ..config import Settings
+from ..core.savecount import SaveCount
 from ..core.usage import human
 from ..watch import GRACE, LLM, SERVICES, State, Watch, build_version, span, when
 from .admin_page import AdminPage
@@ -42,6 +43,7 @@ class StatusPage:
         self.admin, self.settings = admin, settings
         self.tz = ZoneInfo(settings.tz)
         self.watch = Watch(settings)
+        self.saves = SaveCount(settings.push_path.parent)
 
     def _row(self, s: State, now: float) -> str:
         cls, word = ("bad", "멈춤") if s.down else ("", "정상")
@@ -80,6 +82,9 @@ class StatusPage:
         if cur and len(builds) > 1:
             info.append(("직전 버전", builds[1]["version"]))
         info.append(("남은 공간", human(shutil.disk_usage(self.settings.vault).free)))
+        ok, bad, why = self.saves.week(now)
+        info.append(("AI 저장", (f"지난 7일 {ok + bad}번 가운데 {bad}번 거부" + (f" · 많은 까닭 {', '.join(why)}" if why else ""))
+                     if ok + bad else "지난 7일 동안 없음"))
         his = "".join(
             f'<li><span>{SERVICES[o["name"]].label}</span><span>{when(o["start"], tz, now)}'
             f'{" · " + span(o["end"] - o["start"]) if o["end"] else "부터"}</span></li>'
@@ -87,7 +92,7 @@ class StatusPage:
         return (f'{CSS}<a class="crumb" href="/admin">← 회원 관리</a><div class="phead"><h1 class="title">서버 상태</h1></div>'
                 f'{self._top(states, now)}'
                 + (f'<div class="box"><ul class="stl">{"".join(self._row(s, now) for s in states)}</ul></div>' if states else "")
-                + '<div class="box"><h3>버전과 저장 공간</h3><dl class="kv" style="margin-bottom:0">'
+                + '<div class="box"><h3>버전과 저장</h3><dl class="kv" style="margin-bottom:0">'
                 + "".join(f"<dt>{k}</dt><dd>{html.escape(v)}</dd>" for k, v in info) + "</dl></div>"
                 f'<div class="box"><h3>멈췄던 기록</h3>{f"""<ul class="his">{his}</ul>""" if his else """<p class="tiny">없어요</p>"""}</div>')
 

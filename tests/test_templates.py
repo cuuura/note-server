@@ -159,3 +159,17 @@ def test_mcp_returns_template_when_rejected(vault_dir, tmp_path):
     import asyncio
 
     asyncio.run(run())
+
+
+def test_rules_are_split_by_work():
+    core = guidelines()["rules"]
+    assert len(core) < 9000 and "### 날짜 정하기" not in core
+    for name, word in (("schedule", "### 날짜 정하기"), ("inbox", "수집함 정리해줘"), ("edit", "review_note"),
+                       ("area", "request_area_changes"), ("finish", "프로젝트 끝")):
+        assert f"- {name}:" in core  # 언제 읽는지 늘 읽는 규정에 있어야 한다
+        assert word in guidelines(name)["rules"], name
+    # 일정이 생기는 틀에는 일정 규정이 함께 간다
+    for t in ("todo", "issue", "event", "meeting", "task", "일정"):
+        assert "### 날짜 정하기" in guidelines(t)["rules"], t
+    assert "rules" not in guidelines("howto")
+    assert "schedule" in guidelines("없음")["topics"]
