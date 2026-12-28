@@ -422,7 +422,7 @@ def test_shared_files_missing_reason():
     from note_server.intake.app import SHARE_NOTE
     from note_server.gateway.viewer import SW_JS
 
-    assert {"open", "big", "empty", "zero", "error"} == set(SHARE_NOTE)
+    assert {"open", "big", "empty", "zero", "error", "full"} == set(SHARE_NOTE)
     assert "share=empty" in SW_JS and "share=zero" in SW_JS and "share=error" in SW_JS and "SamsungBrowser" in SW_JS
     assert r"/Chrome\/153\./" in SW_JS and r"/\.[a-z0-9]{2,5}$/i" in SW_JS
 

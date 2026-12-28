@@ -154,6 +154,9 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         from .status_page import StatusPage
 
         StatusPage(admin, settings).mount(server)
+        from .log_page import LogPage
+
+        LogPage(admin).mount(server)
 
         review.joins = JoinPage(review, settings.public_url)
         review.joins.mount(server)

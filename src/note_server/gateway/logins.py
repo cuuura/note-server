@@ -50,6 +50,10 @@ class LoginAlerts:
             if u.admin and not u.disabled:
                 self._post(u, f"{u.username}|member|{what}", title, body, url, quiet=True)
 
+    def quota(self, user: User, level: int, title: str, body: str) -> None:
+        """용량 한도: 그 공간의 회원에게."""
+        self._post(user, f"{user.username}|member|quota-{level}", title, body, "/notes/settings#space", quiet=True)
+
     def _post(self, user: User, key: str, title: str, body: str, url: str, quiet: bool = False) -> None:
         space = user.space or self.default_space
         try:

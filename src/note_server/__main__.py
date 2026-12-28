@@ -193,9 +193,20 @@ def _user(settings, args) -> int:
     import os
 
     from .gateway.accounts import Accounts
+    from .gateway.audit import CONSOLE, GRADE_KO, AdminLog, perm_changes
 
     acc = Accounts(settings.auth_db)
     sub, *rest = args.rest or ["list"]
+
+    def log(kind: str, text: str, name: str, detail: str = "") -> None:  # 관리 화면의 관리 기록에 '서버 콘솔'로 남긴다
+        AdminLog(acc).add(CONSOLE, kind, text, name, detail)
+
+    def perm(name: str, change) -> None:
+        old = acc.get_user(name)
+        change()
+        if old and (what := perm_changes(old, acc.get_user(name))):
+            log("perm", "{}의 권한을 바꿈", name, what)
+
     try:
         if sub == "list":
             for u in acc.list_users():
@@ -206,39 +217,48 @@ def _user(settings, args) -> int:
             space_arg = args.space
             if space_arg is None and args.reviewer and settings.spaces_dir is not None:
                 from .core.spaces import Spaces
+                from .gateway.quota import Quotas
 
                 sp = Spaces(settings)
                 if not sp.exists(rest[0]):  # 사람마다 자기 노트 폴더
                     sp.create(rest[0])
+                    Quotas(acc, sp).fresh(rest[0])
                 space_arg = rest[0]
             space = _known_space(settings, space_arg or "")
             acc.add_user(rest[0], _password(), rest[1], args.agent, reviewer=args.reviewer, space=space)
+            log("join", "{} 계정을 만듦", rest[0], f"공간 {space or settings.default_space}, 등급 {GRADE_KO[rest[1]]}")
             print(f"추가함: {rest[0]} ({rest[1]}, 공간 {space or settings.default_space})")
         elif sub == "space" and len(rest) == 2:
             space = _known_space(settings, rest[1])
+            old = acc._require(rest[0]).space
             acc.set_space(rest[0], space)
+            log("perm", "{}의 공간을 옮김", rest[0], f"{old or settings.default_space} → {space or settings.default_space}")
             print(f"공간 변경: {rest[0]} -> {space or settings.default_space} (발급된 토큰은 끊었습니다)")
         elif sub == "passwd" and len(rest) == 1:
             acc.set_password(rest[0], _password())
+            log("login", "{}의 비밀번호를 재설정함", rest[0])
             print(f"비밀번호를 바꾸고 발급된 토큰을 모두 끊었습니다: {rest[0]}")
         elif sub == "grade" and len(rest) == 2:
-            acc.set_grade(rest[0], rest[1])
+            perm(rest[0], lambda: acc.set_grade(rest[0], rest[1]))
             print(f"등급 변경: {rest[0]} -> {rest[1]}")
         elif sub == "reviewer" and len(rest) == 2 and rest[1] in ("on", "off"):
-            acc.set_reviewer(rest[0], rest[1] == "on")
+            perm(rest[0], lambda: acc.set_reviewer(rest[0], rest[1] == "on"))
             print(f"검토 권한 {'부여' if rest[1] == 'on' else '해제'}: {rest[0]}")
         elif sub == "admin" and len(rest) == 2 and rest[1] in ("on", "off"):
-            acc.set_admin(rest[0], rest[1] == "on")
+            perm(rest[0], lambda: acc.set_admin(rest[0], rest[1] == "on"))
             print(f"관리자 {'지정' if rest[1] == 'on' else '해제'}: {rest[0]} (관리 화면은 /admin)")
         elif sub in ("disable", "enable") and len(rest) == 1:
             acc.set_disabled(rest[0], sub == "disable")
+            log("perm", "{} 계정을 끔" if sub == "disable" else "{} 계정을 다시 켬", rest[0])
             print(f"계정을 {'껐습니다(발급된 토큰도 끊음)' if sub == 'disable' else '다시 켰습니다'}: {rest[0]}")
         elif sub == "webdav" and len(rest) in (1, 2) and (len(rest) == 1 or rest[1] == "off"):
             if len(rest) == 2:
                 acc.clear_dav(rest[0])
+                log("login", "{}의 WebDAV를 끔", rest[0])
                 print(f"WebDAV를 껐습니다: {rest[0]}")
             else:
                 pw = acc.set_dav(rest[0])
+                log("login", "{}의 WebDAV 비밀번호를 만듦", rest[0])
                 u = acc.get_user(rest[0])
                 space = u.space or settings.default_space
                 folder = os.environ.get("NOTE_DAV_FOLDER", "work") if space == settings.default_space else space
@@ -247,11 +267,15 @@ def _user(settings, args) -> int:
                       "이 비밀번호는 다시 보여 주지 않습니다. 잃어버리면 같은 명령으로 새로 만듭니다.")
         elif sub == "totp-reset" and len(rest) == 1:
             acc.totp_disable(rest[0])
+            log("login", "{}의 TOTP를 끔", rest[0])
             print(f"TOTP를 껐습니다: {rest[0]} (비밀번호만으로 로그인한 뒤 설정 › 로그인 보안에서 다시 켭니다)")
         elif sub == "passkeys-clear" and len(rest) == 1:
-            print(f"패스키 {acc.passkey_clear(rest[0])}개를 지웠습니다: {rest[0]}")
+            n = acc.passkey_clear(rest[0])
+            log("login", "{}의 패스키를 지움", rest[0], f"{n}개")
+            print(f"패스키 {n}개를 지웠습니다: {rest[0]}")
         elif sub == "del" and len(rest) == 1:
             acc.delete_user(rest[0])
+            log("join", "{} 계정을 지움", rest[0])
             print(f"삭제함: {rest[0]}")
         else:
             print("사용법: note-server user list | add 이름 등급 [--reviewer] [--space 공간] | passwd 이름 "
@@ -288,7 +312,13 @@ def _space(settings, args) -> int:
                 p = sp.paths(name)
                 print(f"{name}\t{p.vault}" + ("\t(기본)" if name == sp.default else ""))
         elif sub == "add" and len(rest) == 1:
-            p = sp.create(rest[0])
+            from .gateway.accounts import Accounts
+            from .gateway.audit import CONSOLE, AdminLog
+            from .gateway.quota import Quotas
+
+            p, acc = sp.create(rest[0]), Accounts(settings.auth_db)
+            Quotas(acc, sp).fresh(p.name)
+            AdminLog(acc).add(CONSOLE, "space", "{} 공간을 만듦", p.name)
             print(f"만듦: {p.name} ({p.vault}). 계정은 note-server user add 이름 등급 --space {p.name}")
         else:
             print("사용법: note-server space list | add 이름", file=sys.stderr)

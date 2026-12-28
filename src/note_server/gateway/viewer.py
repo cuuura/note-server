@@ -27,6 +27,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, unquote, urlencode
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import (
     FileResponse,
@@ -67,6 +68,7 @@ from ..core.schema import (
 from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, PASSWORD, Shares, clean_name, password_ok, resolver, unlock_key
 from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
 from ..core.upload_guard import magic_mime, request_too_big
+from ..core.usage import human
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import KIND_LABEL, OLD, _split
 from . import ask_view, issue_view, knowledge_view, missing_view
@@ -442,6 +444,7 @@ function initCollect(form) {
     });
   }
   function add(fs, keep) {
+    if (form.dataset.full) { say('저장 공간이 가득 차서 파일은 넣을 수 없어요.'); return; }
     if (!keep) say('');  // 공유한 파일은 하나씩 담으므로 앞 파일의 오류를 지우지 않는다
     for (let f of fs) {
       if (files.length >= MAX) { say('파일은 ' + MAX + '개까지 넣을 수 있어요.'); break; }
@@ -1499,6 +1502,9 @@ animation:spin .9s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 .cform .cbox.over{border-color:var(--acc);border-style:dashed;background:var(--panel)}
 .cform .cbox textarea{border:0!important;outline:0!important;background:transparent;resize:vertical;min-height:150px;border-radius:12px 12px 0 0}
 .cform .cbar{display:flex;align-items:center;gap:10px;padding:8px 10px;border-top:1px solid var(--line)}
+.nospace{background:#fde7e4;color:#9f1f13;border-radius:12px;padding:12px 16px;margin:0 0 14px;font-size:14px}.nospace b{display:block;font-size:16px}
+@media (prefers-color-scheme:dark){.nospace{background:#3a1d19;color:#f4a596}}
+.cform .attach:has(:disabled){opacity:.35;pointer-events:none}
 .cform .attach{margin:0!important;flex:none;width:34px;height:34px;border-radius:99px;border:1px solid var(--line);display:inline-flex;
 align-items:center;justify-content:center;cursor:pointer;color:var(--fg);background:var(--panel)}
 .cform .attach:hover{border-color:var(--acc);color:var(--acc)}.cform .attach input{display:none}
@@ -3936,6 +3942,24 @@ class Viewer:
                 '<button type="button" class="gcx" aria-label="점검 닫기">✕</button></div>'
                 + missing + "".join(out) + '<p class="tiny"><a href="/notes/lint">볼트 점검 전체 보기</a></p></aside>')
 
+    def _space_box(self, user) -> str:
+        """설정의 '저장 공간': 내 공간이 쓴 양과 한도."""
+        from .quota import BAR_CSS, Room, size_ko
+
+        q = self.r.members.quotas
+        u = q.measure(user.space)
+        room = Room(q.limit(user.space), u.total)
+        raw = u.raw.bytes if u.raw else 0
+        rows = "".join(f"<li><span>{k}</span><span>{human(n)}</span></li>" for k, n in (
+            ("넣은 원본 (녹음·파일)", raw), ("첨부 파일", u.attach.bytes), ("노트와 변경 이력", u.total - raw - u.attach.bytes)))
+        side, foot = ("", "") if not room.limit else (
+            f"<span>{size_ko(room.limit)} 중 {min(100, room.percent)}%</span>",
+            '<p class="tiny">다 차면 파일은 넣을 수 없지만 글은 계속 저장돼요. 더 필요하면 관리자에게 말해 주세요.</p>')
+        return (f'<section class="setbox" id="space"><style>{BAR_CSS}.u2{{list-style:none;padding:0;margin:14px 0 0;font-size:14px}}'
+                '.u2 li{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:9px 0}.u2 li:first-child{border-top:0}'
+                '.qm{display:flex;justify-content:space-between;align-items:baseline}.qm b{font-size:20px}.qm span{color:var(--mut);font-size:14px}</style>'
+                f'<h2>저장 공간</h2><div class="qm"><b>{human(room.used)}</b>{side}</div>{room.bar()}<ul class="u2">{rows}</ul>{foot}</section>')
+
     async def settings(self, request: Request) -> Response:
         """회원 설정. 일정 칸은 계정(공간)에 저장돼 모든 기기에 같고, 단축키 칸은 이 브라우저(localStorage)에만 둔다."""
         from .schedule_page import settings_forms
@@ -3980,9 +4004,10 @@ class Viewer:
         from .claude_page import claude_box
 
         sec += claude_box(self.r, request, user, notice if qp.get("at") == "claude" else "")
+        space = await run_in_threadpool(self._space_box, user)
         if qp.get("at") in ("profile", "security", "connections", "claude", "leave"):
             notice = ""
-        main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}{sec}
+        main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}{space}{sec}
 <section class="setbox sched-set" id="areas"><h2>영역</h2><p class="lead">노트·일정을 개인/업무와 그 아래 소속·주제로 나눠요.</p>
 {notice if qp.get("at") == "areas" else ""}{areas}</section>
 <section class="setbox sched-set" id="sched"><h2>일정</h2><p class="lead">내 계정에 저장돼 모든 기기에 같이 적용돼요.</p>

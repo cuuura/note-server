@@ -111,6 +111,20 @@ create table if not exists settings (
   k text primary key,
   v text not null
 );
+create table if not exists quotas (
+  space text primary key,
+  bytes integer not null,
+  told integer not null default 0
+);
+create table if not exists admin_log (
+  id integer primary key autoincrement,
+  at real not null,
+  actor text not null,
+  kind text not null,
+  target text not null default '',
+  text text not null,
+  detail text not null default ''
+);
 create table if not exists claude_links (
   username text primary key references users(username) on delete cascade,
   routine text not null,

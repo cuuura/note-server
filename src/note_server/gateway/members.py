@@ -18,6 +18,8 @@ from ..core.errors import NoteError
 from ..core.shares import Shares
 from ..core.spaces import Spaces, check_name
 from .accounts import Accounts, User, _h, hash_password
+from .audit import AUTO, AdminLog
+from .quota import Quotas
 
 DAY = 86400
 INVITE_DAYS = 7
@@ -41,6 +43,7 @@ class Members:
     def __init__(self, accounts: Accounts, spaces: Spaces):
         self.acc, self.spaces = accounts, spaces
         self._x = accounts._x
+        self.quotas, self.log = Quotas(accounts, spaces), AdminLog(accounts)
 
     @property
     def can_join(self) -> bool:
@@ -69,6 +72,7 @@ class Members:
         except Exception:
             self.acc.delete_user(username)
             raise
+        self.quotas.fresh(username)
         return self.acc.get_user(username)
 
     # --- 초대 링크 ---
@@ -101,10 +105,12 @@ class Members:
         if not row:  # 같은 링크를 거의 동시에 쓴 다른 사람이 먼저 들어왔다
             return None
         try:
-            return self._create(username, password=password)
+            u = self._create(username, password=password)
         except Exception:
             self._x("insert into invites values (?,?,?,?,?)", row[0])
             raise
+        self.log.add(username, "join", "{} 님이 초대 링크로 들어옴", username, f"{row[0][2]} 님이 만든 링크")
+        return u
 
     # --- 가입 신청 ---
     @property
@@ -226,11 +232,13 @@ class Members:
                     if not close(space):
                         continue
                     self.spaces.erase(space)
+                    self.quotas.drop(space)
                 push.erase(u.username, space if whole else "")
             except (OSError, ValueError) as e:
                 print(f"나간 회원 지우기 실패, 다시 시도함: {type(e).__name__}: {e}", flush=True)
                 continue
             for name in [m.username for m in self.acc.list_users() if m.left_with == u.username] + [u.username]:
                 self.acc.delete_user(name)
+            self.log.add(AUTO, "join", "{} 님의 계정과 노트를 모두 지움" if whole else "{} 님의 계정을 지움", u.username)
             n += 1
         return n

@@ -41,6 +41,11 @@ def day_ko(ts: float, tz: str) -> str:
     return f"{d.month}월 {d.day}일"
 
 
+def erase_note(members, u: User, tz: str) -> str:
+    """관리 기록에 남길, 나간 회원을 지우는 날."""
+    return f"{day_ko(u.left_at + KEEP_DAYS * DAY, tz)}에 {'모두 삭제' if members.notes_go(u) else '계정 삭제'}"
+
+
 def _fields(name: str = "") -> str:
     return (f'<label for="u">아이디</label><input id="u" name="username" value="{html.escape(name)}" autocomplete="username" '
             'autocapitalize="none" spellcheck="false" minlength="2" maxlength="32" required autofocus>'
@@ -210,6 +215,7 @@ class JoinPage:
             left = self.members.leave(user.username, self.r.push)
         except ValueError as e:
             return self._back(str(e))
+        self.members.log.add(user.username, "join", "{} 님이 나감", user.username, erase_note(self.members, left, self.tz))
         what = "노트를 되살릴" if self.members.notes_go(left) else "계정을 되살릴"
         r = _auth_card("나갔어요", "나갔어요", "",
                        f'<p style="margin:0">{day_ko(left.left_at + KEEP_DAYS * DAY, self.tz)}까지는 {what} 수 있어요. '

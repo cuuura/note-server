@@ -46,10 +46,11 @@ from ..core.pages import back_to_page
 from ..core.note import close_fences, link_targets, version_hash
 from ..core.schema import CHECK, INBOX
 from ..core.spaces import SpacePaths, Spaces
-from ..core.usage import save_raw
+from ..core.usage import human, save_raw
 from ..core.vault import Vault
 from ..gateway.accounts import Accounts
 from ..gateway.members import Members, erase_at
+from ..gateway.quota import FULL, Quotas
 from ..gateway.review import login_page
 from ..gateway.viewer import CSS as VIEW_CSS
 from ..gateway.viewer import I_CAL, I_CHECK, I_FOLDER, I_GRAPH, I_PLUS, I_SEARCH, ICON
@@ -152,8 +153,10 @@ SHARE_NOTE = {
     "big": f"공유한 파일이 너무 커서 받지 못했어요(녹음은 100MB, 문서는 30MB, 다른 파일은 5MB, 모두 {MAX_FILES}개까지).",
     "empty": f"공유는 됐지만 브라우저가 파일을 넘겨주지 않았어요. {_PICK}",
     "zero": f"공유한 파일 가운데 내용이 비어서 온 것이 있어 담지 못했어요. {_PICK}",
+    "full": "저장 공간이 모자라 공유한 파일을 담지 못했어요.",
     "error": f"공유한 파일을 읽지 못했어요. 한 번 더 공유해 주세요. {_PICK}",
 }
+SHARED_TEXT = "공유한 글.txt"  # 공유한 긴 글. 저장 공간이 다 차도 글로 보고 받는다
 HELD_TTL = 3600  # 서버가 직접 받은 공유 파일을 '넣기'를 누를 때까지 두는 시간
 _HELD_ID = re.compile(r"[0-9a-f]{16}")
 _TYPE_EXT = {"audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/m4a": ".m4a", "audio/mp4a-latm": ".m4a",
@@ -200,6 +203,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         self.vault = vault or Vault(paths.vault, paths.index, git=settings.git, tz=settings.tz,
                                     mask_allow=settings.mask_allow)
         self.accounts = accounts or Accounts(settings.auth_db)
+        self.quotas = Quotas(self.accounts, Spaces(settings))
         for d in (paths.private, paths.raw):
             d.mkdir(parents=True, exist_ok=True)
         if paths.secret_hashes:
@@ -320,12 +324,15 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             chips += (f'<li><input type="hidden" name="held" value="{d.name}"><span class="fi">{html.escape(Path(m["name"]).suffix[1:5])}</span>'
                       f'<span class="nm">{nm}</span><span class="sz">{size}</span>'
                       f'<button type="button" aria-label="{nm} 빼기">×</button></li>')
-        return f"""<form class="form cform" method="post" action="/collect" enctype="multipart/form-data"{" data-popup" if popup else ""}>
+        full = self.quotas.room(self.space, exact=False).level == FULL
+        note = ('<div class="nospace" role="status"><b>저장 공간이 가득 찼어요</b>글은 넣을 수 있지만 파일은 넣을 수 없어요. '
+                '관리자에게 한도를 늘려 달라고 해 주세요.</div>' if full else "")
+        return f"""<form class="form cform" method="post" action="/collect" enctype="multipart/form-data"{" data-popup" if popup else ""}{' data-full="1"' if full else ""}>{note}
 <input type="hidden" name="csrf" value="{_csrf(sid)}">
 <div class="cbox"><label for="memo" class="sr">메모와 지시</label>
 <textarea id="memo" name="memo" rows="7" placeholder="메모·로그·설정을 적거나 붙여 넣고, 무엇을 남길지 한 줄 적어 주세요.&#10;예: A사 DB 이관 중 문자셋 오류 해결 과정, 장애 노트로">{html.escape(chr(10).join(memo))}</textarea>
 <ul class="chips"></ul><ul class="chips held">{chips}</ul>
-<div class="cbar"><label class="attach" title="파일·사진 넣기" data-key="Ctrl+Alt+U">{I_PLUS}<input class="fpick" type="file" name="files" multiple></label>
+<div class="cbar"><label class="attach" title="파일·사진 넣기" data-key="Ctrl+Alt+U">{I_PLUS}<input class="fpick" type="file" name="files" multiple{" disabled" if full else ""}></label>
 <span class="chint">파일·사진은 + 버튼, 붙여넣기, 끌어놓기로 넣어요 (최대 {MAX_FILES}개, 각 5MB, 문서는 30MB, 녹음은 100MB)</span>
 <select name="project" aria-label="프로젝트">{opts}</select></div></div>
 <details class="adv"><summary>고급</summary>
@@ -423,11 +430,14 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         texts = list(dict.fromkeys(t for k in ("title", "text", "url") if (t := str(form.get(k) or "").strip())))
         text = "\n".join(texts)
         if len(text) > 300:
-            got.append(("공유한 글.txt", text.encode()))
+            got.append((SHARED_TEXT, text.encode()))
             text = ""
         if not got and not text:
             return go(why or "empty")
-        if not await run_in_threadpool(self._hold, user.username, got, text):
+        size = sum(len(b) for n, b in got if n != SHARED_TEXT)
+        if size and not (await run_in_threadpool(self.quotas.room, self.space)).fits(size):
+            got, why = [x for x in got if x[0] == SHARED_TEXT], "full"
+        if (got or text) and not await run_in_threadpool(self._hold, user.username, got, text):
             why = "big"
         return go(why)
 
@@ -558,6 +568,10 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             return reply(False, "공유한 파일을 둔 지 1시간이 지나 지워졌어요. 다시 공유해 주세요.", status=400)
         if len(files) + len(held) > MAX_FILES or sum(len(b) for _, b in files) + sum(have[h][1]["size"] for h in held) > MAX_TOTAL:
             return reply(False, f"한 번에 {MAX_FILES}개, 합계 200MB까지 넣을 수 있어요.", status=413)
+        if files or any(have[h][1]["name"] != SHARED_TEXT for h in held):  # 담아 둔 공유 파일은 이미 잰 양에 들어 있다
+            room = await run_in_threadpool(self.quotas.room, self.space)
+            if not room.fits(sum(len(b) for _, b in files)):
+                return reply(False, self._no_room(room), status=413)
         for h in held:
             files.append((have[h][1]["name"], await run_in_threadpool((have[h][0] / "data").read_bytes)))
 
@@ -583,6 +597,12 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             res = await run_in_threadpool(self.handle, user.username, memo, project, files, kind, title)
             used()
         return reply(True, self._done_html(res), {k: res[k] for k in ("kind", "title", "href", "logic") if res.get(k)})
+
+    @staticmethod
+    def _no_room(room) -> str:
+        if room.level == FULL:
+            return "저장 공간이 가득 차서 파일은 넣을 수 없어요. 파일을 빼면 글은 넣을 수 있어요."
+        return f"남은 저장 공간({human(room.left)})보다 커서 넣을 수 없어요. 파일을 빼면 글은 넣을 수 있어요."
 
     def _done_html(self, res: dict) -> str:
         if res["kind"] == "logic":
@@ -1419,6 +1439,10 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             return await run_in_threadpool(self._import_page, sid, f'<p class="flash err">{html.escape(str(e))}</p>')
         if not entries:
             return await run_in_threadpool(self._import_page, sid, '<p class="flash err">올릴 노트가 없습니다.</p>')
+        room = await run_in_threadpool(self.quotas.room, self.space)
+        if not room.fits(sum(len(b) for _, b in entries)):
+            why = "저장 공간이 가득 차서" if room.level == FULL else f"남은 저장 공간({human(room.left)})보다 커서"
+            return await run_in_threadpool(self._import_page, sid, f'<p class="flash err">{why} 이관할 수 없어요. 관리자에게 한도를 늘려 달라고 해 주세요.</p>')
         project = str(form.get("project", "")).strip()
         if project not in {p["title"] for p in self.vault.index.list(type="project")}:
             project = ""
@@ -1757,11 +1781,18 @@ class IntakeRouter:
                 print(f"공간 {name} 수집 준비 실패: {e}", flush=True)
 
         def loop():
+            n = 0
             while True:
                 try:
                     self.sweep_left()
                 except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
                     print(f"나간 회원 정리 오류: {type(e).__name__}: {e}", flush=True)
+                if n % 10 == 0:
+                    try:
+                        self.check_quotas()
+                    except Exception as e:  # noqa: BLE001
+                        print(f"용량 한도 확인 오류: {type(e).__name__}: {e}", flush=True)
+                n += 1
                 time.sleep(60)
 
         threading.Thread(target=loop, name="note-left", daemon=True).start()
@@ -1806,6 +1837,15 @@ class IntakeRouter:
                 f"{d.month}월 {d.day}일에 지워요. 그전에는 회원 관리에서 되살릴 수 있어요.", "/admin#left")
 
         return members.sweep(self._close_space, push, warn, now)
+
+    def check_quotas(self) -> int:
+        """용량 한도의 80%를 넘거나 다 찬 회원에게 알린다."""
+        from ..gateway.logins import LoginAlerts
+        from ..push import PushStore
+
+        s = self.settings
+        return Quotas(self.accounts, self.spaces).check(
+            LoginAlerts(PushStore(s.push_path, s.public_url), s.default_space, s.tz).quota)
 
     def _close_space(self, name: str) -> bool:
         with self._lock:
