@@ -631,6 +631,16 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         a, vault, _ = ctx("draft")
         return vault.link_notes(a, inbox=inbox, links=links)
 
+    @tool(ADDS)
+    def finish_fixes(inbox: str, results: list[dict[str, Any]]) -> dict:
+        """사용자가 볼트 점검에서 맡긴 '노트 고치기'를 다 마친 뒤 결과를 알린다. '노트 고치기' 수집함 노트의 지시를 따를 때만 쓴다.
+        inbox: 그 수집함 노트의 번호("#95"). results: 모든 항목을 한 번씩 [{"item": 1, "result": "fixed", "note": "정정한 원인으로 고쳐 씀"}].
+        result는 fixed(고침)·proposed(수정 제안을 올림)·none(고칠 것이 없거나 못 고침), note는 사용자가 읽을 한 줄(100자까지)."""
+        from ..linter import Fixes
+
+        a, vault, _ = ctx("draft")
+        return Fixes(vault).finish(a, inbox, results)
+
     @tool(READS)
     def list_area_requests(status: str = "") -> dict:
         """영역 변경 요청 목록(최근 것 먼저 20개). status: pending(승인 대기)·applied(반영)·failed·rejected(반려), 비우면 전부.

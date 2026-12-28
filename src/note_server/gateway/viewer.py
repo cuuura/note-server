@@ -1322,6 +1322,7 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .lsec>.none{margin:0 16px 12px}.lsec h3.sec{margin:14px 16px 4px;font-size:14px}
 .lhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px;flex-wrap:wrap}.lhead p.note{margin:0;font-size:14px}
 .lit b small{color:var(--mut);font-weight:400}.lit .tiny{margin-top:6px}.lsec .lit .tiny{word-break:keep-all;overflow-wrap:anywhere}
+.gh.lgo{border-color:var(--acc);color:var(--acc);font-weight:600}.lit .lst{margin:8px 0 0;font-size:13.5px;color:var(--fg)}.lhead form{margin:0}.ltip{margin:-8px 0 14px}
 .lbtn{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.lbtn form,.lit .row form,.flash.undo form{margin:0}
 .flash.undo button.link{border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;min-height:32px;cursor:pointer}
 .lsec .rtag{display:inline-block;font-size:11px;padding:0 7px;margin-right:6px;border-radius:99px;background:#fde7e4;color:#9f1f13;font-weight:500;word-break:keep-all}

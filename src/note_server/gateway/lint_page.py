@@ -1,6 +1,7 @@
 """볼트 점검 화면 (/notes/lint). 린터가 마지막으로 남긴 보고(.note-server/lint.json)에서 고칠 것만 모아 보인다.
 
-형식 문제는 린터가 스스로 고치므로 여기 나오지 않는다. 내용 문제마다 'AI에 줄 말 복사'와 '문제 아님' 버튼이 있고,
+형식 문제는 린터가 스스로 고치므로 여기 나오지 않는다. 내용 문제마다 '고치기'(내 Claude를 연결하지 않았으면
+'AI에 줄 말 복사')와 '문제 아님' 버튼이 있고, 고치는 중·결과도 여기에 보인다(linter.fixes).
 '문제 아님'을 누른 항목은 같은 내용으로는 다시 나오지 않는다(linter.dismissed). 허브 나누기 같은 참고는 아래에 접어 둔다.
 """
 
@@ -14,14 +15,18 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from urllib.parse import quote
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from ..core.checks import IGNORABLE_RULES, RULES, rule_label
+from ..core.claude_link import FireFailed, fire
 from ..core.errors import NoteError
-from ..linter import Item, items, load_report
+from ..core.vault import Agent
+from ..linter import Fixes, Item, items, load_report
 from ..linter.dismissed import Dismissed
 from ..linter.findings import KINDS
+from ..linter.fixes import MAX_BATCH
 from .links import note_url
 from .review import COOKIE, ReviewApp, _csrf
 
@@ -132,16 +137,35 @@ def _shown(lines) -> list[dict[str, str]]:
     return out
 
 
-def _item(it: Item, vault, csrf: str, can_edit: bool) -> str:
+def _fix_form(csrf: str, ids: list[str], label: str) -> str:
+    """'고치기' 버튼. ids가 비면 모두."""
+    return (f'<form method="post" action="/notes/lint/fix"><input type="hidden" name="csrf" value="{csrf}">'
+            + "".join(f'<input type="hidden" name="i" value="{html.escape(i)}">' for i in ids)
+            + f'<button class="gh lgo">{label}</button></form>')
+
+
+def _item(it: Item, vault, csrf: str, can_edit: bool, linked: bool = False, st: dict | None = None) -> str:
     """고칠 것 하나: 노트 이름, 무엇이 문제인지, 버튼."""
     lines = "".join(
         '<div class="rv">' + (f'<span class="rtag">{html.escape(x["tag"])}</span>' if x.get("tag") else "")
         + html.escape(x["text"]) + (f'<span class="rfix">{html.escape(x["fix"])}</span>' if x.get("fix") else "") + "</div>"
         for x in _shown(it.lines))
-    btns = ""
-    if it.ask:
+    btns, st = "", st or {}
+    state = st.get("state", "")
+    watch = (f' · <a href="{html.escape(st["url"])}" target="_blank" rel="noopener noreferrer">Claude에서 보기</a>' if st.get("url") else "")
+    says = {"running": f"<b>내 Claude가 고치고 있어요.</b>{watch}",
+            "failed": html.escape(st.get("error") or "Claude가 아직 끝내지 못했어요.") + watch,
+            "proposed": "수정 제안이 확인을 기다리고 있어요.",
+            "said": f"내 Claude: {html.escape(st.get('note', ''))}"}.get(state, "")
+    if says:
+        lines += f'<p class="lst" role="status">{says}</p>'
+    if state == "proposed":
+        btns += f'<a class="gh lgo" href="/review/proposal?id={quote(st["proposal"])}">확인하고 반영하기</a>'
+    elif it.ask and linked and can_edit and state != "running":
+        btns += _fix_form(csrf, [it.id], "다시 고치기" if state in ("failed", "said") else "고치기")
+    if it.ask and state not in ("running", "proposed") and (not linked or not can_edit or state == "failed"):
         btns += f'<button type="button" class="gh" data-copy="{html.escape(it.ask)}">AI에 줄 말 복사</button>'
-    if can_edit:
+    if can_edit and state not in ("running", "proposed"):
         keys = "".join(f'<input type="hidden" name="k" value="{html.escape(k)}">' for k in it.keys)
         btns += (f'<form method="post" action="/notes/lint/ok"><input type="hidden" name="csrf" value="{csrf}">{keys}'
                  '<button class="gh">문제 아님</button></form>')
@@ -154,6 +178,23 @@ def _undo(keys: list[str], csrf: str, cls: str = "link") -> str:
     return ('<form method="post" action="/notes/lint/undo"><input type="hidden" name="csrf" value="' + csrf + '">'
             + "".join(f'<input type="hidden" name="k" value="{html.escape(k)}">' for k in keys)
             + f'<button class="{cls}">되돌리기</button></form>')
+
+
+def _fixed_box(vault, rows: list[dict]) -> str:
+    """요즘 내 Claude가 고친 것."""
+    out = []
+    for r in rows[:MAX_ROWS]:
+        names = []
+        for ref in r["refs"]:
+            try:
+                names.append(_name(vault, vault.path_of_ref(ref)))
+            except NoteError:
+                names.append("지운 노트")
+        out.append(f'<div class="card li lit"><b>{" · ".join(names)}</b><div class="tiny">{html.escape(r["note"])}</div></div>')
+    if not out:
+        return ""
+    return (f'<details class="lsec" id="fixed" open><summary><span>내 Claude가 고친 것</span><span class="n">{len(rows)}</span></summary>'
+            '<p class="desc">바뀐 내용은 노트 아래 이력에서 보고 되돌릴 수 있어요.</p>' + "".join(out) + "</details>")
 
 
 def _hidden_box(vault, data: dict[str, dict], csrf: str, can_edit: bool) -> str:
@@ -233,7 +274,9 @@ class LintPage:
 
         rep, now = data["report"], time.time()
         csrf, can = _csrf(request.cookies.get(COOKIE, "")), self._can_edit(user)
-        todo = items(vault, data)
+        todo, fixes = items(vault, data), Fixes(vault)
+        fixes.settle(todo)
+        states, linked = fixes.state(todo), bool(self.r.accounts and self.r.accounts.claude(user.username))
         blocks = []
         for kind, label in KINDS.items():
             mine = [it for it in todo if it.kind == kind]
@@ -241,13 +284,18 @@ class LintPage:
                 continue
             more = f'<p class="none">외 {len(mine) - MAX_ROWS}건</p>' if len(mine) > MAX_ROWS else ""
             blocks.append(f'<details class="lsec" id="{kind}" open><summary><span>{label}</span><span class="n">{len(mine)}</span></summary>'
-                          f'<p class="desc">{DESC[kind]}</p>' + "".join(_item(it, vault, csrf, can) for it in mine[:MAX_ROWS])
+                          f'<p class="desc">{DESC[kind]}</p>' + "".join(_item(it, vault, csrf, can, linked, states.get(it.id)) for it in mine[:MAX_ROWS])
                           + more + "</details>")
         if not blocks:
             blocks.append('<div class="emptybox"><p>고칠 것이 없어요 ✓</p></div>')
-        asks = [it.ask for it in todo if it.ask]
-        every = ""
-        if len(asks) > 1:
+        asks = [it.ask for it in todo if it.ask and it.id not in states]
+        every = tip = ""
+        if linked and can and len(asks) > 1:
+            every = _fix_form(csrf, [], "모두 고치기" if len(asks) <= MAX_BATCH else f"앞의 {MAX_BATCH}개 고치기")
+        elif not linked and asks:
+            tip = ('<p class="tiny ltip"><a href="/notes/settings?at=claude#claude">내 Claude를 연결하면</a> '
+                   '붙여 넣지 않아도 버튼 하나로 고쳐요.</p>')
+        if not every and len(asks) > 1:
             text = "노트를 차례로 고쳐 줘. 끝나면 고친 것을 번호와 함께 짧게 알려 줘.\n\n" + "\n\n".join(
                 f"{i}. {a}" for i, a in enumerate(asks[:MAX_ASKS], 1))
             label = "모두 복사" if len(asks) <= MAX_ASKS else f"앞의 {MAX_ASKS}개 복사"
@@ -280,7 +328,7 @@ class LintPage:
         if q.get("err"):
             flash = f'<p class="flash err" role="alert">{html.escape(q["err"])}</p>'
         rules = _rules_box(rep.get("violations") or {}, vault.profile.ignored_rules(), csrf, can)
-        main = (f'<div class="inner lint">{head}{flash}{"".join(blocks)}{hint}'
+        main = (f'<div class="inner lint">{head}{tip}{flash}{"".join(blocks)}{_fixed_box(vault, fixes.fixed(todo))}{hint}'
                 f'{_hidden_box(vault, hidden, csrf, can)}{rules}</div>')
         return self.r.ui(request, user, "볼트 점검", main, tab="lint")
 
@@ -311,6 +359,33 @@ class LintPage:
         ok.add(keys, user.username, hit.kind, [vault.ref_of(p) for p in hit.paths],
                " / ".join(x["text"] for x in hit.lines), datetime.now(vault.tz))
         return RedirectResponse("/notes/lint?done=" + _hidden_id(ok.load()[keys[0]]), 303)
+
+    async def fix(self, request: Request) -> Response:
+        """'고치기': 누른 회원의 Claude에 맡긴다. 항목을 주지 않으면 모두(한 번에 MAX_BATCH개까지)."""
+        user, form = await self._form(request)
+        if user is None:
+            return form
+        try:
+            await run_in_threadpool(self._fix, user.username, self.r.vault_for(user), [str(i) for i in form.getlist("i")])
+        except NoteError as e:
+            return RedirectResponse("/notes/lint?err=" + quote(e.message), 303)
+        return RedirectResponse("/notes/lint", 303)
+
+    def _fix(self, username: str, vault, ids: list[str]) -> None:
+        acc = self.r.accounts.claude(username) if self.r.accounts else None
+        if not acc:
+            raise NoteError("not_linked", "설정의 '자동 정리'에서 내 Claude를 먼저 연결해 주세요.")
+        fixes = Fixes(vault)
+        inbox = fixes.start(Agent(username, "full"), ids)
+        if not inbox:
+            return
+        url = error = ""
+        try:
+            url = fire(acc["routine"], acc["token"], f"#{inbox}")
+        except FireFailed as e:
+            error = str(e)
+        fixes.ran(inbox, url, error)
+        self.r.accounts.claude_ran(username, error)
 
     async def undo(self, request: Request) -> Response:
         user, form = await self._form(request)
@@ -345,4 +420,5 @@ class LintPage:
         server.custom_route("/notes/lint", methods=["GET"], include_in_schema=False)(self.index)
         server.custom_route("/notes/lint/rules", methods=["POST"], include_in_schema=False)(self.rules)
         server.custom_route("/notes/lint/ok", methods=["POST"], include_in_schema=False)(self.dismiss)
+        server.custom_route("/notes/lint/fix", methods=["POST"], include_in_schema=False)(self.fix)
         server.custom_route("/notes/lint/undo", methods=["POST"], include_in_schema=False)(self.undo)

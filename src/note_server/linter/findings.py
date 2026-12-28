@@ -138,6 +138,7 @@ class Item:
     keys: tuple[str, ...]  # '문제 아님'으로 기억할 열쇠
     paths: tuple[str, ...]  # 관련 노트
     lines: tuple[dict[str, str], ...] = field(default=())  # {tag, text, fix}
+    id: str = ""  # 종류와 노트 번호. 고치기를 맡긴 기록이 이것으로 항목을 가리킨다
     ask: str = ""  # AI에게 붙여 넣을 말. 비어 있으면 고치기 버튼이 없다
 
 
@@ -224,27 +225,28 @@ def items(vault: Vault, data: dict) -> list[Item]:
                 "violations", tuple(f"rule:{ref(rel)}:{v.get('code')}:{_hash(v['message'])}" for v in found), (rel,),
                 tuple({"tag": v.get("rule") or rule_label(v.get("code", "")), "text": v["message"], "fix": v.get("fix", "")}
                       for v in found),
-                f"{name(rel)} 노트가 저장 규칙에 맞지 않아. 노트에 있는 내용만으로 아래를 고쳐 줘.\n{todo}"))
+                ask=f"{name(rel)} 노트가 저장 규칙에 맞지 않아. 노트에 있는 내용만으로 아래를 고쳐 줘.\n{todo}"))
     for rel, found in rep["leftovers"].items():
         where = ", ".join(dict.fromkeys(f"'{x['section']}'" for x in found if x["section"]))
         out.append(Item(
             "leftovers", tuple(f"left:{ref(rel)}:{_hash(x['section'], x['text'])}" for x in found), (rel,),
             tuple({"tag": x["section"], "text": x["text"]} for x in found),
-            f"{name(rel)} 노트{f'의 {where} 항목' if where else ''}에 틀린 설명과 정정이 함께 남아 있어. 정정한 내용으로 "
+            ask=f"{name(rel)} 노트{f'의 {where} 항목' if where else ''}에 틀린 설명과 정정이 함께 남아 있어. 정정한 내용으로 "
             "본문을 고쳐 쓰고, 틀린 설명과 '정정' 표시는 지워 줘. 정정과 상관없는 내용은 바꾸지 마."))
     for g in rep["duplicates"]:
         both = "와 ".join(name(r) for r in g)
         out.append(Item(
             "duplicates", ("dup:" + ",".join(sorted(ref(r) for r in g)),), tuple(g), (),
-            f"{both} 노트의 제목이나 별칭이 겹쳐. 둘 다 읽고, 같은 내용이면 한 노트로 합치고 나머지는 지난 내용으로 돌려 줘. "
+            ask=f"{both} 노트의 제목이나 별칭이 겹쳐. 둘 다 읽고, 같은 내용이면 한 노트로 합치고 나머지는 지난 내용으로 돌려 줘. "
             "다른 내용이면 구분되게 별칭을 고치고, 제목을 바꿔야 하면 나에게 알려 줘."))
     for rel in rep["orphans"]:
         out.append(Item(
             "orphans", (f"orphan:{ref(rel)}",), (rel,), (),
-            f"{name(rel)} 노트가 어디에도 이어져 있지 않아. 관련 있는 노트를 찾아 맞는 것만 이어 줘. 없으면 그대로 두고 알려 줘."))
+            ask=f"{name(rel)} 노트가 어디에도 이어져 있지 않아. 관련 있는 노트를 찾아 맞는 것만 이어 줘. 없으면 그대로 두고 알려 줘."))
     for rel, kinds in rep["sensitive"].items():
         out.append(Item("sensitive", (sensitive_key(ref(rel), kinds),), (rel,), ({"text": sensitive_summary(kinds)},)))
 
+    out = [replace(it, id=f"{it.kind}:" + ",".join(sorted(ref(p) for p in it.paths))) for it in out]
     hidden = Dismissed(vault.root).load()
     kept = []
     for it in out:

@@ -29,6 +29,7 @@ from ..core.claude_link import ASK, FireFailed, fire
 from ..core.errors import NoteError
 from ..core.note import link_targets, version_hash
 from ..core.schema import CHECK, INBOX
+from ..linter import Fixes
 from ..masking.detect import _EMAIL, _PHONE
 from ..masking.llm import CheckFailed
 from ..masking.mask import KIND_KO, TOKEN, _bounded, norm
@@ -496,7 +497,7 @@ class CheckDesk:
             d = json.loads((self.raw / ".tidy.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             d = {}
-        for k, v in {**self.vault.knowledge_runs(), **self.vault.missing_runs()}.items():  # 지식 후보·빠진 연결에서 맡긴 것
+        for k, v in {**self.vault.knowledge_runs(), **self.vault.missing_runs(), **Fixes(self.vault).runs()}.items():  # 지식 후보·빠진 연결·볼트 점검에서 맡긴 것
             if k not in d or d[k]["at"] < v["at"]:
                 d[k] = {**v, "made": 0}
         return {k: v for k, v in d.items() if time.time() - v["at"] < RUN_KEEP}
