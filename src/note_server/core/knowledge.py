@@ -215,6 +215,8 @@ class KnowledgeMixin:
             c = next((c for c in self.knowledge_candidates() if str(c["number"]) == number), None)
             if on and not c:
                 raise NoteError("not_found", "이미 정리했거나 후보가 아닌 일이에요.")
+            if on and c["run"]:
+                self.guard_work(c["run"]["path"])
             d = self.knowledge.load()
             d.pop(number, None)
             if on:

@@ -43,6 +43,7 @@ from ..linter.findings import sensitive_key
 from ..core.checks import rule_label, sensitive_summary
 from ..core.colors import SUGGEST_JS, candidates
 from ..core.errors import NoteError, Problems
+from ..core.knowledge import RUN_WAIT
 from ..core.note import body_links, link_targets
 from ..core.numbers import title_key
 from ..core.repeat import rule_ko
@@ -1190,6 +1191,7 @@ box-shadow:0 -4px 16px rgba(0,0,0,.08)}.sheet[hidden]{display:none}
 .sheet p{margin:6px 0 0;font-size:13px;color:var(--mut)}
 .flash{padding:10px 14px;border-radius:10px;background:var(--ok-bg);color:var(--ok-fg);font-size:14px;margin:0 0 14px}
 .flash.err{background:#fde7e4;color:#9f1f13}
+.flash.work{display:flex;margin-top:8px;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;background:var(--draft-bg);color:var(--draft-fg)}.flash.work span{flex:1 1 260px}.flash.work a{color:inherit;text-decoration:underline}.flash.work form{margin:0}.working .wcard form,.working .body form{display:none}
 .phead{display:flex;align-items:baseline;gap:10px}.phead h1.title{margin:4px 0 4px}.cnt{color:var(--mut);font-size:15px}
 .lead{color:var(--mut);font-size:14px;margin:0 0 16px}
 .emptybox{text-align:center;padding:48px 16px;background:var(--card);border:1px dashed var(--line);border-radius:14px;color:var(--mut)}
@@ -2810,8 +2812,9 @@ class Viewer:
             review += (f'<a class="{"gh" if needs else "pri"}" href="/schedule/edit?{nq}">일정 편집</a>'
                       f'<a class="gh" href="/schedule?view=board">일정 화면</a>')
         kind_name = self.kind_name(props_d)
-        meta = (_pill_status(status, needs) + (f'<span class="pill">{html.escape(kind_name)}</span>' if typ else "")
-                + (f"<span>{when} 수정</span>" if when else "") + review
+        work = vault.work_of(path)  # AI가 작업하는 동안에는 바꾸는 버튼을 감춘다(서버도 거부한다)
+        shown = _pill_status(status, needs) + (f'<span class="pill">{html.escape(kind_name)}</span>' if typ else "") + (f"<span>{when} 수정</span>" if when else "")
+        meta = (shown + self._export_menu(request, vault, path, data["body"]) if work else shown + review
                 + (f'<a class="gh edx" href="/notes/edit?{nq}" data-key="Ctrl+E">편집</a>'
                    if self._editable(path) else "")
                 + (f'<a class="gh" href="/notes/tidy?{nq}">정리됨으로 표시</a>'
@@ -2839,8 +2842,9 @@ class Viewer:
         props_html = (f'<details class="props"{"" if issue else " data-open-wide"}><summary>속성</summary><dl>{props}</dl></details>'
                       if props else "")
         notice = request.query_params.get("err", "")[:200]
-        main = (f'<div class="inner"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
-                + (f'<p class="flash err">{html.escape(notice)}</p>' if issue and notice else "")
+        main = (f'<div class="inner{" working" if work else ""}"><nav aria-label="경로" class="crumb">{crumb_html}</nav>'
+                + (f'<p class="flash err">{html.escape(notice)}</p>' if (issue or work) and notice else "")
+                + (self._work_html(work, vault.ref_of(path), _csrf(request.cookies.get(COOKIE, ""))) if work else "")
                 + f'<h1 class="title">{self.no_html(data.get("number"))}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{merged}{sens}'
                 + ("" if issue else props_html) + top
                 + f'<article class="body">{rendered}</article>{props_html if issue else ""}'
@@ -2855,6 +2859,37 @@ class Viewer:
                  f'<a href="/notes/graph?{nq}" aria-label="연결 그래프 보기">{I_GRAPH}</a></header>')
         return self._shell(request, user, data["title"], main, left=self._tree(vault, mode, current=path), right=right,
                            mhead=mhead, mode=mode)
+
+    @staticmethod
+    def _work_html(work: dict, ref: str, csrf: str) -> str:
+        """AI가 작업 중이라 잠겼다는 띠. 끝나면 viewer.js가 화면을 새로 고친다."""
+        watch = (f' <a href="{html.escape(work["url"])}" target="_blank" rel="noopener noreferrer">Claude에서 보기</a>'
+                 if work["url"].startswith("https://") else "")
+        say = ("로컬 AI가 다시 검사하고 있어요." if work["local"] else "내 Claude가 작업하고 있어요.")
+        return (f'<div class="flash work" role="status" data-work="{html.escape(str(ref))}"><span><b>🔒 {say}</b> 끝나면 저절로 풀려요(길어도 {RUN_WAIT // 60}분).{watch}</span>'
+                f'<form method="post" action="/notes/work" class="wk"><input type="hidden" name="csrf" value="{csrf}">'
+                f'<input type="hidden" name="n" value="{html.escape(str(ref))}">'
+                '<button class="gh" title="AI를 멈추지는 않아요. 그사이 AI가 먼저 저장하면 내 저장이 거부될 수 있어요">잠금 풀기</button></form></div>')
+
+    async def work(self, request: Request) -> Response:
+        """작업 잠금: GET은 아직 잠겼는지(JSON), POST는 사람이 누른 '잠금 풀기'."""
+        user = self.r._user(request)
+        if not user:
+            return JSONResponse({"error": "login"}, status_code=401) if request.method == "GET" else self.r._login_page(next_="/notes")
+        vault = self.r.vault_for(user)
+        try:
+            if request.method == "GET":
+                path = vault.path_of_ref(request.query_params.get("n", ""))
+                return JSONResponse({"working": vault.work_of(path) is not None}, headers={"Cache-Control": "no-store"})
+            form = await request.form()
+            path = vault.path_of_ref(str(form.get("n", "")))
+        except NoteError:
+            return JSONResponse({"working": False}) if request.method == "GET" else RedirectResponse("/notes", status_code=303)
+        back = note_url(vault, path)
+        if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
+            return RedirectResponse(f"{back}?{urlencode({'err': '요청이 만료됐습니다. 다시 시도해 주세요.'})}", status_code=303)
+        vault.work_free(path)
+        return RedirectResponse(back, status_code=303)
 
     @staticmethod
     def _side(graphs: list[dict], gq: str, toc: list[tuple[int, str, str]], links: str) -> str:
@@ -3416,6 +3451,8 @@ class Viewer:
         if data.get("sealed") or not self._editable(path):
             return self._respond("편집", '<p class="flash err">이 노트는 웹에서 고칠 수 없어요.</p>'
                                  f'<a href="{note_url(vault, path)}">← 노트로</a>', user, request, 403)
+        if vault.work_of(path):  # 노트 화면이 까닭과 '잠금 풀기'를 보인다
+            return RedirectResponse(note_url(vault, path), status_code=303)
         sid = request.cookies.get(COOKIE, "")
         back = note_url(vault, path)
         no = f'<span class="nno">#{data["number"]}</span> ' if data.get("number") else ""
@@ -3468,6 +3505,8 @@ class Viewer:
             if e.code == "conflict":
                 return JSONResponse({"error": "편집을 연 뒤에 이 노트가 바뀌었어요(AI나 다른 기기). 고친 내용을 복사해 두고 "
                                               "새로 고침해서 다시 고쳐 주세요."}, status_code=409)
+            if e.code == "working":
+                return JSONResponse({"error": e.message + " 고친 글을 복사해 두고, 끝난 뒤 노트를 다시 열어 고쳐 주세요."}, status_code=423)
             return JSONResponse({"error": e.message + (f" {e.fix}" if e.fix else "")},
                                 status_code=400 if e.code != "not_found" else 404)
         return JSONResponse({"ok": True, "url": note_url(vault, r["path"]), "version": r["version"]})
@@ -4317,6 +4356,7 @@ class Viewer:
         server.custom_route("/notes/progress", methods=["POST"], include_in_schema=False)(self.progress)
         server.custom_route("/notes/missing", methods=["POST"], include_in_schema=False)(self.missing)
         server.custom_route("/notes/unlink", methods=["POST"], include_in_schema=False)(self.unlink)
+        server.custom_route("/notes/work", methods=["GET", "POST"], include_in_schema=False)(self.work)
         server.custom_route("/notes/tidy", methods=["GET", "POST"], include_in_schema=False)(self.tidy)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)
         server.custom_route("/notes/settings/avatar", methods=["POST"], include_in_schema=False)(self.avatar_save)
@@ -4335,6 +4375,17 @@ class Viewer:
 # 연결 그래프 그리기: 힘 배치(반발·인력·중심) 뒤 SVG로. 점 끌기(놓은 자리 고정, 이웃이 따라옴)·정렬(단계별·계층), 빈 곳 끌어서 이동, 휠·두 손가락 확대, 점 누르면 미리보기(전체 화면)
 # 또는 바로 열기(작은 그래프).
 VIEWER_JS = r"""'use strict';
+(function () {  // AI가 작업 중인 노트: 끝나면(잠금이 풀리면) 새 내용으로 다시 연다
+  const w = document.querySelector('[data-work]');
+  if (!w) return;
+  const t = setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const r = await fetch('/notes/work?n=' + encodeURIComponent(w.dataset.work), {credentials: 'same-origin'});
+      if (r.ok && !(await r.json()).working) { clearInterval(t); location.reload(); }
+    } catch (e) { /* 다음에 다시 */ }
+  }, 10000);
+})();
 (function () {
   const NS = 'http://www.w3.org/2000/svg';
   function el(name, attrs) { const e = document.createElementNS(NS, name);

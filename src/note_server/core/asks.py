@@ -312,6 +312,7 @@ class AskMixin:
             raise NoteError("not_found", "이미 답한 질문입니다.")
         rel, full = self._resolve(self.path_of_ref(str(number)))
         self._writable(rel)
+        self.guard_work(rel, agent)
         text = full.read_text(encoding="utf-8")
         note, old = Note.parse(text), Note.parse(text)
         if action == "pick":

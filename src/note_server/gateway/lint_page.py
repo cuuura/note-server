@@ -380,11 +380,13 @@ class LintPage:
         if not inbox:
             return
         url = error = ""
+        vault.work_start(username, inbox, fixes.notes(inbox))
         try:
             url = fire(acc["routine"], acc["token"], f"#{inbox}")
         except FireFailed as e:
             error = str(e)
         fixes.ran(inbox, url, error)
+        vault.work_end(inbox) if error else vault.work_url(inbox, url)
         self.r.accounts.claude_ran(username, error)
 
     async def undo(self, request: Request) -> Response:

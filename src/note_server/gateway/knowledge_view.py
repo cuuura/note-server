@@ -108,11 +108,13 @@ def tidy(accounts, vault, username: str, number: str) -> None:
     if not acc or not inbox:
         return
     url = error = ""
+    vault.work_start(username, inbox, [number])
     try:
         url = fire(acc["routine"], acc["token"], f"#{inbox}")
     except FireFailed as e:
         error = str(e)
     vault.knowledge_ran(number, url, error)
+    vault.work_end(inbox) if error else vault.work_url(inbox, url)
     accounts.claude_ran(username, error)
 
 

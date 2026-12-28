@@ -44,7 +44,7 @@ from ..config import Settings
 from ..core import feed
 from ..core.errors import NoteError
 from ..core.pages import back_to_page
-from ..core.note import close_fences, lf, link_targets, version_hash
+from ..core.note import close_fences, lf, link_targets, same_version, version_hash
 from ..core.schema import CHECK, INBOX
 from ..core.spaces import SpacePaths, Spaces
 from ..core.usage import human, save_raw
@@ -928,7 +928,8 @@ class IntakeApp(SecretWorkshop, CheckDesk):
     def process(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]],
                 logic: tuple[str, list[str]] | None = None, *, at: datetime | None = None, again: dict | None = None) -> dict:
         """logic: (핵심 로직 노트 이름, 떼어 낼 코드). 그 코드는 노트 링크 자리표시자로 바뀐다.
-        again: AI 재검토. {"rid", "rel", "props"} 원본은 다시 저장하지 않고 같은 수집함 노트(경로·번호)를 새로 쓴다."""
+        again: AI 재검토. {"rid", "rel", "props", "expect"} 원본은 다시 저장하지 않고 같은 수집함 노트(경로·번호)를 새로 쓴다.
+        expect(읽었을 때의 버전)와 달라졌거나 지웠으면 아무것도 바꾸지 않고 conflict를 낸다."""
         now = at or datetime.now(self.tz)  # 대기열에서 늦게 처리해도 넣은 때로 적는다
         if again:
             rid = again["rid"]
@@ -1011,6 +1012,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             title, _ = self._unique_inbox(title)  # 같은 때 비슷한 것을 여러 번 넣어도 덮어쓰지 않게
         body = "\n\n".join(f"## {h}\n\n{c}" for h, c in parts)
         if again:
+            kept = (self._card(rid) if self._card_path(rid).exists() else None, self.flow.load_mapping(rid))
             done = self._recard(rid, masker, fresh=bool(again.get("fresh")))
             body = f"{done}\n\n{body}" if done else body
             if done and (name := self._card(rid)["title"]):
@@ -1030,7 +1032,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         rel = f"{INBOX}/{title}.md"
         if again:  # 처음 넣은 때·출처·처리 상태·만든 노트는 그대로 둔다
             old = again["props"]
-            for k in ("source", "author", "created", "status", "notes", "number", "summary", "confirmed", "confirmed_by"):
+            for k in ("source", "author", "created", "status", "notes", "number", "summary", "confirmed", "confirmed_by", "tidied_by"):
                 if old.get(k) not in (None, ""):
                     props[k] = old[k]
             props["ai_rechecked"] = now.isoformat(timespec="seconds")
@@ -1044,7 +1046,16 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 props["status"] = CHECK  # 내용이 새로 들어왔으니 사람이 (다시) 확인한다
         self.flow.save_mapping(rid, masker.mapping)
         text = self.flow.render(f"---\n{_dump(props)}\n---\n\n{body}\n", masker.mapping, inbox=True)
-        self.vault.system_write(rel, text, username, f"{'AI 재검토' if again else '수집'}: {rel}", expect=None)
+        if not self.vault.system_write(rel, text, username, f"{'AI 재검토' if again else '수집'}: {rel}",
+                                       expect=again["expect"] if again else None) and again:
+            full = self.vault.root / rel
+            if not full.exists() or not same_version(full.read_bytes(), again["expect"]):
+                card, mapping = kept  # 지금 노트의 자리 번호는 예전 대응표를 따른다
+                if card is not None:
+                    self._save_card(rid, card)
+                if mapping is not None:
+                    self.flow.save_mapping(rid, mapping)
+                raise NoteError("conflict", "다시 검사하는 사이 이 노트가 바뀌었거나 지워져서, 검사 결과를 넣지 않았어요.")
         if stt_state == "waiting" and not again:
             _atomic_json(self._stt_dir() / f"{rid}.json", {"rel": rel, "user": username, "at": datetime.now(self.tz).timestamp(),
                                                             "audio": audio, "parts": {}})
@@ -1109,14 +1120,21 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         return None
 
     def _stt_write(self, rid: str, job: dict, state: str, fresh: bool = False) -> None:
-        with self._submit_lock:
+        """그사이 노트가 바뀌었거나 다른 AI가 다루고 있으면 오류를 내고, 다음 차례에 다시 한다."""
+        found = self._stt_note(rid, job["rel"])
+        if not found:
+            return
+        with self.vault.work_local(found[0], job["user"]), self._submit_lock:
             found = self._stt_note(rid, job["rel"])
             if not found:
                 return
-            rel, props = found
+            rel = found[0]
+            old = (self.vault.root / rel).read_bytes()
+            _, props, _ = _split(old.decode("utf-8"))
             memo, files = self._raw_source(rid)
             self.process(job["user"], memo, "".join(link_targets(props.get("project"))[:1]), files, None,
-                         again={"rid": rid, "rel": rel, "props": props, "stt": state, "fresh": fresh})
+                         again={"rid": rid, "rel": rel, "props": props, "stt": state, "fresh": fresh,
+                                "expect": version_hash(old)})
 
     def _stt_listen(self, p: Path, job: dict, model: str) -> int:
         """녹음마다 받아써서 원본 폴더에 글로 둔다. 읽지 못한 녹음 수를 돌려준다."""
@@ -1176,6 +1194,9 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                     n += 1
                 except _Stopped:
                     continue
+                except NoteError as e:  # 받아쓴 글은 남아 있으니 다음에 넣는다
+                    print(f"받아쓴 글 넣기를 미룸({rid}): {e.message}", flush=True)
+                    continue
                 finally:
                     self._stt_last = ""
             self.stt_error = ""
@@ -1191,7 +1212,10 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             if job.get("released") or datetime.now(self.tz).timestamp() - job["at"] < after:
                 continue
             if any(len(t) >= 200 for _, t in self._texts(*self._raw_source(p.stem))):
-                self._stt_write(p.stem, job, "later")
+                try:
+                    self._stt_write(p.stem, job, "later")
+                except NoteError:
+                    continue
             job["released"] = True
             with self._queue_lock:
                 if p.exists():
@@ -1249,8 +1273,10 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         if not self.checker.ping():
             raise NoteError("ai_off", "로컬 AI(PC의 Ollama)가 응답하지 않습니다. PC를 켠 뒤 다시 눌러 주세요.")
         memo, files = self._raw_source(rid)
-        project = "".join(link_targets(props.get("project"))[:1])
-        with self._submit_lock, interactive():
+        with self.vault.work_local(rel, username), self._submit_lock, interactive():
+            old = full.read_bytes()  # 여기부터 노트가 바뀌면 쓰지 않는다
+            _, props, _ = _split(old.decode("utf-8"))
+            project = "".join(link_targets(props.get("project"))[:1])
             kind, guess = self.judge_kind(memo, files)
             cut: list[str] = []
             if kind == "logic":
@@ -1263,7 +1289,8 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 lg = self.add_logic(username, guess, memo, files)
                 if "error" in lg:
                     lg = self.add_logic(username, "", memo, files)
-                self.vault.delete(Agent(username, "full"), note=rel, reason=f"AI 재검토: 핵심 로직 {lg.get('title', '')}로 옮김")
+                self.vault.delete(Agent(username, "full"), note=rel, base_hash=version_hash(old), working=True,
+                                  reason=f"AI 재검토: 핵심 로직 {lg.get('title', '')}로 옮김")
                 return {"kind": "logic", "title": lg.get("title", ""), "path": rel}
             logic = None
             if kind == "split":
@@ -1272,7 +1299,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                     lg = self.add_logic(username, "", "\n\n".join(cut), [])
                 logic = (lg["title"], cut)
             res = self.process(username, memo, project, files, logic,
-                               again={"rid": rid, "rel": rel, "props": props, "stt": props.get("stt")})
+                               again={"rid": rid, "rel": rel, "props": props, "stt": props.get("stt"), "expect": version_hash(old)})
         return {**res, "kind": kind, "logic": logic[0] if logic else ""}
 
     def recheck_failed(self, limit: int = 20) -> int:
@@ -1560,6 +1587,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         return done
 
     def start_worker(self):
+        self.vault.work_clear_local()
         t = self.queue.worker(self.handle_import, self.gone)
         self._workers.append(t)
         return t

@@ -47,6 +47,8 @@ from .daylist import POSTPONED_MIN, postponed_count, postponed_to
 from .schedule_settings import ScheduleSettings, holiday_map, holidays_between
 from .space_profile import SpaceProfile
 from .templates import Template, TemplateSet, check_new
+from .worklock import FILE as LOCK_FILE
+from .worklock import LockStore, WorkLockMixin, is_person
 from .repeat import FORMS as REPEAT_FORMS
 from .repeat import Rule, next_title, retitle, rule_ko, rule_of
 from .repeat import parse as parse_repeat
@@ -166,7 +168,7 @@ def _normalize_dates(props: dict[str, Any]) -> None:
 SHARES = ".secret-shares.jsonl"  # 창구가 남기는 부탁: 이 값을 다른 고객사 비밀 노트에도 적어 주세요
 
 
-class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
+class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
     def __init__(
         self,
         root: Path,
@@ -201,6 +203,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
         self._inbox_sig: list[tuple[str, int]] | None = None
         self._mutex = threading.Lock()
         self._lock_file = self.root / ".note-server.lock"
+        self.locks = LockStore(self.root / LOCK_FILE)  # AI가 작업하는 동안 사람의 조작을 막는 잠금
+        self._seen: dict[tuple[str, str, str], str] = {}  # (AI, 앱, 노트) → 마지막으로 읽거나 쓴 버전
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
         self.reviews = ReviewLog(self.root / REVIEW_DIR)  # 검토 의견과 반영 내용(본문 밖)
         self.knowledge = KnowledgeStore(self.root / KNOWLEDGE_FILE)  # 지식 후보에서 정리를 맡긴 기록과 '남기지 않음'
@@ -416,6 +420,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             self.index.sync()
             rel = self.locate(ref)
             self._writable(rel)
+            self.guard_work(rel)
             if area:
                 name = self._resolve_area(area)
                 if rel.startswith("05-areas/"):
@@ -1002,6 +1007,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             relate = (read_number(text), self._related_in(full.read_text(encoding="utf-8")) if full.exists() else None,
                       self._related_in(text))
             self.check_cuts(*relate, agent)
+        seen = self.seen(agent, rel)
+        fresh = not full.exists() or (seen is not None and same_version(full.read_bytes(), seen))
         full.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=full.parent, prefix=".tmp-", suffix=".md")
         try:
@@ -1016,7 +1023,12 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             self._note_links(*relate, agent)
         if self.git:
             self._commit(rel, agent, message, actor=trail or actor)
-        return version_hash(text.encode("utf-8"))
+        version = version_hash(text.encode("utf-8"))
+        if fresh:  # 이 AI가 아는 내용에 제 변경만 더한 것이다. 그사이 남이 고친 글은 다시 읽어야 안다
+            self.saw(agent, rel, version)
+        if rel.startswith(INBOX + "/") and "\nstatus: new\n" not in text.split("\n---", 1)[0] + "\n":  # 맡긴 일이 끝났다
+            self._work_done(str(read_number(text) or ""))
+        return version
 
     @staticmethod
     def _related_in(text: str) -> Any:
@@ -1152,6 +1164,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             rev = self.revision(ref, commit)
             rel, full = self._resolve(rev["path"])
             self._writable(rel)
+            self.guard_work(rel, agent)
             if not same_version(full.read_bytes(), base_hash):
                 raise NoteError("conflict", "그사이 노트가 바뀌었습니다. 바뀐 내용을 다시 확인해 주세요.")
             if rev["before"] is None:
@@ -1393,8 +1406,10 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
                     "status='outdated'로 바꾸도록 알리세요.",
             )
 
-    def delete(self, agent: Agent, *, note: str, base_hash: str | None = None, reason: str = "") -> dict[str, Any]:
-        """노트(일정 포함)를 휴지통으로 옮긴다. base_hash를 주면 그사이 바뀌었을 때 거부한다."""
+    def delete(self, agent: Agent, *, note: str, base_hash: str | None = None, reason: str = "",
+               working: bool = False) -> dict[str, Any]:
+        """노트(일정 포함)를 휴지통으로 옮긴다. base_hash를 주면 그사이 바뀌었을 때 거부한다.
+        working: 잠근 작업이 스스로 지우는 것이라 작업 잠금을 보지 않는다."""
         with self._write_lock():
             rel = self.locate(note)
             _, full = self._resolve(rel)
@@ -1403,6 +1418,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             data = full.read_bytes()
             parsed = _parse(data, rel)
             self._check_deletable(rel, parsed, agent)
+            if not working:
+                self.guard_work(rel, agent)
             if base_hash and version_hash(data) != base_hash:
                 raise NoteError("conflict", "그사이 노트가 바뀌었습니다. 다시 읽고 확인한 뒤 지우세요.")
             now = self._now()
@@ -1849,6 +1866,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             raise NoteError("reserved_property", f"서버가 정하는 속성입니다: {', '.join(reserved)}", fix="빼고 다시 보내세요.")
         if props.get("source"):
             props["source"] = self._source_links(props["source"])
+        if props.get("source") and not is_person(agent):
+            self._guard_sources(props["source"])
         now = self._now()
         filled: dict[str, Any] = {}
 
@@ -1974,6 +1993,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             rel = self.locate(path)
             if not rel.startswith(INBOX + "/"):
                 raise NoteError("bad_request", "수집함 노트만 다시 정리 요청을 보낼 수 있습니다.")
+            self.guard_work(rel, who)
             _, full = self._resolve(rel)
             data = full.read_bytes()
             if version_hash(data) != base_hash:
@@ -1984,6 +2004,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
                 raise NoteError("empty_comment", "아직 정리 전인 노트예요. 다시 보내려면 의견을 적어 주세요.")
             now = self._now().isoformat(timespec="seconds")
             note.properties["status"] = "new"
+            note.properties.pop("tidied_by", None)
             note.properties["updated"] = now
             version = self._write(rel, full, note.render(), who, f"수집함 다시 정리 요청: {rel}")
             if text:
@@ -2014,10 +2035,30 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             if _parse(full.read_bytes(), rel).properties.get("status") == "waiting":
                 raise NoteError("inbox_waiting", f"아직 받아쓰는 중인 수집함 노트입니다: {ref}",
                                 fix="받아쓰기가 끝나 status가 new가 된 뒤에 정리하세요.")
+            self._guard_tidied(rel)
             name = PurePosixPath(rel).stem.strip()
             if name not in out:
                 out.append(name)
         return out
+
+    def _guard_tidied(self, rel: str) -> None:
+        """AI가 정리하면 안 되는 수집함 노트: 사람이 이미 정리한 것, 로컬 AI가 다시 쓰고 있는 것."""
+        if self._inbox_props(rel).get("tidied_by"):
+            raise NoteError("inbox_tidied", f"사용자가 이미 정리한 수집함 노트입니다: {PurePosixPath(rel).stem}",
+                            fix="이 자료로 노트를 만들거나 고치지 말고, 사용자가 이미 정리했다고 알리세요.")
+        if (w := self.work_of(rel)) and w["local"]:
+            raise NoteError("inbox_working", "로컬 AI가 다시 검사하고 있는 수집함 노트입니다.",
+                            fix="1~2분 뒤 read_note로 다시 읽고 정리하세요.")
+
+    def _guard_sources(self, source: Any) -> None:
+        """AI가 새 노트의 출처로 준 수집함 노트를 아직 정리해도 되는지."""
+        for t in link_targets(source):
+            rel = self.index.path_of(t)
+            if rel and rel.startswith(INBOX + "/"):
+                self._guard_tidied(rel)
+            elif not rel and any(x["path"] == f"{INBOX}/{t}.md" for x in self.trash()):
+                raise NoteError("inbox_deleted", f"사용자가 지운 수집함 노트입니다: {t}",
+                                fix="이 자료로 노트를 만들지 말고, 사용자가 자료를 지웠다고 알리세요.")
 
     def _source_links(self, value: Any) -> Any:
         """출처로 준 노트 번호("#97")와 대괄호 없는 수집함 노트 이름·경로를 노트 링크로 바꾼다. 링크가 아니면 수집함 노트가
@@ -2239,6 +2280,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             rel = self.locate(path)
             if not rel.startswith(INBOX + "/"):
                 raise NoteError("bad_request", "수집함 노트만 정리됨으로 바꿀 수 있습니다.")
+            self.guard_work(rel, who)
             _, full = self._resolve(rel)
             data = full.read_bytes()
             if version_hash(data) != base_hash:
@@ -2251,6 +2293,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
                 dest = self.locate(m.group(0) if m else into)
                 if dest.split("/", 1)[0] in {INBOX, META, *SEALED_FOLDERS}:
                     raise NoteError("bad_request", "합친 노트로는 일반 노트나 일정을 골라 주세요.")
+                self.guard_work(dest, who)
                 _, dfull = self._resolve(dest)
                 raw = dfull.read_bytes()
                 note = _parse(raw, dest)
@@ -2260,10 +2303,10 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
                     note.properties["updated"] = self._now().isoformat(timespec="seconds")
                     self._write(dest, dfull, note.render(), who, f"출처 덧붙임: {dest}")
                 made = PurePosixPath(dest).stem
-            self._mark_inbox_done(f"[[{name}]]", made, who, merged=bool(made))
+            self._mark_inbox_done(f"[[{name}]]", made, who, merged=bool(made), tidied_by=reviewer)
         return {"ok": True, "path": rel, "status": "merged" if made else "done"}
 
-    def _mark_inbox_done(self, source: Any, made: str, agent: Agent, *, merged: bool = False) -> list[str]:
+    def _mark_inbox_done(self, source: Any, made: str, agent: Agent, *, merged: bool = False, tidied_by: str = "") -> list[str]:
         """source가 수집함 노트를 가리키면 그 수집함 노트를 처리됨(done)으로 바꾼다. 잠금 안에서 부른다.
         merged면 새 노트를 만든 것이 아니라 기존 노트(made)에 합친 것이라 병합됨(merged)으로 한다."""
         out = []
@@ -2283,6 +2326,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             if outs:
                 n.properties["notes"] = outs
             n.properties["status"] = "merged" if merged else "done"
+            if tidied_by:  # 사람이 끝낸 자료다. AI가 뒤늦게 또 정리하지 않는다
+                n.properties["tidied_by"] = tidied_by
             text = n.render()
             if full.read_bytes() != text.encode("utf-8"):  # 이미 정리된 출처를 다시 보내면 바뀐 것이 없어 커밋이 실패한다
                 self._write(rel, full, text, Agent("note-server", "full"),
@@ -2478,6 +2523,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             self._writable(rel)
             if rel.startswith("90-meta/"):
                 raise NoteError("forbidden", "90-meta는 서버가 관리하는 폴더라 고칠 수 없습니다.")
+            self.guard_work(rel, agent)
             _, full = self._resolve(rel)
             if not full.exists():
                 raise NoteError("not_found", f"노트가 없습니다: {rel}")
@@ -2613,13 +2659,14 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             names = self._inbox_refs(inbox)
             rel = self.locate(task)
             self._writable(rel)
+            self.guard_work(rel, agent)
             _, full = self._resolve(rel)
             note = _parse(full.read_bytes(), rel)
             if note.properties.get("type") != "task":
                 raise NoteError("not_task", "일정(task) 노트가 아닙니다.", fix="search(type='task')나 list_schedule로 찾으세요.")
             if base_hash and base_hash != version_hash(full.read_bytes()):
                 raise NoteError("conflict", "그사이 다른 곳(에이전트 등)에서 이 일정이 바뀌었습니다.",
-                                fix="다시 열어 바뀐 내용을 확인한 뒤 고치세요.")
+                                fix="다시 읽어(read_note) 바뀐 내용을 확인한 뒤 고치세요.")
             original = note.render()
             if changes.get("follows"):
                 changes["follows"] = self._follow_links(changes["follows"], rel)
@@ -3068,6 +3115,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
         with self._write_lock():
             rel = self.locate(path)
             self._writable(rel)
+            self.guard_work(rel, who)
             _, full = self._resolve(rel)
             data = full.read_bytes()
             if version_hash(data) != base_hash:
@@ -3277,6 +3325,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             rel, full = self._resolve(p.path)
             if not full.exists():
                 raise NoteError("not_found", f"노트가 없습니다: {rel}")
+            self.guard_work(rel, who)
             _, text = self.proposal_target(p)
             if text is None:
                 raise NoteError(

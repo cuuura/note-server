@@ -300,9 +300,16 @@ class CheckDesk:
         return t
 
     # --- 사람이 하는 일 ---
+    def _guard_check(self, key: str) -> None:
+        """로컬 AI가 다시 검사하는 중이면 기다리게 하지 않고 바로 알린다."""
+        if found := self._find_check(key):
+            self.vault.guard_work(found[0])
+
     def check_approve(self, user: str, keys: list[str]) -> list[str]:
         """고른 것을 정리할 수 있게 연다. 노트 번호("#88") 목록을 돌려준다."""
         out = []
+        for key in dict.fromkeys(keys):
+            self._guard_check(key)
         for key in dict.fromkeys(keys):
             with self._submit_lock:
                 found = self._find_check(key)
@@ -327,6 +334,7 @@ class CheckDesk:
     def check_drop(self, user: str, key: str) -> bool:
         from ..core.vault import Agent
 
+        self._guard_check(key)
         with self._submit_lock:
             found = self._find_check(key)
             if not found:
@@ -337,6 +345,7 @@ class CheckDesk:
 
     def check_edit(self, user: str, key: str, form: dict) -> None:
         """form: title, kind, project, order, todos(남긴 할 일 번호), mask(더 가릴 값), mask_kind."""
+        self._guard_check(key)
         with self._submit_lock:
             found = self._find_check(key)
             if not found:
@@ -526,11 +535,18 @@ class CheckDesk:
         if not acc or not nums:
             return None
         run = {"at": time.time(), "by": user, "url": "", "error": ""}
+        for n in nums:
+            self.vault.work_start(user, n.lstrip("#"))
         self._set_run(nums, run)  # 답을 기다리는 동안 한 번 더 눌러도 두 번 실행되지 않게 먼저 적는다
         try:
             run["url"] = fire(acc["routine"], acc["token"], ", ".join(nums))
         except FireFailed as e:
             run["error"] = str(e)
+        for n in nums:
+            if run["error"]:
+                self.vault.work_end(n.lstrip("#"))
+            else:
+                self.vault.work_url(n.lstrip("#"), run["url"])
         self._set_run(nums, run)
         self.accounts.claude_ran(user, run["error"])
         return run

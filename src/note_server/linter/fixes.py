@@ -103,6 +103,11 @@ class Fixes:
         """수집함 노트 번호("#95") → 실행 기록. 수집 화면이 같은 것을 두 번 맡기지 않게."""
         return {f"#{r['inbox']}": {k: r[k] for k in ("at", "by", "url", "error")} for r in self.load()["runs"]}
 
+    def notes(self, inbox: str) -> list[str]:
+        """맡긴 실행이 고칠 노트 번호."""
+        run = next((r for r in self.load()["runs"] if str(r["inbox"]) == inbox), None)
+        return [n for i in (run["ids"] if run else []) for n in i.split(":", 1)[1].split(",") if n.isdecimal()]
+
     # --- 맡기기 ---
     def start(self, agent: Agent, ids: list[str]) -> str | None:
         """고른 항목(비우면 고칠 수 있는 것 앞에서부터 MAX_BATCH개)을 적은 수집함 노트를 만들고 번호를 돌려준다.

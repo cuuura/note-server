@@ -108,11 +108,13 @@ def _start(accounts, vault, username: str) -> None:
     if not acc or not inbox:
         return
     url = error = ""
+    vault.work_start(username, inbox, [n for p in vault.missing.load()["run"]["pairs"] for n in p])
     try:
         url = fire(acc["routine"], acc["token"], f"#{inbox}")
     except FireFailed as e:
         error = str(e)
     vault.missing_ran(url, error)
+    vault.work_end(inbox) if error else vault.work_url(inbox, url)
     accounts.claude_ran(username, error)
 
 

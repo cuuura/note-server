@@ -173,6 +173,7 @@ class RelateMixin:
             pair = [self.locate(ref), self.locate(other)]
             for p in pair:
                 self._writable(p)
+                self.guard_work(p)
             numbers = [(self.index.get_meta(p) or {}).get("number") for p in pair]
             if None in numbers or pair[0] == pair[1]:
                 raise NoteError("bad_request", "끊을 수 없는 연결입니다.")
