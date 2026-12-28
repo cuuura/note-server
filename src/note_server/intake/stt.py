@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 import wave
 from array import array
@@ -149,27 +150,166 @@ def cross_mask(script: str, heard: str, value) -> tuple[str, str]:
     return out[0], out[1]
 
 
+# --- 뜻이 같은 표기 맞추기(다른 곳을 고를 때만 쓴다. 가리기는 적힌 그대로의 _words로 한다) ---
+_SAID = re.compile(r"(?:네|넵|예|아|어|음|응|오|야|그|저|뭐|막|자|좀|이제|그냥|아니|오케이|에이|아유|아이고)+")  # 맞장구·군말
+_SINO = {c: i for i, c in enumerate("영일이삼사오육칠팔구")} | {"공": 0, "륙": 6}
+_TENS = {"십": 10, "백": 100, "천": 1000}
+_NATIVE = {"한": 1, "하나": 1, "두": 2, "둘": 2, "세": 3, "셋": 3, "네": 4, "넷": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8,
+           "아홉": 9, "열": 10, "열한": 11, "열두": 12, "스무": 20, "스물": 20}
+_UNIT = ("시간|시|개월|개|번|명|분|병|달|살|돈|대|장|배|곳|군데|건|가지|주일|주|사람|잔|줄|차|년|월|일|초|원|호|층|프로|퍼센트|학기|학년|"
+         "회|단계|점|등|급|킬로|미터|도|세|메가|기가|좌석|자리|권|쪽|페이지|팀")
+_TAIL = ("(?:에서|에는|에|은|는|이|가|을|를|까지|부터|정도|쯤|이요|요|이에요|예요|이고|으로|로|의|도|만|짜리|입니다|이라서|인데|인가|이나|"
+         "마다|동안|간|안|후|전|씩|당|이면|면|이라고|라고){0,4}")
+_NUMBER = re.compile(
+    rf"(?<!\w)(?:(?P<n>(?:\d+(?:[,.]\d+)*+|[영공일이삼사오육륙칠팔구십백천만억])++)|(?P<k>열\s?한|열\s?두|{'|'.join(sorted(_NATIVE, key=len, reverse=True))}))"
+    rf"(?:\s?(?P<u>{_UNIT}))?(?P<r>{_TAIL})(?!\w)")
+_SAME = ((re.compile("이야기"), "얘기"), (re.compile("되어"), "돼"), (re.compile("하여"), "해"), (re.compile("니깐"), "니까"),
+         (re.compile("^(?:거|것|건|게|걸)(?:은|는|이|가|을|를)?$"), "거"), (re.compile("것"), "거"), (re.compile("^그치$"), "그렇지"),
+         (re.compile("^(?:네|니|너)가$"), "네가"), (re.compile("^니네"), "너네"), (re.compile("같애"), "같아"))
+_JOSA = re.compile(r"(?<=\w\w)(?:으로|은|는|이|가|을|를|로)$")
+_THIS = {"이", "이거", "이건", "이게", "그거", "그건", "그게", "저거", "한"}  # 가리키는 말만 다르면 뜻은 같다
+_NOT = re.compile(r"안|못|말고|없\w*|아니\w+|않\w*")  # 한쪽에만 있으면 뜻이 뒤집히는 말
+
+
+def _amount(text: str) -> str:
+    """'25만', '이십오만', '3만5천' -> 값. 자릿수 말이 없으면 불러 준 숫자로 본다(일이삼 -> 123)."""
+    parts = re.findall(r"\d+(?:\.\d+)?|.", text.replace(",", ""))
+    if not any(p in _TENS or p in "만억" for p in parts):
+        return "".join(str(_SINO.get(p, p)) for p in parts)
+    total = part = 0.0
+    num: float | None = None
+    for p in parts:
+        if p in _TENS:
+            part += (1 if num is None else num) * _TENS[p]
+            num = None
+        elif p in ("만", "억"):
+            total = (total + ((part + (num or 0)) or 1)) * 10000 if p == "만" else (total + ((part + (num or 0)) or 1)) * 10 ** 8
+            part, num = 0.0, None
+        else:
+            num = float(_SINO.get(p, p))
+    return f"{total + part + (num or 0):g}" if total + part + (num or 0) < 10 ** 5 else str(int(total + part + (num or 0)))
+
+
+def _same(word: str) -> str:
+    """맞대어 볼 때 쓰는 꼴. 존댓말 끝의 '요'와 조사, 같은 말의 다른 표기를 맞춘다."""
+    w = re.sub(r"[^\w<>-]", "", word).lower()
+    for rx, to in _SAME:
+        w = rx.sub(to, w)
+    return _JOSA.sub("", re.sub(r"(?<=\w)요$", "", w))
+
+
+def _terms(text: str) -> list[Word]:
+    blank = _HEADER.sub(lambda m: " " * len(m.group(0)), text)
+    out: list[Word] = []
+
+    def put(s: int, e: int, w: str) -> None:
+        if w and not (out and out[-1][2] == w and not w.startswith("#")):  # 더듬은 말은 한 번만
+            out.append((s, e, w))
+
+    pos, stop = 0, True
+    while m := re.compile(r"\S+").search(blank, pos):
+        n = _NUMBER.match(blank, m.start())
+        plain = re.sub(r"[^\w<>-]", "", m.group())
+        if stop and m.group() == "2.":  # 휴대폰은 '네'를 '2.'로 적기도 한다
+            n = plain = None
+        elif n and len(n["n"] or "") <= 20 and (n["u"] or (n["n"] and (re.search(r"\d", n["n"]) or len(n["n"]) > 1))):
+            unit = "" if n["u"] in (None, "원") else n["u"]
+            value = _amount(n["n"]) if n["n"] else str(_NATIVE[re.sub(r"\s", "", n["k"])])
+            last = out[-1] if out else (0, 0, "")
+            if (re.search(r"[만억]\s*$", blank[last[0]:last[1]]) and not blank[last[1]:m.start()].strip() and last[2][1:].isdigit()
+                    and value.isdigit() and 100 <= int(value) < 10000 and unit == ""):  # '삼만 오천 원' = '3만5천원'
+                out[-1] = (last[0], n.end(), f"#{int(last[2][1:]) + int(value)}")
+            else:
+                put(m.start(), n.end(), f"#{value}{unit}")
+            pos = max(n.end(), m.end())
+            stop = blank[pos - 1] in ".?!"
+            continue
+        if plain and not _SAID.fullmatch(plain):
+            put(m.start(), m.end(), _same(m.group()))
+        pos, stop = m.end(), m.group()[-1] in ".?!" or bool(plain and _SAID.fullmatch(plain))
+    return out
+
+
+def _trim(a: list[Word], b: list[Word]) -> tuple[list[Word], list[Word]]:
+    """앞뒤에서 띄어쓰기만 다른 낱말을 떼어 낸다('외부링크에서 로그인하게' / '웹링크에서 로그인 하게')."""
+    for end in (True, False):
+        again = True
+        while again and a and b:
+            again = False
+            for n in range(1, min(4, len(a)) + 1):
+                for k in range(1, min(4, len(b)) + 1):
+                    x, y = (a[-n:], b[-k:]) if end else (a[:n], b[:k])
+                    if "".join(w[2] for w in x) == "".join(w[2] for w in y):
+                        a, b = (a[:-n], b[:-k]) if end else (a[n:], b[k:])
+                        again = True
+                        break
+                if again:
+                    break
+    return a, b
+
+
+def _core(a: str, b: str) -> tuple[str, str]:
+    """앞뒤의 같은 글자를 뗀 것('외부링크에서'/'웹링크에서'와 '외부링크'/'웹링크'를 같은 곳으로 센다). 숫자는 그대로 둔다."""
+    if "#" in a + b or not a or not b:
+        return a, b
+    n = len(os.path.commonprefix([a, b]))
+    a, b = a[n:], b[n:]
+    n = len(os.path.commonprefix([a[::-1], b[::-1]]))
+    return a[:len(a) - n], b[:len(b) - n]
+
+
 def differences(script: str, heard: str, limit: int = 60) -> list[str]:
-    """두 글이 다르게 적은 곳. 어느 쪽이 맞는지 정하지 않고 두 표현을 함께 적는다."""
-    a, b = _words(script), _words(heard)
+    """두 글의 뜻이 다른 곳. 어느 쪽이 맞는지 정하지 않고 두 표현을 함께 적는다.
+    숫자를 한글로 적은 것, 띄어쓰기, 조사·말끝, 맞장구처럼 표기만 다른 곳은 뺀다. 같은 것이 되풀이되면 한 번만 적는다."""
+    a, b = _terms(script), _terms(heard)
     marks = [(m.start(), m.group(0)) for m in re.finditer(r"^\[[\d:]+\]", heard, re.M)]
-    out = []
-    flat = lambda t: re.sub(r"[^\w<>-]", "", t).lower()  # noqa: E731
+    show = lambda t: re.sub(r"\s+", " ", _HEADER.sub(" ", t)).strip(" .,?!")  # noqa: E731
+    cut = lambda t: t if len(t) <= 120 else t[:120] + "…"  # noqa: E731
+    found: dict[tuple[str, str], list] = {}  # 같은 꼴 -> [급한 것, 때, 앞말, 스크립트, 녹음, 곳 수]
     for op, i1, i2, j1, j2 in _ops(a, b):
         if op == "equal":
             continue
-        ta = script[a[i1][0]:a[i2 - 1][1]] if i2 > i1 else ""
-        tb = heard[b[j1][0]:b[j2 - 1][1]] if j2 > j1 else ""
-        ta, tb = (re.sub(r"\s+", " ", _HEADER.sub(" ", t)).strip(" .,?!") for t in (ta, tb))
-        if flat(ta) == flat(tb):  # 띄어쓰기만 다름
+        x, y = _trim(a[i1:i2], b[j1:j2])
+        fx, fy = "".join(w[2] for w in x), "".join(w[2] for w in y)
+        if fx == fy or all(w[2] in _THIS for w in (*x, *y)):
             continue
-        if (not ta or not tb) and max(i2 - i1, j2 - j1) < 3:  # 한쪽에만 있는 짧은 말
+        one = x or y
+        big = any(w[2].startswith("#") for w in (*x, *y)) or any(_NOT.fullmatch(w[2]) for w in (*x, *y))
+        if (not x or not y) and len(one) < 3 and not big:  # 한쪽에만 있는 짧은 말
             continue
-        pos = b[min(j1, len(b) - 1)][0] if b else 0
+        ta, tb = (show(t[w[0][0]:w[-1][1]]) if w else "" for t, w in ((script, x), (heard, y)))
+        key = _core(fx, fy)
+        if key in found:
+            found[key][5] += 1
+            continue
+        pos = y[0][0] if y else b[min(j1, len(b) - 1)][0] if b else 0
         at = next((t for p, t in reversed(marks) if p <= pos), "")
-        before = script[a[i1 - 1][0]:a[i1 - 1][1]] if i1 else ""
-        cut = lambda t: t if len(t) <= 120 else t[:120] + "…"  # noqa: E731
-        out.append(f"- {at} {before + ' … ' if before else ''}스크립트 “{cut(ta) or '없음'}” / 녹음 “{cut(tb) or '없음'}”")
-    if len(out) > limit:
-        out = out[:limit] + [f"- 그 밖에 {len(out) - limit}곳"]
-    return out
+        k = a.index(x[0]) if x else i1
+        found[key] = [big, at, show(script[a[k - 1][0]:a[k - 1][1]]) if k else "", ta, tb, 1]
+    rows = list(found.values())
+    if len(rows) > limit:  # 숫자와 부정하는 말이 다른 곳을 먼저 남긴다
+        keep = sorted(range(len(rows)), key=lambda i: (not rows[i][0], i))[:limit]
+        rows, more = [rows[i] for i in sorted(keep)], len(rows) - limit
+    else:
+        more = 0
+    out = [f"- {at} {before + ' … ' if before else ''}스크립트 “{cut(ta) or '없음'}” / 녹음 “{cut(tb) or '없음'}”"
+           + (f" (같은 차이 {n}번)" if n > 1 else "") for _, at, before, ta, tb, n in rows]
+    return out + ([f"- 그 밖에 {more}곳"] if more else [])
+
+
+# --- 녹음과 스크립트 짝짓기 ---
+def _name_key(name: str) -> str:
+    name = re.sub(r"\.(?:[A-Za-z0-9]{2,5})$", "", name.removesuffix(SUFFIX))
+    name = re.sub(r"(?i)(?:[\s_-]*(?:original|script|transcript|text|summary|스크립트|텍스트|변환))+$|\s*\(\d+\)$", "", name)
+    return re.sub(r"[\W_]+", "", name).lower()
+
+
+def pairs(scripts: list[tuple[str, str]], heard: list[tuple[str, str]]) -> list[tuple[int, int]]:
+    """(스크립트 번호, 녹음 번호). 이름이 같은 것끼리 먼저, 남은 것은 내용이 가장 비슷한 것끼리 하나씩 짝짓는다."""
+    out: list[tuple[int, int]] = []
+    score = {(i, j): similarity(s, h) for i, (_, s) in enumerate(scripts) for j, (_, h) in enumerate(heard)}
+    named = {k for k in score if _name_key(scripts[k[0]][0]) == _name_key(heard[k[1]][0]) and score[k] >= 0.15}
+    for k in sorted(score, key=lambda k: (k not in named, -score[k])):
+        if (k in named or score[k] >= 0.3) and all(k[0] != i and k[1] != j for i, j in out):
+            out.append(k)
+    return sorted(out, key=lambda k: k[1])

@@ -1036,15 +1036,10 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         return d
 
     def _compare(self, masker, src: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list[str]]:
-        """녹음을 받아쓴 글과 휴대폰 스크립트가 같이 있으면 맞대어 본다. 한쪽에서만 가린 값은 다른 쪽도 가린다."""
+        """녹음을 받아쓴 글과 휴대폰 스크립트가 같이 있으면 맞대어 본다. 한쪽에서만 가린 값은 다른 쪽도 가린다.
+        녹음이 여러 개면 이름과 내용으로 짝을 지어 하나씩 본다."""
         heard = [i for i, (n, _) in enumerate(src) if n.endswith(stt.SUFFIX)]
-        if len(heard) != 1:
-            return src, []
-        h = heard[0]
-        cand = [(stt.similarity(t, src[h][1]), i) for i, (_, t) in enumerate(src) if i != h and len(t) >= 30]
-        if not cand or max(cand)[0] < 0.3:
-            return src, []
-        i = max(cand)[1]
+        texts = [i for i, (n, t) in enumerate(src) if i not in heard and len(t) >= 30]
 
         def value(ph: str, text: str) -> str:
             kind = masker.mapping[ph][0]
@@ -1054,10 +1049,16 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             masker.counts[kind] = masker.counts.get(kind, 0) + 1
             return ph
 
-        a, b = stt.cross_mask(src[i][1], src[h][1], value)
-        out = list(src)
-        out[i], out[h] = (src[i][0], a), (src[h][0], b)
-        return out, stt.differences(a, b)
+        out, rows = list(src), []
+        for x, y in stt.pairs([src[i] for i in texts], [src[i] for i in heard]):
+            i, h = texts[x], heard[y]
+            a, b = stt.cross_mask(src[i][1], src[h][1], value)
+            out[i], out[h] = (src[i][0], a), (src[h][0], b)
+            if diff := stt.differences(a, b):
+                if len(heard) > 1:  # 어느 통화 이야기인지
+                    rows.append(f"{chr(10) if rows else ''}**{masker.mask(src[h][0].removesuffix(stt.SUFFIX))}**\n")
+                rows += diff
+        return out, rows
 
     def _raw_source(self, rid: str) -> tuple[str, list[tuple[str, bytes]]]:
         """원본 폴더의 메모와 첨부. 녹음은 글로 읽지 않으므로 이름만 있으면 된다."""
