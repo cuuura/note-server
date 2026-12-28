@@ -37,6 +37,8 @@ from starlette.responses import (
 )
 
 from ..core import graph_check
+from ..linter.dismissed import Dismissed
+from ..linter.findings import sensitive_key
 from ..core.checks import rule_label, sensitive_summary
 from ..core.colors import SUGGEST_JS, candidates
 from ..core.errors import NoteError, Problems
@@ -66,8 +68,8 @@ from ..core.shares import DAY_CHOICES, DEFAULT_DAYS, PASSWORD, Shares, clean_nam
 from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
-from ..masking.private import _split
-from . import ask_view, issue_view, knowledge_view
+from ..masking.private import KIND_LABEL, OLD, _split
+from . import ask_view, issue_view, knowledge_view, missing_view
 from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
@@ -416,8 +418,9 @@ function initCollect(form) {
   if (form.dataset.ready) return; form.dataset.ready = '1';
   const ta = form.querySelector('textarea'), pick = form.querySelector('.fpick'),
     list = form.querySelector('.chips'), box = form.querySelector('.cbox'), err = form.querySelector('.cerr');
-  const MAX = 10, MAXB = 5 * 1048576, MAXA = 100 * 1048576;  // 녹음은 100MB까지
+  const MAX = 10, MAXB = 5 * 1048576, MAXD = 30 * 1048576, MAXA = 100 * 1048576;  // 문서는 30MB, 녹음은 100MB까지
   const isAudio = n => /\.(m4a|mp3|wav|aac|amr|3ga|ogg|oga|opus|flac)$/i.test(n);
+  const isDoc = n => /\.(pdf|hwpx?|docx?|xls[xm]?|pptx)$/i.test(n);
   let files = [];
   const shared = new Map();  // 공유하기로 받은 파일 -> 기기에 잠시 둔 자리
   function dropShared(f) { const k = shared.get(f); if (k) { shared.delete(f); caches.open('shared-v1').then(c => c.delete(k)); } }
@@ -442,7 +445,7 @@ function initCollect(form) {
     if (!keep) say('');  // 공유한 파일은 하나씩 담으므로 앞 파일의 오류를 지우지 않는다
     for (let f of fs) {
       if (files.length >= MAX) { say('파일은 ' + MAX + '개까지 넣을 수 있어요.'); break; }
-      const cap = isAudio(f.name) ? MAXA : MAXB;
+      const cap = isAudio(f.name) ? MAXA : isDoc(f.name) ? MAXD : MAXB;
       if (f.size > cap) { say(f.name + ': ' + cap / 1048576 + 'MB를 넘어요.'); dropShared(f); continue; }
       if (!f.name || /^image\.(png|jpe?g|gif|webp)$/i.test(f.name)) {
         const d = new Date(), p = n => String(n).padStart(2, '0');
@@ -592,6 +595,15 @@ document.querySelectorAll('[data-cpfrom]').forEach(b => b.addEventListener('clic
   let ok = false;
   try { await navigator.clipboard.writeText(t.value); ok = true; } catch (e) { t.select(); try { ok = document.execCommand('copy'); } catch (x) { /* 직접 복사 */ } }
   b.textContent = ok ? '복사했어요' : '글을 길게 눌러 복사해 주세요'; setTimeout(() => { b.textContent = was; }, 2000);
+}));
+// 볼트 점검: 버튼에 담긴 글(AI에 줄 말) 복사
+document.querySelectorAll('button[data-copy]').forEach(b => b.addEventListener('click', async () => {
+  const was = b.textContent; let ok = false;
+  try { await navigator.clipboard.writeText(b.dataset.copy); ok = true; } catch (e) {
+    const t = document.createElement('textarea'); t.value = b.dataset.copy; t.style.position = 'fixed'; t.style.opacity = '0';
+    document.body.appendChild(t); t.select(); try { ok = document.execCommand('copy'); } catch (x) { /* 실패로 알림 */ } t.remove(); }
+  b.textContent = ok ? '복사했어요' : '복사하지 못했어요'; b.disabled = true;
+  setTimeout(() => { b.textContent = was; b.disabled = false; }, 1800);
 }));
 // 코드 블록: 복사 버튼, 언어 고르기(고른 언어로 서버가 색을 다시 입힘, 이 기기에 기억)
 (function () {
@@ -787,10 +799,10 @@ SHARE_JS = r"""
     const text = fetch(b.dataset.src, {credentials: 'same-origin'}).then(r => { if (!r.ok) throw new Error(); return r.text(); });
     copyFrom(text).then(() => { msg.textContent = '내용을 복사했어요.'; }, () => { msg.textContent = '복사하지 못했어요.'; });
   }));
-  document.querySelectorAll('[data-shcopy]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-shcopy]').forEach(b => { const name = b.textContent; b.addEventListener('click', () => {
     copyFrom(Promise.resolve(b.dataset.shcopy)).then(() => { b.textContent = '복사했어요'; }, () => { b.textContent = '복사 실패'; });
-    setTimeout(() => { b.textContent = '링크 복사'; }, 2000);
-  }));
+    setTimeout(() => { b.textContent = name; }, 2000);
+  }); });
   document.querySelectorAll('[data-shsend]').forEach(b => {  // 앱 고르는 창이 있는 기기에서만 보인다
     if (!navigator.share) return;
     b.hidden = false;
@@ -874,7 +886,7 @@ SHARE_JS = r"""
   });
 })();
 """
-APP_JS += SHARE_JS
+APP_JS += SHARE_JS + missing_view.JS
 # '모두 고르기': data-checkall="이름" 체크박스가 같은 이름의 체크박스를 모두 켜고 끈다(휴지통)
 APP_JS += r"""
 document.addEventListener('change', ev => {
@@ -1081,6 +1093,11 @@ details.props{margin:20px 0;border:1px solid var(--line);border-radius:10px;back
 details.props summary{padding:10px 16px;font-size:13px;font-weight:500;cursor:pointer}
 details.props dl{display:grid;grid-template-columns:110px 1fr;gap:6px 16px;margin:0;padding:4px 16px 14px;font-size:14px}
 details.props dt{color:var(--mut)}details.props dd{margin:0;overflow-wrap:anywhere}
+.sv{display:flex;align-items:center;gap:10px;padding:4px 0}.sv+.sv{border-top:1px solid var(--line)}
+.sv code{flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:all}.sv.old code{color:var(--mut)}
+.sv button{flex:none;min-width:64px}
+.svals dl{align-items:start}.svals dt{padding-top:8px}.svals dd.plain{padding-top:8px}
+@media(max-width:899px){details.svals dl{grid-template-columns:1fr;gap:0}.svals dt{font-size:12.5px;padding-top:10px}.svals dd.plain{padding-top:2px}.sv{min-height:44px}.sv button{min-height:40px}}
 details.hist table{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 6px}
 details.hist th,details.hist td{text-align:left;padding:6px 16px;border-top:1px solid var(--line);vertical-align:top}
 details.hist th{color:var(--mut);font-weight:500}details.hist td.hw{white-space:nowrap;color:var(--mut)}
@@ -1302,7 +1319,11 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .lsec.warn{border-color:#f3c3bc}.lsec.warn summary .n{background:#fde7e4;color:#9f1f13}
 .lsec.clean summary{color:var(--mut);font-weight:400}.lsec .desc{font-size:13px;color:var(--mut);margin:0 16px 10px}
 .lsec .card.li{margin:0 12px 8px;padding:10px 14px}.lsec .card.li .tiny{line-height:1.6;word-break:break-all}
-.lsec>.none{margin:0 16px 12px}
+.lsec>.none{margin:0 16px 12px}.lsec h3.sec{margin:14px 16px 4px;font-size:14px}
+.lhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px;flex-wrap:wrap}.lhead p.note{margin:0;font-size:14px}
+.lit b small{color:var(--mut);font-weight:400}.lit .tiny{margin-top:6px}.lsec .lit .tiny{word-break:keep-all;overflow-wrap:anywhere}
+.lbtn{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.lbtn form,.lit .row form,.flash.undo form{margin:0}
+.flash.undo button.link{border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;min-height:32px;cursor:pointer}
 .lsec .rtag{display:inline-block;font-size:11px;padding:0 7px;margin-right:6px;border-radius:99px;background:#fde7e4;color:#9f1f13;font-weight:500;word-break:keep-all}
 .lsec.caution{border-color:#f0d58a}.lsec.caution summary .n,.pill.caution{background:#fdf0d5;color:#8a5a00}
 .sensw{font-size:13px;padding:8px 12px;border-radius:10px;background:#fdf0d5;color:#8a5a00;margin:0 0 14px}.sensw a{color:inherit;text-decoration:underline}
@@ -1718,7 +1739,7 @@ color:#cfd8d2;max-width:150px}
 padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 .cb .cbc:hover{background:#ffffff22}.cb .cbc.ok{color:#8fd6b0;border-color:#8fd6b055}
 .body .cb pre{margin:0;border-radius:0}
-""" + issue_view.CSS + ask_view.ASK_CSS + knowledge_view.CSS + code_css() + "\n"
+""" + issue_view.CSS + ask_view.ASK_CSS + knowledge_view.CSS + missing_view.CSS + code_css() + "\n"
 
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
@@ -1804,6 +1825,28 @@ def _links(md: str) -> str:
 def _secret_name(title: str) -> str:
     name = title.strip().removeprefix("[[").removesuffix("]]").split("|", 1)[0].split("#", 1)[0]
     return name.removesuffix(".md").rsplit("/", 1)[-1].strip()
+
+
+_SECRET_PROPS = {"added": "넣은 때", "source": "넣은 곳", "aliases": "다른 이름", "customer": "고객사", "project": "프로젝트"}
+
+
+def _secret_values(props: dict) -> str:
+    """비밀 노트의 속성. 값마다 한 줄씩 복사 버튼을 달고, 이름은 한글로 보여 준다."""
+    esc, out = html.escape, []
+    for k, v in props.items():
+        k, vals = str(k), [str(x) for x in (v if isinstance(v, list) else [v]) if x not in (None, "")]
+        if k == "type" or not vals:
+            continue
+        kind = k.removeprefix(OLD)
+        if kind not in KIND_LABEL:
+            out.append(f'<dt>{esc(_SECRET_PROPS.get(k, k))}</dt><dd class="plain">{esc(", ".join(vals))}</dd>')
+            continue
+        old = k != kind
+        name = ("옛 " if old else "") + KIND_LABEL[kind]
+        rows = "".join(f'<div class="sv{" old" if old else ""}"><code>{esc(x)}</code><button type="button" class="gh" '
+                       f'data-shcopy="{esc(x)}" aria-label="{esc(name)} 복사">복사</button></div>' for x in vals)
+        out.append(f"<dt>{esc(name)}</dt><dd>{rows}</dd>")
+    return "".join(out)
 
 
 def _secret_url(title: str) -> str:
@@ -2569,24 +2612,16 @@ class Viewer:
 
     @staticmethod
     def _lint_line(vault) -> str:
-        """첫 화면의 점검 한 줄. 고쳐야 할 노트가 있으면 눈에 띄게."""
-        from ..linter import load_report
+        """첫 화면의 점검 한 줄."""
+        from ..linter import items, load_report
 
         data = load_report(vault)
         if not data:
             return ""
-        from .lint_page import _without_ignored
-
-        rep = data["report"]
-        viol = _without_ignored(rep.get("violations") or {}, vault.profile.ignored_rules())
-        warn = len(rep.get("broken_frontmatter") or {}) + len(viol)
-        total = warn + sum(len(rep.get(k) or {}) for k in
-                           ("sensitive", "ghost_candidates", "duplicates", "orphans", "big_hubs", "too_common"))
-        if not total:
-            return '<p class="lintline"><a href="/notes/lint">볼트 점검: 살펴볼 항목 없음 ✓</a></p>'
-        msg = f"고쳐야 할 노트 {warn}건 · " if warn else ""
-        return (f'<p class="lintline{" warn" if warn else ""}"><a href="/notes/lint">볼트 점검: {msg}'
-                f'살펴볼 항목 {total}건 →</a></p>')
+        n = len(items(vault, data))
+        if not n:
+            return '<p class="lintline"><a href="/notes/lint">볼트 점검: 고칠 것 없음 ✓</a></p>'
+        return f'<p class="lintline"><a href="/notes/lint">볼트 점검: 고칠 것 {n}건 →</a></p>'
 
     async def folder(self, request: Request) -> Response:
         user = self.r._user(request)
@@ -2754,7 +2789,7 @@ class Viewer:
         sens = ""
         if not vault.reject_sensitive and not path.startswith(PRIVATE + "/"):
             kinds = vault.sensitive_kinds(data["body"])
-            if kinds:
+            if kinds and sensitive_key(vault.ref_of(path), kinds) not in Dismissed(vault.root).load():
                 sens = (f'<p class="sensw" role="note">⚠ 민감 정보로 보이는 값이 있어요: {html.escape(sensitive_summary(kinds))}. '
                         'AI 앱도 이 값을 읽을 수 있어요. 비밀이 아니면 그대로 두셔도 돼요. '
                         '<a href="/notes/lint#sensitive">점검 화면</a></p>')
@@ -2869,6 +2904,10 @@ class Viewer:
         except NoteError as e:
             body = f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p><a href="/notes">← 노트</a></div>'
             return self._shell(request, user, "연결 끊기", body, status=400)
+
+    async def missing(self, request: Request) -> Response:
+        """점검 칸의 빠진 연결: 빼기·잇기·끊기."""
+        return await missing_view.act(self.r, request, request.cookies.get(COOKIE, ""))
 
     def _display(self, who: str) -> str:
         """사람 계정이면 화면 이름, 아니면 적힌 그대로(AI 앱 이름)."""
@@ -3658,18 +3697,14 @@ class Viewer:
             return self._shell(request, user, "없는 노트", f'<div class="inner">{body}</div>', status=404,
                                keep_copy=False)
         props_d, text = _split(full.read_text(encoding="utf-8"))
-        props = "".join(
-            f"<dt>{html.escape(str(k))}</dt><dd>"
-            + html.escape(", ".join(map(str, v)) if isinstance(v, list) else str(v)) + "</dd>"
-            for k, v in props_d.items()
-        )
+        props = _secret_values(props_d)
         rendered, toc = _outline(_mark_links(md_render(text), self._link_kind(user, vault)))
         main = (f'<div class="inner"><nav aria-label="경로" class="crumb"><a href="/collect/secret">{I_LOCK} 비밀 노트</a></nav>'
                 f'<h1 class="title">{html.escape(full.stem)}</h1>'
                 '<div class="meta"><span class="pill long">이 화면은 기기에 사본을 남기지 않습니다</span>'
                 + (f'<a class="gh" href="/collect/secret/edit?t={quote(full.stem, safe="")}">비밀 작업실에서 고치기</a>'
                    if user.reviewer else "") + '</div>'
-                + (f'<details class="props" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
+                + (f'<details class="props svals" open><summary>값</summary><dl>{props}</dl></details>' if props else "")
                 + f'<article class="body">{rendered}</article></div>')
         g, center, cards = self._secret_graph(user, vault, full)
         gq = _secret_url(full.stem).split("?", 1)[1]
@@ -3865,8 +3900,8 @@ class Viewer:
         edges = sorted({(min(idx[a], idx[b]), max(idx[a], idx[b])) for a in keep for b in adj.get(a, ()) if b in idx})
         return {"nodes": out_nodes, "edges": [list(e) for e in edges]}
 
-    def _check_panel(self, vault, g: dict, is_open: bool) -> str:
-        """점검 모드 옆 칸: 고립 노트·약한 연결(이어 볼 노트 제안)·허브 후보·설명 없는 허브."""
+    def _check_panel(self, vault, g: dict, is_open: bool, missing: str) -> str:
+        """점검 모드 옆 칸: 빠진 연결(missing), 고립 노트·약한 연결(이어 볼 노트 제안)·허브 후보·설명 없는 허브."""
         e, nodes, chk = html.escape, g["nodes"], g["check"]
 
         def name(p: str) -> str:
@@ -3898,9 +3933,7 @@ class Viewer:
                        f'<p class="tiny">{desc}</p>{body}</details>')
         return (f'<aside class="gcheck" aria-label="그래프 점검"{"" if is_open else " hidden"}><div class="gch"><b>점검</b>'
                 '<button type="button" class="gcx" aria-label="점검 닫기">✕</button></div>'
-                '<p class="tiny">이름을 누르면 그래프에서 찾아가요. 그 아래 제안을 누르면 두 노트를 점선으로 이어 보여요. '
-                '제안은 참고용이고 실제 링크는 편집에서 걸어요.</p>'
-                + "".join(out) + '<p class="tiny"><a href="/notes/lint">볼트 점검 전체 보기</a></p></aside>')
+                + missing + "".join(out) + '<p class="tiny"><a href="/notes/lint">볼트 점검 전체 보기</a></p></aside>')
 
     async def settings(self, request: Request) -> Response:
         """회원 설정. 일정 칸은 계정(공간)에 저장돼 모든 기기에 같고, 단축키 칸은 이 브라우저(localStorage)에만 둔다."""
@@ -4105,7 +4138,11 @@ class Viewer:
         chk_on = everything and request.query_params.get("check") == "1"
         chk = (f'<button type="button" class="gchk" aria-pressed="{str(chk_on).lower()}">점검{chk_n}</button>' if everything
                else f'<a class="gchk" href="{href(mode="all", check="1")}">점검{chk_n}</a>')
-        panel = self._check_panel(vault, g0, chk_on) if everything else ""
+        panel = ""
+        if everything:
+            missing = missing_view.panel(vault, _csrf(request.cookies.get(COOKIE, "")), bool(self.r.accounts and self.r.accounts.claude(user.username)),
+                                         request.query_params.get("mlerr", ""))
+            panel = self._check_panel(vault, g0, chk_on, missing)
         seg = ""
         if center:
             seg = (f'<span class="seg"><a{" class=on" if not everything else ""} href="{href(mode="")}">이 노트 주변</a>'
@@ -4217,6 +4254,7 @@ class Viewer:
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
         server.custom_route("/notes/again", methods=["GET", "POST"], include_in_schema=False)(self.again)
         server.custom_route("/notes/progress", methods=["POST"], include_in_schema=False)(self.progress)
+        server.custom_route("/notes/missing", methods=["POST"], include_in_schema=False)(self.missing)
         server.custom_route("/notes/unlink", methods=["POST"], include_in_schema=False)(self.unlink)
         server.custom_route("/notes/tidy", methods=["GET", "POST"], include_in_schema=False)(self.tidy)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)

@@ -215,6 +215,7 @@ class Meaning:
         self._rows: list[tuple[str, Piece]] = []
         self._matrix: Any = None
         self._queries: OrderedDict[str, Any] = OrderedDict()
+        self._pairs: tuple[Any, float, list[tuple[str, str, str]]] = (None, 0.0, [])
 
     def refresh(self) -> int:
         """바뀐 노트의 대목을 계산해 둔다. 새로 계산한 개수. 뒤편 스레드 하나에서만 부른다."""
@@ -276,6 +277,37 @@ class Meaning:
             while len(self._queries) > 64:
                 self._queries.popitem(last=False)
         return v
+
+    def pairs(self, least: float) -> list[tuple[str, str, str]]:
+        """제목·요약이 least 이상 비슷한 노트 짝 (경로, 경로, 닮은 대목), 비슷한 것부터. 계산해 둔 벡터만 쓰므로 모델이 꺼져 있어도 된다."""
+        import numpy as np
+
+        with self._lock:
+            rows, matrix, done = self._rows, self._matrix, self._pairs
+        if matrix is None:
+            return []
+        if done[0] is matrix and done[1] == least:
+            return done[2]
+        where: dict[str, list[int]] = {}
+        for i, (path, _) in enumerate(rows):
+            where.setdefault(path, []).append(i)
+        paths = [p for p in where if not rows[where[p][0]][1].section]  # 첫 대목이 제목·요약이다
+        heads = matrix[[where[p][0] for p in paths]]
+        scores = np.triu(heads @ heads.T, 1)
+        out = []
+        for i, j in zip(*np.nonzero(scores >= least), strict=True):
+            best, text = -1.0, ""
+            for head, other in ((heads[i], paths[j]), (heads[j], paths[i])):
+                at = [k for k in where[other] if rows[k][1].text]
+                near = matrix[at] @ head if at else np.zeros(0)
+                if at and near.max() > best:
+                    best, text = float(near.max()), rows[at[int(near.argmax())]][1].text
+            out.append((float(scores[i, j]), paths[i], paths[j], text))
+        out.sort(key=lambda x: (-x[0], x[1], x[2]))
+        got = [x[1:] for x in out]
+        with self._lock:
+            self._pairs = (matrix, least, got)
+        return got
 
     def near(self, query: str, paths: Iterable[str]) -> list[Near]:
         """paths 안에서 뜻이 가까운 노트, 가까운 순. 노트마다 가장 가까운 대목 하나."""

@@ -1,6 +1,6 @@
 """린터 한 번 실행.
 
-1. 정규화: 마지막 수정 후 조용한 시간이 지난 노트만, 바뀌는 게 있을 때만 쓴다.
+1. 정규화: 마지막 수정 후 조용한 시간이 지난 노트만, 바뀌는 게 있을 때만 쓴다. 뜻이 바뀌지 않는 형식 위반도 고친다(findings.tidy).
 2. 자동 링크: 기본은 보고 전용(report). apply일 때만 본문을 고친다. verified 노트는 보고만 한다.
 3. 점검 보고: 볼트의 .note-server/lint.json 에 쓴다(git·WebDAV·색인 밖). 웹 화면 /notes/lint 가 읽는다.
    예전 보고 노트(90-meta/린터 보고.md)가 남아 있으면 지운다.
@@ -17,13 +17,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..core.checks import rule_label
 from ..core.index import SKIP_DIRS
 from ..core.note import Note, body_links, close_tables, link_targets, version_hash
 from ..core.schema import AREAS, CONCEPTS, HUBS, INBOX, META, PRIVATE
 from ..core.vault import Vault
 from .autolink import Term, link_first
 from .bases import ensure_bases
+from .findings import leftovers, tidy
+from .findings import violations as violations_of
 
 AUTHOR = "linter"
 OLD_REPORT_PATH = f"{META}/린터 보고.md"
@@ -199,11 +200,12 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
     terms = _terms(docs, exclude, {t.lower() for t in too_common})
 
     # --- 정규화와 자동 링크 ---
+    vault.index.sync()  # 가리키는 노트가 있는지는 색인으로 본다
     quiet = opts.quiet_minutes * 60
     for d in docs:
         if not d.note or d.folder in SKIP_FOLDERS or not d.props.get("type"):
             continue
-        new = normalize(d.note)
+        new = d.note = tidy(vault, normalize(d.note))  # 아래 점검은 고친 모습으로 본다
         text = new.render()
         skip = {t.lower() for t in d.links()} | {d.title.lower()}
         fm, body = _split(text)
@@ -223,21 +225,14 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
     # --- 점검 ---
     # 저장 때와 같은 검사(vault.problems): 공간 설정에서 무시한 규칙, 받기로 한 민감 정보는 빠진다.
     # 항목마다 어떤 규칙인지(code·rule)와 고치는 법(fix)을 남겨 화면에 보인다.
-    vault.index.sync()  # 가리키는 노트가 있는지는 색인으로 본다
-    violations = {}
+    violations, corrections = {}, {}
     for d in docs:
         if d.folder in SKIP_FOLDERS or not d.note or not d.props.get("type"):
             continue
-        errs = vault.problems(d.note)
-        if errs:
-            seen, items = set(), []
-            for e in errs:
-                if (e.code, e.message) in seen:
-                    continue
-                seen.add((e.code, e.message))
-                items.append({"code": e.code, "rule": rule_label(e.code), "message": e.message,
-                              **({"fix": e.fix} if e.fix else {})})
-            violations[d.rel] = items
+        if found := violations_of(vault, d.note):
+            violations[d.rel] = found
+        if found := leftovers(d.note):
+            corrections[d.rel] = found
 
     # 민감 정보: 저장 때 막지 않는 설정(기본)이면 위반 대신 경고로 따로 보인다. 값은 남기지 않고 종류·개수만.
     sensitive = {}
@@ -276,6 +271,7 @@ def run(vault: Vault, opts: LintOptions | None = None, *, now: float | None = No
     res.report = {
         "broken_frontmatter": {d.rel: d.error for d in docs if d.error},
         "violations": violations,
+        "leftovers": corrections,
         "sensitive": sensitive,
         "ghost_candidates": {k: sorted(v) for k, v in ghosts.items() if len(v) >= opts.ghost_min},
         "ghosts": {k: len(v) for k, v in ghosts.items()},

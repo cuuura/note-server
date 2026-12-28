@@ -197,5 +197,102 @@ def test_lint_page(vault, full, vault_dir, tmp_path):
     (vault_dir / "10-notes" / "깨진 노트.md").write_text("---\ntype: [\n---\n본문\n", encoding="utf-8")
     run(vault, LintOptions(), now=LATER)
     page = c.get("/notes/lint").text
-    assert "볼트 점검" in page and "깨진 프론트매터" in page and "깨진 노트" in page
-    assert "고쳐야 할 노트" in c.get("/notes").text
+    assert "볼트 점검" in page and "속성을 읽을 수 없는 노트" in page and "깨진 노트" in page
+    assert "고칠 것 1건" in c.get("/notes").text
+    # 빈 속성·항목은 한국어 이름으로 모아 보인다. 이어지지 않은 노트는 점검 뒤에 바뀌었어도(영역 채움 등) 남는다
+    (vault_dir / "10-notes" / "외딴 메모.md").write_text("---\ntype: reference\nstatus: draft\n---\n\n글\n", encoding="utf-8")
+    run(vault, LintOptions(), now=time.time() - 60)
+    page = c.get("/notes/lint").text
+    assert "허브, 요약" in page or "허브, 출처" in page
+    assert "연결이 없는 노트" in page
+
+
+def _ref(vault_dir, name, body, props="hubs: ['[[데이터베이스]]']\nsummary: 요약\nstatus: verified\n"):
+    p = vault_dir / "10-notes" / f"{name}.md"
+    p.parent.mkdir(exist_ok=True)
+    p.write_text(f"---\ntype: reference\n{props}---\n\n{body}\n", encoding="utf-8")
+    return p
+
+
+def test_format_problems_are_fixed_by_server(vault, vault_dir):
+    """뜻이 바뀌지 않는 형식 위반은 린터가 고치고 목록에 올리지 않는다."""
+    p = _ref(vault_dir, "연결 정리", "## 내용\n\n[[데이터베이스|DB]]와 [[데이터베이스]]. [[2026-12-10]] 확인.\n\n```\n[[데이터베이스]]\n```")
+    q = _ref(vault_dir, "이름만", "## 내용\n\n글", "hubs: 데이터베이스\nsummary: '[[데이터베이스]] 요약'\nstatus: draft\n")
+    vault.index.sync()
+    rep = run(vault, LintOptions(), now=LATER).report
+    text = p.read_text(encoding="utf-8")
+    assert "DB와 데이터베이스. 2026-12-10 확인." in text and "```\n[[데이터베이스]]\n```" in text
+    assert "status: verified" in text  # 형식만 고쳤으니 검증됨은 그대로
+    note = Note.parse(q.read_text(encoding="utf-8"))
+    assert note.properties["hubs"] == ["[[데이터베이스]]"] and note.properties["summary"] == "데이터베이스 요약"
+    left = {v["code"] for rel in ("10-notes/연결 정리.md", "10-notes/이름만.md") for v in rep["violations"].get(rel, [])}
+    assert not left & {"repeated_link", "link_not_allowed", "bad_link"}
+
+
+def test_format_fix_respects_ignored_rules(vault, vault_dir):
+    p = _ref(vault_dir, "그대로 둘 것", "## 내용\n\n[[데이터베이스]]")
+    vault.index.sync()
+    vault.profile.set_ignore(["repeated_link"])
+    run(vault, LintOptions(), now=LATER)
+    assert "\n[[데이터베이스]]" in p.read_text(encoding="utf-8")
+
+
+def test_leftover_corrections():
+    from note_server.linter.findings import leftovers
+
+    def found(body, status="verified"):
+        return [x["section"] for x in leftovers(Note.parse(f"---\ntype: reference\nstatus: {status}\n---\n\n{body}\n"))]
+
+    assert found("## 원인\n\n추정.\n\n**정정 (작업자 확인):** 설정이 달랐다.") == ["원인"]
+    assert found("## 환경\n\n- 위의 '확인 전'은 작성 당시 상태이며 확인 완료로 정정한다.") == ["환경"]
+    assert found("## 해결\n\n이 내용이 앞의 통화 중간 상황을 대체한다.") == ["해결"]
+    # 이미 고쳐 쓴 것, 본문 내용, 경과, 코드, 지난 내용은 잡지 않는다
+    assert found("## 원인\n\n표기를 '김윤희'로 정정했다.") == []
+    assert found("## 할 일\n\n기존 장비를 새 장비로 대체한다. 사용자 정정에서 정했다.") == []
+    assert found("## 경과\n\n- 정정: 날짜가 달랐다.") == []
+    assert found("## 절차\n\n```\n정정: 1\n```") == []
+    assert found("## 원인\n\n정정: 달랐다.", "outdated") == []
+
+
+def test_not_a_problem_stays_hidden(vault, full, vault_dir, tmp_path):
+    """'문제 아님'을 누르면 다시 점검해도 나오지 않고, 내용이 바뀌어 새 문제가 되면 나온다. 되돌릴 수 있다."""
+    import html
+    import re
+
+    from .test_review import PW, _client
+
+    p = _ref(vault_dir, "장애 정리", "## 내용\n\n추정.\n\n정정: 설정이 달랐다.\n\n[[A사]]")
+    vault.index.sync()
+    run(vault, LintOptions(), now=time.time())
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+
+    def section(page):
+        m = re.search(r'<details class="lsec" id="leftovers".*?</details>', page, re.S)
+        return m.group(0) if m else ""
+
+    def form(part):
+        return {"csrf": re.search(r'name="csrf" value="(\w+)"', part).group(1),
+                "k": [html.unescape(k) for k in re.findall(r'name="k" value="([^"]+)"', part)]}
+
+    page = section(c.get("/notes/lint").text)
+    assert "장애 정리" in page and "정정: 설정이 달랐다." in page and "AI에 줄 말 복사" in page
+    assert "요청이 만료됐어요" in c.post("/notes/lint/ok", data={"k": form(page)["k"]}).text
+    r = c.post("/notes/lint/ok", data=form(page))
+    assert "문제 아님으로 뒀어요" in r.text and not section(r.text)
+    run(vault, LintOptions(), now=LATER)
+    page = c.get("/notes/lint").text
+    assert not section(page) and "문제 아님으로 둔 것" in page
+
+    # 고친 노트는 다음 점검을 기다리지 않고 다시 본다. 새로 덧붙은 정정만 나온다
+    p.write_text(p.read_text(encoding="utf-8") + "\n정정: 날짜도 달랐다.\n", encoding="utf-8")
+    run(vault, LintOptions(), now=time.time() - 60)
+    part = section(c.get("/notes/lint").text)
+    assert "날짜도 달랐다" in part and "설정이 달랐다" not in part
+
+    undo = re.search(r'<details class="lsec" id="hidden".*?</details>', c.get("/notes/lint").text, re.S).group(0)
+    assert "다시 목록에 올렸어요" in c.post("/notes/lint/undo", data=form(undo)).text
+    assert "설정이 달랐다" in section(c.get("/notes/lint").text)
+
+    p.write_text(re.sub(r"정정: .*\n", "", p.read_text(encoding="utf-8")), encoding="utf-8")
+    assert not section(c.get("/notes/lint").text)  # 고치면 바로 사라진다

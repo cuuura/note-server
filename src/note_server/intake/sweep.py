@@ -26,7 +26,7 @@ from ..core.schema import INBOX, META, PRIVATE, UNCHECKED
 from ..masking.detect import _RRN, is_contact
 from ..masking.llm import CheckFailed
 from ..masking.mask import KIND_KO, TOKEN, _bounded, norm
-from ..masking.private import UNSORTED
+from ..masking.private import KIND_LABEL, UNSORTED
 from ..masking.shapes import code_like, shape_spans
 from .secrets import AUTHOR, SecretFlow, _atomic_json, _dump, _split
 
@@ -199,17 +199,26 @@ class SecretSweep:
             ctx += [body[pos:a], f"<{ph}>" if k != "logic" else ""]
             pos = b
         ctx.append(body[pos:])
+        masked = "".join(ctx)
+        source, hint = f"[[{title}]]", self.flow.hint_of(props, title)
+        values = {ph: kv for ph, kv in marks.items() if kv[0] != "logic"}
         owner = "".join((link_targets(props.get("customer")) or link_targets(props.get("project")))[:1])
-        notes, _ = self.flow.resolve({ph: kv for ph, kv in marks.items() if kv[0] != "logic"}, "".join(ctx), f"[[{title}]]",
-                                     use_ai=ai, project=owner, clear={body[a:b] for a, b, _ in shape_spans(body)})
+        notes, _ = self.flow.resolve(values, masked, source, use_ai=ai, project=owner,
+                                     clear={body[a:b] for a, b, _ in shape_spans(body)})
+        # 고객사마다 같은 값을 쓰면 자리마다 비밀 노트가 다르다
+        self.flow.share(masked, values, source, hint)
+        where = self.store.homes()
+        placer = self.flow.placer(body, hint, where) if any(len(where.get(norm(v), ())) > 1 for _, v in values.values()) else None
         labels: dict[str, str] = {}
         recs: dict[str, dict] = {}
         now = datetime.now(self.flow.tz).isoformat(timespec="seconds")
         no = props.get("number") if isinstance(props.get("number"), int) else 0
         out, pos = [], 0
         for a, b, k, v in found:
-            key = v if k == "logic" else norm(v)
             note = v if k == "logic" else notes[masker.placeholder(k, v)]
+            if k != "logic" and len(mine := where.get(norm(v), [])) > 1:
+                note = placer.place(mine, a)[0]
+            key = (v if k == "logic" else norm(v), note)
             if key not in labels:
                 ko, n = KIND_KO.get(k, k), 1
                 while f"🔒{ko} {n}" in text or f"🔒{ko} {n}" in labels.values():
@@ -218,7 +227,7 @@ class SecretSweep:
                 recs[key] = {"id": uuid.uuid4().hex[:12], "at": now, "path": rel, "no": no, "note": note, "kind": k,
                              "value": body[a:b], "label": labels[key], "count": 0, "since": "", "state": "on"}
             recs[key]["count"] += 1
-            out += [body[pos:a], f"[[{note}|{labels[key]}]]"]
+            out += [body[pos:a], f"[[{note}|{labels[key]}]]" if note else labels[key]]
             pos = b
         out.append(body[pos:])
         new_body = "".join(out)
@@ -255,6 +264,7 @@ class SecretSweep:
         """바뀐 노트를 훑는다. 새로 가린 값의 수."""
         with self._running:
             self.vault.maybe_sync()
+            self.flow.take_shares()
             self.settle()
             state, notes = self._state(), self._notes()
             if self._again_path.exists():
@@ -307,7 +317,9 @@ class SecretSweep:
     # --- 비밀 노트가 바뀐 뒤 맞추기 ---
     @staticmethod
     def _label_rx(label: str) -> re.Pattern:
-        return re.compile(r"\[\[([^\[\]|\n\\]+)(\\?\|)" + re.escape(label) + r"\]\]")
+        """이름표 자리. 링크면 group(1)이 비밀 노트, 어느 노트인지 몰라 잇지 않은 자리면 이름표만."""
+        name = re.escape(label)
+        return re.compile(r"\[\[([^\[\]|\n\\]+)(\\?\|)" + name + r"\]\]|(?<!\|)" + name + r"(?!\d)")
 
     def _rewrite(self, rec: dict, fn, numbers: dict[int, str]) -> str:
         """기록한 노트의 글을 fn으로 고친다. 'ok' | 'gone'(자리가 없음) | 'busy'(다른 저장과 겹침)."""
@@ -344,10 +356,7 @@ class SecretSweep:
             live = [r for r in recs if r["state"] == "on"]
             if not live:
                 return 0
-            home: dict[str, str] = {}
-            for s in self.store.secrets():
-                if s.kind != "logic":
-                    home.setdefault(norm(s.value), s.note)
+            home = self.store.homes()
             excluded = self.store.excluded()
             before, n, numbers = json.dumps(recs), 0, self._by_number()
             for r in live:
@@ -355,16 +364,25 @@ class SecretSweep:
                 if r["kind"] != "logic" and key in excluded:
                     n += self._restore(r, numbers)
                     continue
-                note = r["note"] if r["kind"] == "logic" else home.get(key, r["note"])
+                mine = home.get(key, []) if r["kind"] != "logic" else []
+                stay = r["note"] if not mine or r["note"] in mine else mine[0] if len(mine) == 1 else None
+                got_note = [stay]
 
-                def move(text: str, r=r, note=note) -> str:
-                    return self._label_rx(r["label"]).sub(lambda m: f"[[{note}{m.group(2)}{r['label']}]]", text)
+                def move(text: str, r=r, mine=mine, stay=stay, got_note=got_note) -> str:
+                    head = text[:len(text) - len(_split(text)[2])]
+                    body, rx, note = text[len(head):], self._label_rx(r["label"]), stay
+                    if note is None:  # 적힌 노트가 여럿으로 나뉘었다: 이 글의 고객사 노트로
+                        at = rx.search(body)
+                        hint = self.flow.hint_of(_split(text)[1], Path(r["path"]).stem)
+                        note = self.flow.placer(body, hint, home).place(mine, at.start())[0] if at else ""
+                    got_note[0] = note
+                    return head + rx.sub(lambda m: f"[[{note}{m.group(2) or '|'}{r['label']}]]" if note else r["label"], body)
 
                 got = self._rewrite(r, move, numbers)
                 if got == "gone":
                     r["state"] = "gone"
                 elif got == "ok":
-                    r["note"] = note
+                    r["note"] = got_note[0]
             if json.dumps(recs) != before:
                 self._save(recs)
             return n
@@ -395,7 +413,14 @@ class SecretSweep:
             for ph, (note, label) in got.items():
                 note = self.store.safe_title(note)
                 r = items[ph]
-                if note and self.store.move(r["value"], note, "" if norm(r["value"]) in label.lower() else label, self.flow._when()):
+                label = "" if norm(r["value"]) in label.lower() else label
+                if not note:
+                    continue
+                if self.store.move(r["value"], note, label, self.flow._when(), frm=UNSORTED):
+                    n += 1
+                elif note not in self.store.homes().get(norm(r["value"]), []):  # 앞의 글이 먼저 다른 고객사로 옮겼다
+                    self.store.add([(note, r["kind"], r["value"], label or KIND_LABEL[r["kind"]])], f"[[{Path(rel).stem}]]",
+                                   self.flow._when())
                     n += 1
         if n:
             self.settle()

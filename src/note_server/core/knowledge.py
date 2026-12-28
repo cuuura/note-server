@@ -172,28 +172,33 @@ class KnowledgeMixin:
             return inbox
 
     def _knowledge_note(self, agent: Agent, c: dict[str, Any]) -> str:
-        now = self._now()
         order = [f"끝난 일정 #{c['number']}를 read_note로 읽는다. 이어진 앞뒤 일이 있으면 함께 읽는다.",
                  "원인과 해결을, 다음에 같은 일이 생겼을 때 쓸 문제 해결 노트(troubleshooting)로 정리한다. 그 일에만 해당하는 "
                  "경과·일정·연락 내용은 빼고, 노트에 없는 내용은 지어내지 않는다.",
                  f"비슷한 지식 노트가 있는지 먼저 찾고{', 특히 #' + str(c['similar']['number']) + '를 읽어 보고' if c['similar'] else ''}, "
                  "같은 문제면 새로 만들지 말고 거기에 합친다.",
                  f"정리한 노트의 related에 #{c['number']}의 제목을 넣는다. 일정은 새로 만들지 않는다."]
-        props = {"type": "inbox", "status": "new", "source": "지식 후보", "author": agent.name,
+        return self._order_note(agent, source="지식 후보", summary=f"지식 정리: {c['title']}", name=f"지식 정리 {c['number']}번",
+                                message=f"지식 정리 맡김: {PurePosixPath(c['path']).stem}", project=c["project"],
+                                body="사용자가 지식 후보에서 골라 정리를 맡긴 것.\n\n- 종류: 문제 해결\n- 할 일: 없음\n- 지시\n"
+                                + "\n".join(f"  - {x}" for x in order))
+
+    def _order_note(self, agent: Agent, *, source: str, summary: str, name: str, body: str, message: str, project: Any = None) -> str:
+        """내 Claude에 맡길 일을 적은 수집함 노트를 만들고 번호를 돌려준다. 잠금 안에서 부른다."""
+        now = self._now()
+        props = {"type": "inbox", "status": "new", "source": source, "author": agent.name,
                  "created": now.isoformat(timespec="seconds"), "confirmed": now.isoformat(timespec="seconds"),
-                 "confirmed_by": agent.name, "summary": f"지식 정리: {c['title']}"}
-        if c["project"]:
-            props["project"] = c["project"]
-        body = ("## 확인한 내용\n\n사용자가 지식 후보에서 골라 정리를 맡긴 것.\n\n- 종류: 문제 해결\n- 할 일: 없음\n- 지시\n"
-                + "\n".join(f"  - {x}" for x in order))
-        base = f"{INBOX}/{now:%Y-%m-%d %H%M} 지식 정리 {c['number']}번"
+                 "confirmed_by": agent.name, "summary": summary}
+        if project:
+            props["project"] = project
+        base = f"{INBOX}/{now:%Y-%m-%d %H%M} {name}"
         rel, n = f"{base}.md", 2
         while (self.root / rel).exists():
             rel, n = f"{base} ({n}).md", n + 1
         rel, full = self._resolve(rel)
-        note = Note.parse(body)
+        note = Note.parse(f"## 확인한 내용\n\n{body}")
         note.properties = props
-        self._write(rel, full, note.render(), agent, f"지식 정리 맡김: {PurePosixPath(c['path']).stem}")
+        self._write(rel, full, note.render(), agent, message)
         return str(self._number_of(full))
 
     def knowledge_ran(self, number: str, url: str, error: str) -> None:
