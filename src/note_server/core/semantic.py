@@ -330,14 +330,19 @@ class Meaning:
         return [n for n in out if n.score >= floor][:MAX_NOTES]
 
     def like(self, path: str, paths: Iterable[str], floor: float) -> list[Near]:
-        """paths 안에서 노트 path의 제목·요약과 뜻이 가까운 노트. 계산해 둔 값만 쓰므로 모델을 부르지 않는다."""
+        """paths 안에서 노트 path와 제목·요약의 뜻이 floor 이상 가까운 노트와 그 대목. 계산해 둔 값만 쓰므로 모델을 부르지 않는다.
+        본문 대목의 점수로 고르면 고객사 이름만 같은 노트가 섞인다. 점수는 pairs()와 같다."""
         with self._lock:
             rows, matrix = self._rows, self._matrix
-        # 노트마다 첫 대목이 제목과 요약이다(refresh). 방금 만든 노트는 아직 없을 수 있다
-        me = next((i for i, (p, _) in enumerate(rows) if p == path), None)
-        if me is None:
+        head: dict[str, int] = {}  # 노트마다 첫 대목이 제목과 요약이다(refresh)
+        for i, (p, _) in enumerate(rows):
+            head.setdefault(p, i)
+        if path not in head:  # 방금 만든 노트는 아직 없을 수 있다
             return []
-        return [n for n in self._closest(rows, matrix @ matrix[me], set(paths) - {path}) if n.score >= floor][:MAX_NOTES]
+        scores = matrix @ matrix[head[path]]
+        alike = {p for p in set(paths) - {path} if p in head and scores[head[p]] >= floor}
+        found = [Near(n.path, float(scores[head[n.path]]), n.piece) for n in self._closest(rows, scores, alike)]
+        return sorted(found, key=lambda n: (-n.score, n.path))[:MAX_NOTES]
 
     @staticmethod
     def _closest(rows: list[tuple[str, Piece]], scores: Any, paths: set[str]) -> list[Near]:

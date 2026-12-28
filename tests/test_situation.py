@@ -178,3 +178,11 @@ def test_works_without_model(vault):
     vault.ensure_areas()
     _task(vault, "A사 하수구 막힘")
     assert situation.gather(vault, "A사")["open_tasks"] and situation.gather(vault, "A사 하수구 막힘")["ok"]
+
+
+def test_same_name_alone_is_not_similar(alike):
+    """본문 한 대목만 닮고 제목·요약은 다른 노트는 비슷한 노트가 아니다."""
+    _file(alike, "10-notes", "배포 차례", "빌드한다.\n\n## 참고\n\n하수구 공사 때문에 잠시 멈춘 적이 있어서 여기에 함께 적어 둔다.", type="howto", number=903)
+    alike.index.sync()
+    alike.meaning.refresh()
+    assert [x["title"] for x in situation.gather(alike, "A사 하수구 막힘")["similar"]] == ["배관 청소 요령"]

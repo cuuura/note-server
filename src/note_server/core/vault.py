@@ -29,7 +29,7 @@ from .index import Hit, Index
 from .knowledge import FILE as KNOWLEDGE_FILE
 from .knowledge import KnowledgeMixin, KnowledgeStore
 from .missing import FILE as MISSING_FILE
-from .missing import MissingMixin, MissingStore
+from .missing import PAIR_MIN, MissingMixin, MissingStore
 from .relate import LINK_FILE, LinkStore, RelateMixin, cut_between, items_of
 from .semantic import Meaning
 from .linkhints import link_hints
@@ -1656,7 +1656,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
 
         me = number(rel)
         pool = {p for p in paths if not cut_between(d, me, number(p))}
-        return [(n.path, n.piece.text) for n in self.meaning.like(rel, pool, ALIKE)]
+        return [(n.path, n.piece.text) for n in self.meaning.like(rel, pool, PAIR_MIN)]
 
     # --- 쓰기 ---
     def _writable(self, rel: str) -> None:
