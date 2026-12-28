@@ -69,7 +69,7 @@ from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import _split
-from . import ask_view, issue_view, knowledge_view
+from . import ask_view, issue_view, knowledge_view, missing_view
 from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
@@ -886,7 +886,7 @@ SHARE_JS = r"""
   });
 })();
 """
-APP_JS += SHARE_JS
+APP_JS += SHARE_JS + missing_view.JS
 # '모두 고르기': data-checkall="이름" 체크박스가 같은 이름의 체크박스를 모두 켜고 끈다(휴지통)
 APP_JS += r"""
 document.addEventListener('change', ev => {
@@ -1734,7 +1734,7 @@ color:#cfd8d2;max-width:150px}
 padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 .cb .cbc:hover{background:#ffffff22}.cb .cbc.ok{color:#8fd6b0;border-color:#8fd6b055}
 .body .cb pre{margin:0;border-radius:0}
-""" + issue_view.CSS + ask_view.ASK_CSS + knowledge_view.CSS + code_css() + "\n"
+""" + issue_view.CSS + ask_view.ASK_CSS + knowledge_view.CSS + missing_view.CSS + code_css() + "\n"
 
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
@@ -2878,6 +2878,10 @@ class Viewer:
             body = f'<div class="inner"><p class="flash err">{html.escape(e.message)}</p><a href="/notes">← 노트</a></div>'
             return self._shell(request, user, "연결 끊기", body, status=400)
 
+    async def missing(self, request: Request) -> Response:
+        """점검 칸의 빠진 연결: 빼기·잇기·끊기."""
+        return await missing_view.act(self.r, request, request.cookies.get(COOKIE, ""))
+
     def _display(self, who: str) -> str:
         """사람 계정이면 화면 이름, 아니면 적힌 그대로(AI 앱 이름)."""
         try:
@@ -3873,8 +3877,8 @@ class Viewer:
         edges = sorted({(min(idx[a], idx[b]), max(idx[a], idx[b])) for a in keep for b in adj.get(a, ()) if b in idx})
         return {"nodes": out_nodes, "edges": [list(e) for e in edges]}
 
-    def _check_panel(self, vault, g: dict, is_open: bool) -> str:
-        """점검 모드 옆 칸: 고립 노트·약한 연결(이어 볼 노트 제안)·허브 후보·설명 없는 허브."""
+    def _check_panel(self, vault, g: dict, is_open: bool, missing: str) -> str:
+        """점검 모드 옆 칸: 빠진 연결(missing), 고립 노트·약한 연결(이어 볼 노트 제안)·허브 후보·설명 없는 허브."""
         e, nodes, chk = html.escape, g["nodes"], g["check"]
 
         def name(p: str) -> str:
@@ -3906,9 +3910,7 @@ class Viewer:
                        f'<p class="tiny">{desc}</p>{body}</details>')
         return (f'<aside class="gcheck" aria-label="그래프 점검"{"" if is_open else " hidden"}><div class="gch"><b>점검</b>'
                 '<button type="button" class="gcx" aria-label="점검 닫기">✕</button></div>'
-                '<p class="tiny">이름을 누르면 그래프에서 찾아가요. 그 아래 제안을 누르면 두 노트를 점선으로 이어 보여요. '
-                '제안은 참고용이고 실제 링크는 편집에서 걸어요.</p>'
-                + "".join(out) + '<p class="tiny"><a href="/notes/lint">볼트 점검 전체 보기</a></p></aside>')
+                + missing + "".join(out) + '<p class="tiny"><a href="/notes/lint">볼트 점검 전체 보기</a></p></aside>')
 
     async def settings(self, request: Request) -> Response:
         """회원 설정. 일정 칸은 계정(공간)에 저장돼 모든 기기에 같고, 단축키 칸은 이 브라우저(localStorage)에만 둔다."""
@@ -4113,7 +4115,11 @@ class Viewer:
         chk_on = everything and request.query_params.get("check") == "1"
         chk = (f'<button type="button" class="gchk" aria-pressed="{str(chk_on).lower()}">점검{chk_n}</button>' if everything
                else f'<a class="gchk" href="{href(mode="all", check="1")}">점검{chk_n}</a>')
-        panel = self._check_panel(vault, g0, chk_on) if everything else ""
+        panel = ""
+        if everything:
+            missing = missing_view.panel(vault, _csrf(request.cookies.get(COOKIE, "")), bool(self.r.accounts and self.r.accounts.claude(user.username)),
+                                         request.query_params.get("mlerr", ""))
+            panel = self._check_panel(vault, g0, chk_on, missing)
         seg = ""
         if center:
             seg = (f'<span class="seg"><a{" class=on" if not everything else ""} href="{href(mode="")}">이 노트 주변</a>'
@@ -4225,6 +4231,7 @@ class Viewer:
         server.custom_route("/notes/delete", methods=["GET", "POST"], include_in_schema=False)(self.delete)
         server.custom_route("/notes/again", methods=["GET", "POST"], include_in_schema=False)(self.again)
         server.custom_route("/notes/progress", methods=["POST"], include_in_schema=False)(self.progress)
+        server.custom_route("/notes/missing", methods=["POST"], include_in_schema=False)(self.missing)
         server.custom_route("/notes/unlink", methods=["POST"], include_in_schema=False)(self.unlink)
         server.custom_route("/notes/tidy", methods=["GET", "POST"], include_in_schema=False)(self.tidy)
         server.custom_route("/notes/trash", methods=["GET", "POST"], include_in_schema=False)(self.trash)

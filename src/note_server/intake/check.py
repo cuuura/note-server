@@ -495,7 +495,7 @@ class CheckDesk:
             d = json.loads((self.raw / ".tidy.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             d = {}
-        for k, v in self.vault.knowledge_runs().items():  # 승인 화면의 지식 후보에서 맡긴 것
+        for k, v in {**self.vault.knowledge_runs(), **self.vault.missing_runs()}.items():  # 지식 후보·빠진 연결에서 맡긴 것
             if k not in d or d[k]["at"] < v["at"]:
                 d[k] = {**v, "made": 0}
         return {k: v for k, v in d.items() if time.time() - v["at"] < RUN_KEEP}

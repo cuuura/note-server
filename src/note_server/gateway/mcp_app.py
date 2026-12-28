@@ -622,6 +622,14 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
                 "message": "승인 대기에 올렸습니다. 사용자가 승인 화면(/review)에서 반영하면 바뀝니다. "
                            "사용자에게 승인해 달라고 알리세요."}
 
+    @tool(ADDS)
+    def link_notes(inbox: str, links: list[dict[str, str]]) -> dict:
+        """사용자가 점검 화면에서 맡긴 노트 짝을 한꺼번에 잇는다. '노트 잇기' 수집함 노트의 지시를 따를 때만 쓴다(평소 연결은 related).
+        inbox: 그 수집함 노트의 번호("#95"). links: 이을 짝만 [{"note": "#36", "to": "#37", "why": "함께 볼 이유 40자 안팎"}].
+        넣지 않은 짝은 관련 없음으로 적히므로 모두 읽은 뒤 한 번만 부른다. 이을 짝이 없으면 []. 검증된 노트도 이 짝은 이어진다."""
+        a, vault, _ = ctx("draft")
+        return vault.link_notes(a, inbox=inbox, links=links)
+
     @tool(READS)
     def list_area_requests(status: str = "") -> dict:
         """영역 변경 요청 목록(최근 것 먼저 20개). status: pending(승인 대기)·applied(반영)·failed·rejected(반려), 비우면 전부.
