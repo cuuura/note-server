@@ -159,6 +159,7 @@ def test_export_and_public_share(vault, full, tmp_path):
     pub = anon.get(f"/share/{tok}")
     assert pub.status_code == 200 and "DB 이관 절차" in pub.text and "noindex" in pub.headers["x-robots-tag"]
     assert 'href="/notes' not in pub.text and "<script" not in pub.text
+    assert re.search(r'class="shfoot"><svg.*?</svg><span>NeuroNote', pub.text, re.DOTALL)
     assert "A사 운영 WAS 1 접속" not in pub.text
     assert anon.get("/share/" + "x" * 24).status_code == 404
     assert anon.get(f"/share/{tok}/file", params={"name": "../index.sqlite3"}).status_code == 404

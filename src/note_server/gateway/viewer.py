@@ -1449,6 +1449,8 @@ border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 6px 24p
 .shask{max-width:340px;margin:12vh auto 0;display:flex;flex-direction:column;gap:12px}.shask .lead,.shask .err{margin:0}
 .shask input{font:inherit;font-size:18px;letter-spacing:.08em;padding:11px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
 .shask .err{color:var(--miss);font-size:14px}.shask button{border:0;border-radius:8px;padding:12px;font-weight:600}
+.shfoot{display:flex;align-items:center;gap:8px;margin:48px 0 0;padding-top:16px;border-top:1px solid var(--line);font-size:14px;font-weight:600;color:var(--mut)}
+.shfoot svg{width:24px;height:24px;flex:none}
 .shb{display:flex;gap:6px;flex:none}
 @media (max-width:760px){.expx .pop{position:fixed;left:12px;right:12px;top:auto;bottom:calc(76px + env(safe-area-inset-bottom));width:auto;
 max-height:70vh;overflow-y:auto;z-index:30;box-shadow:0 8px 32px rgba(0,0,0,.25)}.expx .pop>a,.expx .pop>button{padding:12px 10px;font-size:15px}}
@@ -3334,7 +3336,7 @@ class Viewer:
                 f'<main><div class="inner"><h1 class="title">{html.escape(data["title"])}</h1>'
                 f'<div class="meta">' + (f"<span>{when} 수정</span>" if when else "") + '<span>공개 링크로 공유된 노트</span></div>'
                 f'<article class="body">{rendered}</article>'
-                f'<p class="tiny" style="color:var(--mut);margin-top:40px">NeuroNote</p></div></main></body></html>')
+                f'<p class="shfoot">{ICON}<span>NeuroNote</span></p></div></main></body></html>')
         return HTMLResponse(page, headers=self._public_headers())
 
     async def public_file(self, request: Request) -> Response:
