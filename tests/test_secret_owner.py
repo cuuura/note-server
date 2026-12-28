@@ -82,6 +82,7 @@ def _misfile(app, vault_dir, tmp_path, monkeypatch):
     with monkeypatch.context() as mp:
         mp.setattr(Owners, "check", lambda self, note, text, ph="": note)
         mp.setattr(mask, "prose_value", lambda *a: False)
+        mp.setattr(flow.SecretFlow, "share", lambda self, *a, **k: 0)
         app.checker = LocalChecker("http://pc:11434", "m", opener=FakeOllama(notes=WRONG))
         r = app.process("me", MAIL, "", [])
     assert flow.prose_value("동일합니다")

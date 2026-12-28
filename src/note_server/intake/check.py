@@ -378,6 +378,7 @@ class CheckDesk:
             self.flow.resolve(masker.new_values(), body, f"[[{PurePosixPath(new_rel).stem}]]", use_ai=False, clear=masker.clear)
             mapping = {**(self.flow.load_mapping(raw) or {}), **masker.mapping}
             self.flow.save_mapping(raw, mapping)
+            self.flow.share(body, mapping, f"[[{PurePosixPath(new_rel).stem}]]", self.flow.hint_of(props))
             new = self.flow.render(f"---\n{_dump(props)}\n---\n\n{body}", mapping, inbox=True)
             if value:
                 if new_rel != rel:

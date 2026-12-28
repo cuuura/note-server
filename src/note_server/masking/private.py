@@ -34,7 +34,7 @@ import yaml
 from ..core.errors import NoteError
 from ..core.note import version_hash
 from .detect import detect
-from .mask import DICT_KINDS, Secret, line_hash, logic_lines, norm, value_hash
+from .mask import DICT_KINDS, Secret, homes, line_hash, logic_lines, norm, value_hash
 
 UNSORTED = "미분류"
 EXCLUDE = "제외 목록"
@@ -142,6 +142,15 @@ class PrivateStore:
         n = norm(value)
         return next((s.note for s in self.secrets() if s.kind != "logic" and norm(s.value) == n), None)
 
+    def homes(self) -> dict[str, list[str]]:
+        """값(norm) -> 그 값이 적힌 비밀 노트들(지금 값으로 적힌 노트가 먼저)."""
+        return homes(self.secrets())
+
+    def twin(self, placer, note: str, owner: str) -> str:
+        """비밀 노트 이름을 다른 고객사(owner) 것으로 바꾼 이름. 값을 적을 수 없는 이름이면 빈 글."""
+        t = self.safe_title(placer.rename(note, owner)) or ""
+        return "" if t == note or (t and self.exists(t) and self.load(t)[0].get("type") == "logic") else t
+
     # --- 이름 ---
     def safe_title(self, name: str) -> str | None:
         """AI가 지은 비밀 노트 이름을 다듬는다. 값이 들어 있거나 쓸 수 없으면 None."""
@@ -181,11 +190,13 @@ class PrivateStore:
                     _atomic(p, _join(props, body.rstrip() + "\n" + "\n".join(lines)))
             self.export_hashes()
 
-    def move(self, value: str, to_note: str, label: str, when: str) -> bool:
-        """값을 다른 비밀 노트로 옮긴다(미분류 -> 맞는 노트)."""
+    def move(self, value: str, to_note: str, label: str, when: str, frm: str = "") -> bool:
+        """값을 다른 비밀 노트로 옮긴다(미분류 -> 맞는 노트). frm: 같은 값이 여러 노트에 있을 때 뺄 노트."""
         with self.lock:
             n = norm(value)
             for p in self._files():
+                if frm and p.stem != frm:
+                    continue
                 props, body = _split(p.read_text(encoding="utf-8"))
                 for kind in DICT_KINDS:
                     cur = _vals(props, kind)

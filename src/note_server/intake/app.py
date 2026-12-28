@@ -993,6 +993,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                                               use_ai=ai_state == "ok", project=project, clear=masker.clear)
         if failed:
             ai_state = "failed"
+        self.flow.share(body, masker.mapping, f"[[{title}]]", project)
         body = link(body, {**masker.notes(), **new_notes})
         props = {"type": "inbox", "status": CHECK, "source": "수집 페이지", "raw": rid, "author": username,
                  "created": now.isoformat(timespec="seconds")}
@@ -1472,6 +1473,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                    f"원래 위치는 `{original}`입니다.\n\n## 원본 노트 (가린 사본)\n\n{_fence(body)}\n")
         new_notes, _ = self.flow.resolve(masker.new_values(), md_body, f"[[{title}]]", use_ai=True,
                                          project=state.get("project") or "", clear=masker.clear)
+        self.flow.share(md_body, masker.mapping, f"[[{title}]]", state.get("project") or "")
         md_body = link(md_body, {**masker.notes(), **new_notes})
         props = {"type": "inbox", "status": CHECK, "source": "기존 노트 이관", "raw": source,
                  "author": state["user"], "created": now.isoformat(timespec="seconds"), "original": original}
@@ -1639,7 +1641,8 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 if m := re.fullmatch(r"\d{4}-(\d\d)-(\d\d)", r["since"]):
                     since = f"<small>{int(m.group(1))}월 {int(m.group(2))}일부터 노트에 있었어요</small>"
                 btn = "" if r["kind"] == "logic" else f'<button type="button" class="linkbtn" data-mk="{r["id"]}">비밀 아님</button>'
-                items += (f'<li><span>{esc(r["label"].removeprefix("🔒"))} → <a href="{_q(r["note"])}">{esc(r["note"])}</a>'
+                to = f'<a href="{_q(r["note"])}">{esc(r["note"])}</a>' if r["note"] else "어느 고객사 값인지 몰라 가리기만 했어요"
+                items += (f'<li><span>{esc(r["label"].removeprefix("🔒"))} → {to}'
                           f'{since}</span>{btn}</li>')
             cards.append(f'<div class="card mkc"><a href="/notes/n/{esc(str(rs[0]["ref"]))}"><b>{esc(rs[0]["title"])}</b></a><ul>{items}</ul></div>')
         old = (f'<details class="lsec"><summary>이전 것 {len(cards) - 5}건</summary>{"".join(cards[5:])}</details>'

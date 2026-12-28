@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -23,12 +24,12 @@ from ..core.note import close_fences, link_targets, version_hash
 from ..core.schema import CUSTOMERS, INBOX, META, PRIVATE
 from ..core.space_profile import FilterPolicy, SpaceProfile
 from ..core.textfile import read_text
-from ..core.vault import Vault
+from ..core.vault import SHARES, Vault
 from ..masking.detect import detect, prose_value
 from ..masking.llm import CheckFailed, LocalChecker
-from ..masking.mask import LABEL_KIND, RESTORE_KINDS, TOKEN, Masker, align, legend, norm
-from ..masking.owner import Owners
-from ..masking.private import UNSORTED, PrivateStore
+from ..masking.mask import LABEL_KIND, RESTORE_KINDS, TOKEN, Masker, align, legend, norm, value_hash
+from ..masking.owner import Owners, Placer
+from ..masking.private import KIND_LABEL, UNSORTED, PrivateStore
 
 AUTHOR = "note-intake"
 LEGEND = "가린 값"
@@ -151,6 +152,58 @@ class SecretFlow:
                 out[ph] = (fixed, owners.check(label, text, ph) or "")
         return out
 
+    def placer(self, text: str, hint: str, where: dict[str, list[str]]) -> Placer:
+        return Placer(self.owners(), text, hint, list(dict.fromkeys(n for ns in where.values() for n in ns)))
+
+    def share(self, text: str, mapping: Mapping, source: str, hint: str = "",
+              skip: set[str] | None = None) -> int:
+        """이미 다른 고객사 비밀 노트에 있는 값이 이 글에서는 또 다른 고객사의 값이면, 그 고객사 비밀 노트에도 적는다.
+        text는 자리표시자로 가린 글. 새로 적은 수."""
+        where = self.store.homes()
+        placer, entries = None, {}
+        for m in TOKEN.finditer(text):
+            kind, value = mapping.get(m.group(2) or m.group(3)) or ("", "")
+            mine = where.get(norm(value)) if kind and kind != "logic" else None
+            if not mine:
+                continue
+            placer = placer or self.placer(text, hint, where)
+            _, other = placer.place(mine, m.start())
+            note = self.store.twin(placer, mine[0], other) if other else ""
+            if note and note not in mine and not (skip and value_hash(value) in skip):
+                entries[(note, norm(value))] = (note, kind, value, KIND_LABEL[kind])
+        self.store.add(list(entries.values()), source, self._when())
+        return len(entries)
+
+    def share_inbox(self) -> int:
+        """수집함 전체에서 share. 사람이 옮기거나 확인한 값은 건드리지 않는다."""
+        locked, n = self.store.locked(), 0
+        for rel, text, props in self._inbox_notes():
+            mp = self.load_mapping(str(props["raw"]))
+            if mp:
+                n += self.share(_LEGEND_SECTION.sub("", _split(text)[2]), mp, f"[[{Path(rel).stem}]]", self.hint_of(props), locked)
+        return n
+
+    def take_shares(self) -> int:
+        """창구가 노트를 저장하며 남긴 부탁(SHARES)대로 값을 그 고객사 비밀 노트에도 적는다."""
+        p = self.vault.root / META / SHARES
+        if not p.exists() or not p.stat().st_size:
+            return 0
+        with open(p, "r+", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            asked = [json.loads(ln) for ln in fh if ln.strip()]
+            known = {(value_hash(s.value), s.note): s for s in reversed(self.store.secrets()) if s.kind != "logic"}
+            for r in asked:
+                s = known.get((r["hash"], r["from"]))
+                note = self.store.safe_title(r["to"])
+                if s and note and (r["hash"], note) not in known:
+                    self.store.add([(note, s.kind, s.value, KIND_LABEL[s.kind])], f"[[{r['by']}]]", self._when())
+            fh.truncate(0)
+        return len(asked)
+
+    @staticmethod
+    def hint_of(props: dict, title: str = "") -> str:
+        return " ".join([*link_targets(props.get("customer")), *link_targets(props.get("project")), title])
+
     # --- 새 값 기록 ---
     def resolve(self, new: dict[str, tuple[str, str]], context: str, source: str, use_ai: bool,
                 project: str = "", clear: set[str] | frozenset[str] = frozenset()) -> tuple[dict[str, str], bool]:
@@ -226,11 +279,13 @@ class SecretFlow:
         return out
 
     # --- 링크 다시 맞추기 ---
-    def relink(self, text: str, mapping: Mapping, link: bool = True) -> str:
+    def relink(self, text: str, mapping: Mapping, link: bool = True, hint: str = "") -> str:
         excluded = self.store.excluded()
-        cache: dict[str, str | None] = {}
+        where = self.store.homes()
+        placer: Placer | None = None
 
         def sub(m: re.Match) -> str:
+            nonlocal placer
             ph = m.group(2) or m.group(3)
             kv = mapping.get(ph)
             if not kv:
@@ -242,18 +297,22 @@ class SecretFlow:
             if kind == "logic":
                 note = value
             else:
-                if value not in cache:
-                    cache[value] = self.store.find(value)
-                note = cache[value]
+                mine = where.get(norm(value), [])
+                note = mine[0] if len(mine) == 1 else ""
+                if len(mine) > 1 and link:  # 고객사마다 같은 값을 쓴다: 이 자리의 고객사 노트로
+                    placer = placer or self.placer(text, hint, where)
+                    note = placer.place(mine, m.start())[0]
+                    if not note and m.group(1) and m.group(1) not in mine:
+                        return f"<{ph}>"  # 어느 쪽인지 모르면 잇지 않고 가리기만 한다
             if not note or not link:
                 return m.group(0)
             return f"[[{note}|<{ph}>]]"
 
         return TOKEN.sub(sub, text)
 
-    def render(self, text: str, mapping: Mapping, inbox: bool) -> str:
+    def render(self, text: str, mapping: Mapping, inbox: bool, title: str = "") -> str:
         fm, props, body = _split(text)
-        new_body = self.relink(body, mapping)
+        new_body = self.relink(body, mapping, hint=self.hint_of(props, title))
         new_fm = self.relink(fm, mapping, link=False) if fm else ""
         if new_fm != fm:
             try:
@@ -338,11 +397,12 @@ class SecretFlow:
             if new:
                 _, failed = self.resolve(new, body[start:stop], f"[[{title}]]", use_ai=use_ai)
                 use_ai = use_ai and not failed
+            self.share(body[start:stop], mp, f"[[{title}]]", self.hint_of(props))
 
         out, pos = [], 0
         for start, stop, mp in per_block:
             out.append(body[pos:start])
-            out.append(self.relink(body[start:stop], mp))
+            out.append(self.relink(body[start:stop], mp, hint=self.hint_of(props)))
             pos = stop
         out.append(body[pos:])
         new_text = (f"---\n{self.relink(fm, fm_map, link=False)}\n---\n\n" if fm else "") + "".join(out)
@@ -459,7 +519,7 @@ class SecretFlow:
                         else:
                             mp.setdefault(ph, kv)
                 rel = p.relative_to(self.vault.root).as_posix()
-                if self._write(rel, text, self.render(text, mp, inbox=False), "비밀값 링크 갱신"):
+                if self._write(rel, text, self.render(text, mp, inbox=False, title=p.stem), "비밀값 링크 갱신"):
                     changed += 1
         return changed
 
@@ -495,9 +555,10 @@ class SecretFlow:
             if not note or note == s.note:
                 continue
             note = self.store.safe_title(note)
-            if note and self.store.move(s.value, note, "", when):
+            if note and self.store.move(s.value, note, "", when, frm=s.note):
                 moved += 1
-        return {"dropped": dropped, "moved": moved, "relinked": self.reconcile() if dropped or moved else 0}
+        shared = self.share_inbox()
+        return {"dropped": dropped, "moved": moved, "relinked": self.reconcile() if dropped or moved or shared else 0}
 
     def recheck(self) -> dict:
         """로컬 AI 재검사. PC가 꺼져 있으면 아무것도 하지 않는다."""
@@ -529,9 +590,11 @@ class SecretFlow:
                     for ph, _, value in items:
                         note, label = picked.get(ph, ("", ""))
                         note = self.store.safe_title(note) if note else None
-                        if note and self.store.move(value, note, "" if detect(label) else label, when):
+                        if note and self.store.move(value, note, "" if detect(label) else label, when, frm=UNSORTED):
                             moved += 1
         except CheckFailed:
             return {"ai": "failed", "excluded": excluded, "moved": moved}
+        if moved:
+            self.share_inbox()  # 옮긴 값이 다른 고객사 글에도 있었을 수 있다
         relinked = self.reconcile() if excluded or moved else 0
         return {"ai": "ok", "excluded": excluded, "moved": moved, "relinked": relinked}

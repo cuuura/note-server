@@ -62,6 +62,7 @@ from .schedule import (
 from .schema import (
     AGENT_PROPS,
     AREAS,
+    CUSTOMERS,
     DATE_PROPS,
     DATED_RECORDS,
     EMBEDS,
@@ -159,6 +160,9 @@ def _normalize_dates(props: dict[str, Any]) -> None:
             props[k] = parse_when(v)
         except ValueError:
             pass
+
+
+SHARES = ".secret-shares.jsonl"  # 창구가 남기는 부탁: 이 값을 다른 고객사 비밀 노트에도 적어 주세요
 
 
 class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
@@ -921,12 +925,28 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
                 return [], frozenset()
         return self._secret_cache[1], self._secret_cache[2]
 
-    def link_secrets(self, text: str) -> tuple[str, int]:
-        """본문(속성 아래)에 든 '이미 비밀로 분류된 값'을 비밀 노트 링크로 바꾼다. 새 값은 그대로 둔다."""
+    def _customer_names(self) -> list[tuple[str, list[str]]]:
+        """고객사 노트의 (제목, 별칭)."""
+        d = self.root / CUSTOMERS
+        out = []
+        for p in sorted(d.rglob("*.md")) if d.is_dir() else []:
+            if not p.name.startswith("."):
+                al = Note.parse(p.read_text(encoding="utf-8")).properties.get("aliases") or []
+                out.append((p.stem, [str(a) for a in (al if isinstance(al, list) else [al]) if a]))
+        return out
+
+    def link_secrets(self, text: str, title: str = "") -> tuple[str, int]:
+        """본문(속성 아래)에 든 '이미 비밀로 분류된 값'을 비밀 노트 링크로 바꾼다. 새 값은 그대로 둔다.
+
+        같은 값이 여러 고객사 비밀 노트에 있으면 글에 맞는 쪽으로 잇고, 모르면 잇지 않고 가리기만 한다.
+        title(노트를 저장할 때): 아직 적히지 않은 다른 고객사의 값이면 그 고객사 비밀 노트로 잇고, 거기에 적어 달라고
+        SHARES에 남긴다. 창구는 비밀 노트에 쓸 수 없어 수집 처리기가 다음 훑기에서 적는다."""
         secrets, excluded = self._known_secrets()
         if not secrets:
             return text, 0
-        from ..masking.mask import link_known
+        from ..masking.mask import homes, link_known, norm, value_hash
+        from ..masking.owner import Owners, Placer
+        from ..masking.private import PrivateStore
 
         head, body = "", text
         if text.startswith("---\n"):
@@ -935,8 +955,34 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
                 cut = text.find("\n", end + 4)
                 cut = len(text) if cut < 0 else cut + 1
                 head, body = text[:cut], text[cut:]
-        body, n = link_known(body, secrets, excluded)
-        return head + body, n
+        where, placer, shares = homes(secrets), None, {}
+
+        def choose(kind: str, value: str, pos: int) -> str:
+            nonlocal placer
+            if placer is None:
+                props = Note.parse(head).properties if head else {}
+                hint = " ".join([*link_targets(props.get("customer")), *link_targets(props.get("project")), title])
+                placer = Placer(Owners(self._customer_names()), body, hint, list(dict.fromkeys(n for ns in where.values() for n in ns)))
+            mine = where[norm(value)]
+            note, other = placer.place(mine, pos)
+            if other and title:
+                note = PrivateStore(self.private_root).twin(placer, mine[0], other)
+                # admin 같은 흔한 낱말은 계정이 아닐 수도 있어 새로 적지 않는다
+                if note and note not in mine:
+                    if kind == "account" and re.fullmatch(r"[A-Za-z]{1,10}", value):
+                        return ""
+                    shares[(note, value_hash(value))] = mine[0]
+            return note
+
+        linked, n = link_known(body, secrets, excluded, choose)
+        if shares:
+            p = self.root / META / SHARES  # 값은 적지 않는다
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "a", encoding="utf-8") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+                fh.writelines(json.dumps({"to": t, "from": f, "hash": h, "by": title}, ensure_ascii=False) + "\n"
+                              for (t, h), f in shares.items())
+        return head + linked, n
 
     def _write(self, rel: str, full: Path, text: str, agent: Agent, message: str, *, actor: str | None = None,
                trail: str | None = None, stamp_by: bool = True) -> str:
@@ -947,7 +993,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
         if actor and stamp_by and rel.endswith(".md") and not rel.startswith(("80-private/", "90-meta/")):
             text = stamp(text, actor, created_by=None if full.exists() else actor)
         if not rel.startswith(("80-private/", "90-meta/")):
-            text, n = self.link_secrets(text)
+            text, n = self.link_secrets(text, full.stem)
             if n:
                 message += f" (비밀 값 {n}곳을 비밀 노트 링크로)"
         relate = None
