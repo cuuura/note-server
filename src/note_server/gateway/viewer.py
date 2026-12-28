@@ -1537,9 +1537,8 @@ dialog.cmodal::backdrop{background:rgba(20,24,22,.45)}
 .cmodal .mb{padding:4px 20px 20px;position:relative}
 .cmodal .mwait{position:absolute;inset:0;background:color-mix(in srgb,var(--bg) 85%,transparent);display:flex;flex-direction:column;
 align-items:center;justify-content:center;text-align:center;padding:20px;border-radius:0 0 16px 16px}
-.cstat{list-style:none;margin:8px 0 0;padding:0}.cstat li{padding:9px 0;border-top:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}
-.cstat b{font-size:12px;color:var(--mut);margin-right:6px}.cstat form.inl{display:inline;margin-left:8px}.ablk{margin:18px 0 0;padding:14px 16px 16px;border:1px solid var(--line);border-radius:14px}.ablk>h2{font-size:17px;margin:0 0 6px}
-.ablk h3.sec{margin:14px 0 6px;font-size:13.5px;font-weight:600;color:var(--mut)}.ablk{scroll-margin-top:70px}.okbox.sent{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}#cstat .cstat{margin:0}#cstat .meta{display:inline}#cstat .linkbtn{min-height:0;padding:2px 4px}#cstat form.inl{display:inline;margin-left:10px;font-weight:400}
+.ablk{margin:18px 0 0;padding:14px 16px 16px;border:1px solid var(--line);border-radius:14px}.ablk>h2{font-size:17px;margin:0 0 6px}
+.ablk h3.sec{margin:14px 0 6px;font-size:13.5px;font-weight:600;color:var(--mut)}.ablk{scroll-margin-top:70px}.okbox.sent{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .cmodal .mwait[hidden]{display:none}.cmodal .mwait b{margin-top:12px}.cmodal .mwait p{font-size:13px;color:var(--mut);margin:6px 0 0}
 .cmodal .mdone .okbox{margin:12px 0}.cmodal .mdone .row{display:flex;gap:8px;justify-content:flex-end}
 .cmodal .mdone button{padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;cursor:pointer}
@@ -1666,9 +1665,23 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .bell:hover{background:var(--soft);text-decoration:none}.bell.on{color:var(--acc)}
 .bell .badge{position:absolute;top:2px;right:0;margin:0}.mhead .bell{margin-left:auto}
 .alerts .card.alert.unread{border-left:3px solid var(--acc)}.alerts .card .sm{margin:4px 0 6px}
+.shead .hbtn{display:flex;gap:8px;align-items:center}.shead .hbtn form{margin:0}
+#afilt .n{margin-left:5px;font-weight:600;color:var(--acc)}#afilt .n:empty{display:none}#afilt a.on .n{color:inherit}#afilt a:hover{text-decoration:none}
+.feed{display:flex;flex-direction:column;reading-flow:flex-visual}.feed>section,.feed>section>div,.feed .cstat{display:contents}
+.feed .card{cursor:default}.feed .flash,.feed .asked,.feed .ckh,.feed .putbar{order:-2147483000}.feed .ckbar,.feed .tail{order:1}
+.feed[data-f=schedule]>[data-c]:not([data-c=schedule]){display:none}
+.feed[data-f=check]>[data-c]:not([data-c=check]){display:none}
+.feed[data-f=put]>[data-c]:not([data-c=put]){display:none}
+.feed[data-f=secret]>[data-c]:not([data-c=secret]){display:none}
+.feed[data-f=account]>[data-c]:not([data-c=account]){display:none}
+.feed:not([data-f=secret])>#masked,.feed:not([data-f=check]) #ckbox .ckh,.feed:not([data-f=check]) .ckbar:not(.has),.feed:not([data-f=put]) .putbar{display:none}
+.putbar{font-size:14px;color:var(--mut);margin:0 0 12px}.putbar .linkbtn{min-height:0;padding:4px}.putbar form.inl{display:inline}
+.feed .cstat .card{font-size:14px;overflow-wrap:anywhere}.feed .cstat .row>span:first-child{min-width:0}.feed .cstat .meta{display:inline}
+.feed .cstat .pills b{font-size:12px;font-weight:500;background:var(--soft);padding:2px 10px;border-radius:99px;white-space:nowrap}
+.feed .cstat .linkbtn{min-height:0;padding:2px 4px}.feed .cstat form.inl{display:inline;margin-left:8px}
 .mkc ul{list-style:none;margin:6px 0 0;padding:0}.mkc li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0;font-size:14px;overflow-wrap:anywhere}
 .mkc small{display:block;color:var(--mut)}#mkbox .linkbtn{min-height:0;padding:4px 0;white-space:nowrap}
-#ckbox .ckh{display:flex;gap:12px;align-items:flex-start;font-size:14px;color:var(--mut);margin:0 0 12px}#ckbox .ckh span{flex:1}#cksum{color:var(--mut);font-size:14px;font-weight:400;margin-left:8px}
+#ckbox .ckh{display:flex;gap:12px;align-items:flex-start;font-size:14px;color:var(--mut);margin:0 0 12px}#ckbox .ckh span{flex:1}
 #ckbox .linkbtn{min-height:0;padding:4px 0;white-space:nowrap}#ckbox .linkbtn.mut{color:var(--mut)}
 .ckc{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding:16px;display:grid;grid-template-columns:24px minmax(0,1fr);gap:4px 12px;overflow-wrap:anywhere}.ckc.on{border-color:var(--acc)}
 .ckc>input{width:20px;height:20px;margin:3px 0 0;accent-color:var(--acc)}.ckc h3{margin:0;font-size:17px;line-height:1.45;font-weight:600}.ckc .src{font-size:13px;color:var(--mut);margin:2px 0 8px}
@@ -4898,6 +4911,37 @@ VIEWER_JS = r"""'use strict';
 
 # 알림함의 '이 기기에서 알림 받기'. 아이폰은 홈 화면에 추가한 웹앱에서만 된다.
 PUSH_JS = r"""'use strict';
+// 알림 목록의 구분 필터. 목록은 하나이고, 고른 구분만 남긴다(주소의 ?f=에 남겨 버튼을 눌러 돌아와도 그대로)
+(function () {
+  const feed = document.getElementById('feed'), no = document.getElementById('feedno');
+  if (!feed) return;
+  const chips = [...document.querySelectorAll('#afilt a')];
+  const HASH = {'#check': 'check', '#put': 'put', '#masked': 'secret', '#logins': 'account'};
+  function empty() {
+    const any = [...feed.querySelectorAll('[data-at]')].some(x => x.offsetParent);
+    const wait = [...feed.querySelectorAll('[data-wait]')].some(x => ['all', x.parentNode.dataset.c].includes(feed.dataset.f));
+    no.textContent = wait ? '불러오는 중…' : '알림이 없어요.';
+    no.hidden = any;
+  }
+  function pick(f) {
+    feed.dataset.f = f;
+    const url = '/alerts' + (f === 'all' ? '' : '?f=' + f);
+    chips.forEach(a => { const on = a.dataset.f === f; a.classList.toggle('on', on);
+      if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
+    document.querySelectorAll('.alerts form[method=post]').forEach(x => {
+      if (x.getAttribute('action').startsWith('/alerts')) x.setAttribute('action', url); });
+    history.replaceState(null, '', url);
+    empty();
+  }
+  chips.forEach(a => a.addEventListener('click', ev => {
+    if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    ev.preventDefault(); pick(a.dataset.f);
+  }));
+  const byHash = () => { const f = HASH[location.hash]; if (f) pick(f); return f; };
+  window.addEventListener('hashchange', byHash);
+  new MutationObserver(empty).observe(feed, {childList: true, subtree: true});
+  if (!byHash()) pick(feed.dataset.f);
+})();
 (function () {
   // 로딩 가림막: 알림 켜기·끄기·시험 알림·기기 해제 등 서버를 기다리는 동안 덮어 두 번 누르지 않게 한다
   const busy = document.getElementById('pushbusy');

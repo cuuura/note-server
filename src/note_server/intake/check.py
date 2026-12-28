@@ -27,6 +27,7 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, R
 
 from ..core.claude_link import ASK, FireFailed, fire
 from ..core.errors import NoteError
+from ..core.feed import at, stamp
 from ..core.note import link_targets, version_hash
 from ..core.schema import CHECK, INBOX
 from ..linter import Fixes
@@ -394,7 +395,7 @@ class CheckDesk:
         esc = html.escape
         notes = self._check_notes()
         if not notes:
-            return (f'<div id="ckbox" data-n="0">{notice}<p class="none">확인할 자료가 없어요.</p></div>')
+            return (f'<div id="ckbox" data-n="0">{notice}</div>')
         kinds, projects, live, cards = [k for k, _ in self._kinds()], sorted(self._projects()), False, []
         for rel, _, props, body in notes[:SHOW]:
             raw = str(props["raw"])
@@ -438,7 +439,7 @@ class CheckDesk:
             total = sum(hid.values())
             pills.append((f"가린 값 {total}개", "sec") if total else ("가린 값 없음", ""))
             tags = "".join(f'<span class="pill {k}">{esc(t)}</span>' for t, k in pills)
-            src = " · ".join(esc(x) for x in (c["channel"], c["sender"], when) if x)
+            src = " · ".join(esc(x) for x in ("확인 대기", c["channel"], c["sender"], when) if x)
             ls = f'<ul class="pts">{"".join(f"<li>{esc(x)}</li>" for x in c["summary"])}</ul>' if c["summary"] else ""
 
             def opts(items: list[str], cur: str, none: str) -> str:
@@ -461,13 +462,14 @@ class CheckDesk:
 <label for="m{key}">더 가리기</label><div class="mk"><input id="m{key}" name="mask" autocomplete="off" placeholder="원문에 적힌 값 그대로"><select name="mask_kind" aria-label="가릴 값의 종류">{"".join(f'<option value="{k}">{KIND_KO[k]}</option>' for k in MASK_KINDS)}</select></div>
 <p class="cerr" role="alert" hidden></p><div class="do"><button class="linkbtn"><b>고친 내용 저장</b></button><button type="button" class="linkbtn mut" data-ck="edit">접기</button></div></form>"""
             cards.append(
-                f'<div class="ckc" data-id="{key}"><input type="checkbox" value="{key}" data-no="#{esc(str(self.vault.ref_of(rel)))}" aria-label="{esc(title)} 고르기">'
+                f'<div class="ckc" data-id="{key}"{at(stamp(props.get("created"), self.tz))}><input type="checkbox" value="{key}" data-no="#{esc(str(self.vault.ref_of(rel)))}" aria-label="{esc(title)} 고르기">'
                 f'<div><h3>{esc(title)}</h3><div class="src">{src}</div>{ls}<div class="tags">{tags}</div>'
                 + "".join(f'<p class="why">{esc(x)}</p>' for x in whys)
-                + '<div class="do"><button type="button" class="linkbtn" data-ck="edit">고치기</button>'
+                + '<div class="do"><button type="button" class="linkbtn" data-ck="one"><b>정리</b></button>'
+                '<button type="button" class="linkbtn" data-ck="edit">고치기</button>'
                 '<button type="button" class="linkbtn" data-ck="orig">원문 보기</button>'
                 f'<button type="button" class="linkbtn mut" data-ck="drop">버리기</button></div><pre class="orig" hidden></pre>{edit}</div></div>')
-        more = f'<p class="none">나머지 {len(notes) - SHOW}건은 위의 것을 처리하면 이어서 나와요.</p>' if len(notes) > SHOW else ""
+        more = f'<p class="none tail">나머지 {len(notes) - SHOW}건은 앞의 것을 처리하면 이어서 나와요.</p>' if len(notes) > SHOW else ""
         return (f'<div id="ckbox" data-n="{len(notes)}" data-csrf="{csrf}" data-ask="{esc(ASK)}"{auto}{" data-live" if live else ""}>'
                 f'<div class="ckh"><span>훑어보고 맞으면 정리를 눌러 주세요. 누르기 전에는 외부 AI가 볼 수 없어요.</span>'
                 f'<button type="button" class="linkbtn" data-ck="all">모두 고르기</button></div>{notice}{"".join(cards)}{more}'
@@ -478,7 +480,7 @@ class CheckDesk:
         got, why = self.tidy(user, nums), ""
         if got:
             if not got["error"]:
-                return f'<p class="flash">내 Claude가 정리하고 있어요. 끝나면 아래 넣기 처리의 ‘끝남’에 나와요{self._watch(got["url"])}</p>'
+                return f'<p class="flash">내 Claude가 정리하고 있어요. 끝나면 이 목록에 ‘끝남’으로 나와요{self._watch(got["url"])}</p>'
             why = f'<p class="flash err">{html.escape(got["error"])}</p>'
         ask = html.escape(ASK.format(n=", ".join(nums)))
         tip = "" if got else '<p class="tiny"><a href="/notes/settings?at=claude#claude">내 Claude를 연결하면</a> 붙여 넣지 않아도 바로 정리해요.</p>'
@@ -548,8 +550,16 @@ class CheckDesk:
                 run = runs.get(f"#{ref}")
                 if run and run["made"] != self._made(f"#{ref}"):
                     run = None
-                rows.append({"no": f"#{ref}", "name": name, "href": f"/notes/n/{ref}", "run": run})
+                rows.append({"no": f"#{ref}", "name": name, "href": f"/notes/n/{ref}", "run": run, "at": self._ready_at(m["path"])})
         return rows
+
+    def _ready_at(self, rel: str) -> float:
+        """정리를 누른 때(없으면 넣은 때)."""
+        try:
+            props = _split((self.vault.root / rel).read_text(encoding="utf-8"))[1]
+        except OSError:
+            return 0
+        return stamp(props.get("confirmed") or props.get("created"), self.tz)
 
     async def check(self, request: Request) -> Response:
         user = self._user(request)
