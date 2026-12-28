@@ -36,7 +36,7 @@ def three(vault, vault_dir):
     _ref(vault_dir, "장애 나", BODY, DRAFT.format(102))
     _ref(vault_dir, "장애 다", BODY, DRAFT.format(103).replace("draft", "verified"))
     vault.index.sync()
-    run(vault, now=time.time() + 1)
+    run(vault, now=time.time())  # 앞선 시각이면 바로 뒤에 고친 노트를 '점검 뒤에 고침'으로 보지 않는다
     return vault
 
 
