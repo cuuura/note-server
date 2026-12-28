@@ -1004,8 +1004,10 @@ def _svg(path: str, size: int = 22) -> str:
 
 I_FOLDER = _svg('<path d="M3 7h7l2 2h9v10H3z"/>')
 I_SEARCH = _svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>')
-I_GRAPH = _svg('<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/>'
-               '<path d="M8.2 11l7.6-4M8.2 13l7.6 4"/>')
+# 가운데 점에서 사방으로 뻗은 모양. 점 세 개를 이은 모양은 흔한 '공유' 아이콘과 같아 헷갈린다
+I_GRAPH = _svg('<circle cx="12" cy="12" r="3"/><circle cx="4.5" cy="5.5" r="2"/><circle cx="19" cy="4.5" r="2"/>'
+               '<circle cx="5.5" cy="19.5" r="2"/><circle cx="19.5" cy="17.5" r="2"/>'
+               '<path d="M6 6.8l3.7 3.3M17.6 5.9l-3.5 4M7 18.2l2.9-3.9M17.7 16.4l-3-2.7"/>')
 I_CAL = _svg('<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>')
 I_PLUS = _svg('<path d="M12 5v14M5 12h14"/>', 18)
 I_TRASH = _svg('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/>')
