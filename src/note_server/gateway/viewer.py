@@ -37,6 +37,8 @@ from starlette.responses import (
 )
 
 from ..core import graph_check
+from ..linter.dismissed import Dismissed
+from ..linter.findings import sensitive_key
 from ..core.checks import rule_label, sensitive_summary
 from ..core.colors import SUGGEST_JS, candidates
 from ..core.errors import NoteError, Problems
@@ -416,8 +418,9 @@ function initCollect(form) {
   if (form.dataset.ready) return; form.dataset.ready = '1';
   const ta = form.querySelector('textarea'), pick = form.querySelector('.fpick'),
     list = form.querySelector('.chips'), box = form.querySelector('.cbox'), err = form.querySelector('.cerr');
-  const MAX = 10, MAXB = 5 * 1048576, MAXA = 100 * 1048576;  // 녹음은 100MB까지
+  const MAX = 10, MAXB = 5 * 1048576, MAXD = 30 * 1048576, MAXA = 100 * 1048576;  // 문서는 30MB, 녹음은 100MB까지
   const isAudio = n => /\.(m4a|mp3|wav|aac|amr|3ga|ogg|oga|opus|flac)$/i.test(n);
+  const isDoc = n => /\.(pdf|hwpx?|docx?|xls[xm]?|pptx)$/i.test(n);
   let files = [];
   const shared = new Map();  // 공유하기로 받은 파일 -> 기기에 잠시 둔 자리
   function dropShared(f) { const k = shared.get(f); if (k) { shared.delete(f); caches.open('shared-v1').then(c => c.delete(k)); } }
@@ -442,7 +445,7 @@ function initCollect(form) {
     if (!keep) say('');  // 공유한 파일은 하나씩 담으므로 앞 파일의 오류를 지우지 않는다
     for (let f of fs) {
       if (files.length >= MAX) { say('파일은 ' + MAX + '개까지 넣을 수 있어요.'); break; }
-      const cap = isAudio(f.name) ? MAXA : MAXB;
+      const cap = isAudio(f.name) ? MAXA : isDoc(f.name) ? MAXD : MAXB;
       if (f.size > cap) { say(f.name + ': ' + cap / 1048576 + 'MB를 넘어요.'); dropShared(f); continue; }
       if (!f.name || /^image\.(png|jpe?g|gif|webp)$/i.test(f.name)) {
         const d = new Date(), p = n => String(n).padStart(2, '0');
@@ -592,6 +595,15 @@ document.querySelectorAll('[data-cpfrom]').forEach(b => b.addEventListener('clic
   let ok = false;
   try { await navigator.clipboard.writeText(t.value); ok = true; } catch (e) { t.select(); try { ok = document.execCommand('copy'); } catch (x) { /* 직접 복사 */ } }
   b.textContent = ok ? '복사했어요' : '글을 길게 눌러 복사해 주세요'; setTimeout(() => { b.textContent = was; }, 2000);
+}));
+// 볼트 점검: 버튼에 담긴 글(AI에 줄 말) 복사
+document.querySelectorAll('button[data-copy]').forEach(b => b.addEventListener('click', async () => {
+  const was = b.textContent; let ok = false;
+  try { await navigator.clipboard.writeText(b.dataset.copy); ok = true; } catch (e) {
+    const t = document.createElement('textarea'); t.value = b.dataset.copy; t.style.position = 'fixed'; t.style.opacity = '0';
+    document.body.appendChild(t); t.select(); try { ok = document.execCommand('copy'); } catch (x) { /* 실패로 알림 */ } t.remove(); }
+  b.textContent = ok ? '복사했어요' : '복사하지 못했어요'; b.disabled = true;
+  setTimeout(() => { b.textContent = was; b.disabled = false; }, 1800);
 }));
 // 코드 블록: 복사 버튼, 언어 고르기(고른 언어로 서버가 색을 다시 입힘, 이 기기에 기억)
 (function () {
@@ -1307,7 +1319,11 @@ padding:6px 8px;font-size:13px;color:var(--fg);line-height:1.4}.wcard:hover{text
 .lsec.warn{border-color:#f3c3bc}.lsec.warn summary .n{background:#fde7e4;color:#9f1f13}
 .lsec.clean summary{color:var(--mut);font-weight:400}.lsec .desc{font-size:13px;color:var(--mut);margin:0 16px 10px}
 .lsec .card.li{margin:0 12px 8px;padding:10px 14px}.lsec .card.li .tiny{line-height:1.6;word-break:break-all}
-.lsec>.none{margin:0 16px 12px}
+.lsec>.none{margin:0 16px 12px}.lsec h3.sec{margin:14px 16px 4px;font-size:14px}
+.lhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px;flex-wrap:wrap}.lhead p.note{margin:0;font-size:14px}
+.lit b small{color:var(--mut);font-weight:400}.lit .tiny{margin-top:6px}.lsec .lit .tiny{word-break:keep-all;overflow-wrap:anywhere}
+.lbtn{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.lbtn form,.lit .row form,.flash.undo form{margin:0}
+.flash.undo button.link{border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;min-height:32px;cursor:pointer}
 .lsec .rtag{display:inline-block;font-size:11px;padding:0 7px;margin-right:6px;border-radius:99px;background:#fde7e4;color:#9f1f13;font-weight:500;word-break:keep-all}
 .lsec.caution{border-color:#f0d58a}.lsec.caution summary .n,.pill.caution{background:#fdf0d5;color:#8a5a00}
 .sensw{font-size:13px;padding:8px 12px;border-radius:10px;background:#fdf0d5;color:#8a5a00;margin:0 0 14px}.sensw a{color:inherit;text-decoration:underline}
@@ -2596,24 +2612,16 @@ class Viewer:
 
     @staticmethod
     def _lint_line(vault) -> str:
-        """첫 화면의 점검 한 줄. 고쳐야 할 노트가 있으면 눈에 띄게."""
-        from ..linter import load_report
+        """첫 화면의 점검 한 줄."""
+        from ..linter import items, load_report
 
         data = load_report(vault)
         if not data:
             return ""
-        from .lint_page import _without_ignored
-
-        rep = data["report"]
-        viol = _without_ignored(rep.get("violations") or {}, vault.profile.ignored_rules())
-        warn = len(rep.get("broken_frontmatter") or {}) + len(viol)
-        total = warn + sum(len(rep.get(k) or {}) for k in
-                           ("sensitive", "ghost_candidates", "duplicates", "orphans", "big_hubs", "too_common"))
-        if not total:
-            return '<p class="lintline"><a href="/notes/lint">볼트 점검: 살펴볼 항목 없음 ✓</a></p>'
-        msg = f"고쳐야 할 노트 {warn}건 · " if warn else ""
-        return (f'<p class="lintline{" warn" if warn else ""}"><a href="/notes/lint">볼트 점검: {msg}'
-                f'살펴볼 항목 {total}건 →</a></p>')
+        n = len(items(vault, data))
+        if not n:
+            return '<p class="lintline"><a href="/notes/lint">볼트 점검: 고칠 것 없음 ✓</a></p>'
+        return f'<p class="lintline"><a href="/notes/lint">볼트 점검: 고칠 것 {n}건 →</a></p>'
 
     async def folder(self, request: Request) -> Response:
         user = self.r._user(request)
@@ -2781,7 +2789,7 @@ class Viewer:
         sens = ""
         if not vault.reject_sensitive and not path.startswith(PRIVATE + "/"):
             kinds = vault.sensitive_kinds(data["body"])
-            if kinds:
+            if kinds and sensitive_key(vault.ref_of(path), kinds) not in Dismissed(vault.root).load():
                 sens = (f'<p class="sensw" role="note">⚠ 민감 정보로 보이는 값이 있어요: {html.escape(sensitive_summary(kinds))}. '
                         'AI 앱도 이 값을 읽을 수 있어요. 비밀이 아니면 그대로 두셔도 돼요. '
                         '<a href="/notes/lint#sensitive">점검 화면</a></p>')

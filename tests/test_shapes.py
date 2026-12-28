@@ -6,6 +6,7 @@ import pytest
 
 from note_server.masking.detect import detect
 from note_server.masking.mask import Masker
+from note_server.masking.shapes import shape_spans
 
 
 @pytest.mark.parametrize("text,hidden", [
@@ -68,3 +69,15 @@ def test_long_text_is_fast(piece):
     t = time.perf_counter()
     Masker().spans(text)
     assert time.perf_counter() - t < 5
+
+
+@pytest.mark.parametrize("text,hits", [
+    ("| 서버 접속 정보 |\n| 구분 | 계정 | 비밀번호 | 비고 |\n| 운영 | scott | Tiger!99 | 매월 |\n| 개발 | dev1 | Abcd!234 |",
+     {"scott", "Tiger!99", "dev1", "Abcd!234"}),
+    ("| 이름 | 아이디 | 부서 |\n| 김가람 | garam1 | 전산 |", {"garam1"}),
+    ("| ID | abc1 | PW | Tiger!99 |\n| 서버 | web1 | 비고 | 없음 |", {"abc1", "Tiger!99"}),
+    ("| 계정 | scott |\n| 비밀번호 | Tiger!99 |\n| 포트 | 1521 |", {"scott", "Tiger!99"}),
+])
+def test_table_without_rule(text, hits):
+    """문서·엑셀에서 옮긴 표에는 구분선이 없다."""
+    assert {text[a:b] for a, b, _ in shape_spans(text)} == hits

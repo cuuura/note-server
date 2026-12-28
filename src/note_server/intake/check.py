@@ -29,6 +29,7 @@ from ..core.claude_link import ASK, FireFailed, fire
 from ..core.errors import NoteError
 from ..core.note import link_targets, version_hash
 from ..core.schema import CHECK, INBOX
+from ..masking.detect import _EMAIL, _PHONE
 from ..masking.llm import CheckFailed
 from ..masking.mask import KIND_KO, TOKEN, _bounded, norm
 from ..masking.private import UNSORTED
@@ -37,6 +38,20 @@ from .secrets import _atomic_json, _dump, _split
 SECTION = "확인한 내용"
 SECTION_NOTE = "사용자가 훑어보고 정리를 맡긴 것. 요약은 로컬 AI가 만들어 틀릴 수 있으니 원문과 다르면 원문을 따름"
 SHOW = 30  # 한 번에 보이는 카드 수
+MANY = 20  # 연락처가 이만큼이면 명단일 수 있다
+_LINK = re.compile(r"\[\[(?:[^\]\n|]*\|)?([^\]\n]*)\]\]")
+
+
+def file_notes(body: str) -> list[str]:
+    """확인 카드에 보일 첨부 이야기: 못 읽은 파일과 까닭, 앞부분만 넣은 문서."""
+    out = []
+    if m := re.search(r"^## 본문을 읽지 못한 첨부\n\n((?:- .*\n?)+)", body, re.M):
+        for name, why in re.findall(r"^- (.*) \(원본은 서버에만 있음\. (.*)\)$", m[1], re.M):
+            if "녹음" not in why and "받아써" not in why:
+                out.append(f"읽지 못한 파일 {_LINK.sub(r'\1', name)}: {why}")
+    for name, why in re.findall(r"^## 첨부: (.*)\n\n문서에서 뽑은 글\. (.*)\. 전체는 서버의 원본에만 있음$", body, re.M):
+        out.append(f"{_LINK.sub(r'\1', name)}: {why}")
+    return out
 TRIES = 3
 RUN_WAIT = 30 * 60  # 내 Claude에 맡긴 뒤 이 시간(초)이 지나도 그대로면 끝나지 않은 것으로 본다
 RUN_KEEP = 7 * 86400
@@ -410,6 +425,10 @@ class CheckDesk:
             else:
                 live = True
                 pills.append(("요약하는 중", "need"))
+            whys = [why] if why else []
+            whys += file_notes(body)
+            if (n := len(set(_PHONE.findall(body)) | set(_EMAIL.findall(body)))) >= MANY:
+                whys.append(f"전화번호·메일 주소가 {n}개 들어 있어요. 명단이면 정리하기 전에 원문을 확인해 주세요.")
             hid: dict[str, int] = {}
             seen = {m.group(2) or m.group(3) for m in TOKEN.finditer(self.flow._plain(body))}
             for ph, kv in (self.flow.load_mapping(raw) or {}).items():
@@ -443,7 +462,7 @@ class CheckDesk:
             cards.append(
                 f'<div class="ckc" data-id="{key}"><input type="checkbox" value="{key}" data-no="#{esc(str(self.vault.ref_of(rel)))}" aria-label="{esc(title)} 고르기">'
                 f'<div><h3>{esc(title)}</h3><div class="src">{src}</div>{ls}<div class="tags">{tags}</div>'
-                + (f'<p class="why">{why}</p>' if why else "")
+                + "".join(f'<p class="why">{esc(x)}</p>' for x in whys)
                 + '<div class="do"><button type="button" class="linkbtn" data-ck="edit">고치기</button>'
                 '<button type="button" class="linkbtn" data-ck="orig">원문 보기</button>'
                 f'<button type="button" class="linkbtn mut" data-ck="drop">버리기</button></div><pre class="orig" hidden></pre>{edit}</div></div>')
