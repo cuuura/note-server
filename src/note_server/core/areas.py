@@ -198,6 +198,14 @@ class AreaView:
                 out[a.lower()] = out.get(a.lower(), 0) + 1
         return out
 
+    def customer_counts(self) -> dict[str, int]:
+        """고객사 이름(소문자) -> 그 고객사를 단 노트 수."""
+        out: dict[str, int] = {}
+        for r in self._rows:
+            for t in {t.strip().lower() for t in (r[4] or "").split(",") if t.strip()}:
+                out[t] = out.get(t, 0) + 1
+        return out
+
     def unassigned(self) -> list[str]:
         return sorted(r[0] for r in self._rows if not self._eff.get(r[0]) and not r[0].startswith("00-inbox/"))
 

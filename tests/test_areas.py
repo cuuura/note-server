@@ -288,3 +288,30 @@ def test_settings_area_tree(vault, full, tmp_path):
     assert "이름 바꿈" in r.text and vault.areas().node("L팀")
     c.post("/notes/areas", data={"csrf": csrf, "action": "merge", "area": "L팀", "into": "K회사", "target": "개인"})
     assert vault.areas().node("L팀") is None and "L팀" in vault.read("K회사")["properties"]["aliases"]
+
+
+def test_settings_customer_tree(vault, full, tmp_path):
+    import re
+
+    from .test_review import PW, _client
+
+    vault.ensure_areas()
+    vault.create(full, type="area", title="K회사", properties={"parent": "[[업무]]", "kind": "org"}, sections={})
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/notes/settings"})
+    s = c.get("/notes/settings").text
+    csrf = re.search(r'name="csrf" value="([^"]+)"', s).group(1)
+
+    def row(page: str) -> str:
+        t = page.split('id="ctree"')[1].split("</ul>")[0]
+        return next(x for x in t.split("<li ") if 'data-id="25-customers/A사.md"' in x)
+
+    assert 'data-parent="K회사"' not in row(s) and "⠿" in row(s)
+    assert 'data-src="cust" data-dst="carea"' in s
+    # 끌어 놓기와 같은 요청
+    r = c.post("/notes/areas", data={"csrf": csrf, "action": "customers", "cust": "25-customers/A사.md", "carea": "K회사"})
+    assert "A사 → 업무/K회사" in r.text
+    assert 'data-parent="K회사" data-depth="2"' in row(r.text)
+    # 소속을 안 고른 요청은 이미 정한 소속을 지우지 않는다
+    r = c.post("/notes/areas", data={"csrf": csrf, "action": "customers", "cust": "25-customers/A사.md", "carea": ""})
+    assert "옮길 소속을 골라 주세요" in r.text and vault.areas().area_of("25-customers/A사.md") == "K회사"

@@ -149,7 +149,7 @@ def test_new_device_alert_and_not_me(web):
     assert push.unread("main", "me") == 1 and push.unread("main", "kim") == 0
     page = pc.get("/alerts").text
     assert "새 기기에서 로그인했어요" in page and "안드로이드 · Chrome" in page and "내가 아니에요" in page
-    aid = re.search(r'id="logins".*?name="id" value="(\d+)"', page, re.S).group(1)
+    aid = re.search(r'data-c="account".*?name="id" value="(\d+)"', page, re.S).group(1)
     csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
     # 같은 공간의 다른 회원에게는 안 보이고, 모두 확인을 눌러도 남의 것은 그대로
     kim = client()

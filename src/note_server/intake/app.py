@@ -41,6 +41,7 @@ from starlette.responses import (
 from starlette.routing import Route
 
 from ..config import Settings
+from ..core import feed
 from ..core.errors import NoteError
 from ..core.pages import back_to_page
 from ..core.note import close_fences, link_targets, version_hash
@@ -743,7 +744,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         return t
 
     def status_html(self, sid: str) -> str:
-        """알림 화면의 '넣기 처리' 구획: 진행 중, 실패, AI가 정리할 차례, 끝난 것(확인 대기는 위 구획에 따로). data-live가 있으면 화면이 스스로 새로 고친다."""
+        """알림 화면의 '넣기 처리' 줄들: 진행 중, 실패, AI가 정리할 차례, 끝난 것(확인 대기는 따로). 묶음마다 하는 일은 위의 putbar에. data-live가 있으면 화면이 스스로 새로 고친다."""
         groups: dict[str, list[str]] = {"진행 중": [], "실패": [], "정리할 차례": [], "끝남": []}
 
         def btn(action: str, label: str, jid: str = "") -> str:
@@ -751,18 +752,21 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                     f'<input type="hidden" name="action" value="{action}"><input type="hidden" name="id" value="{html.escape(jid)}">'
                     f'<button class="linkbtn">{label}</button></form>')
 
-        def row(group: str, state: str, body: str, when: str = "") -> None:
-            t = f' <span class="meta">{html.escape(when[11:16])}</span>' if when else ""
-            groups[group].append("<li>" + (f"<b>{state}</b> " if state else "") + f"{body}{t}</li>")
+        now = time.time()
+
+        def row(group: str, state: str, body: str, ts: float) -> None:
+            t = f" · {feed.when(ts, now, self.tz)}" if ts else ""
+            groups[group].append(f'<li class="card"{feed.at(ts)}><div class="row"><span>{body}</span>'
+                                 f'<span class="pills"><b>{state or group}</b><span class="tiny">넣기 처리{t}</span></span></div></li>')
 
         for d, job in self.queue_jobs():
             label = html.escape(self.flow.masker().mask(job["label"]) or "수집")
             if d.name == self._queue_now:
-                row("진행 중", "처리 중", label, job["at"])
+                row("진행 중", "처리 중", label, feed.stamp(job["at"], self.tz))
             elif job["tries"] >= QUEUE_TRIES:
-                row("실패", "", label + btn("retry", "다시 시도", d.name) + btn("cancel", "버리기", d.name), job["at"])
+                row("실패", "", label + btn("retry", "다시 시도", d.name) + btn("cancel", "버리기", d.name), feed.stamp(job["at"], self.tz))
             else:
-                row("진행 중", "대기", label + btn("cancel", "취소", d.name), job["at"])
+                row("진행 중", "대기", label + btn("cancel", "취소", d.name), feed.stamp(job["at"], self.tz))
         for p in sorted(self._stt_dir().glob("*.json")) if self.stt_on() else []:
             try:
                 job = json.loads(p.read_text(encoding="utf-8"))
@@ -770,17 +774,17 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 continue
             row("진행 중", "받아쓰는 중", html.escape(PurePosixPath(job["rel"]).stem)
                 + (btn("stop", "받아쓰기 취소", p.stem) if p.stem != self._stt_last else "")
-                + (f'<br><span class="meta">{html.escape(self.stt_error)}</span>' if self.stt_error else ""))
+                + (f'<br><span class="meta">{html.escape(self.stt_error)}</span>' if self.stt_error else ""), p.stat().st_mtime if p.exists() else now)
         self.vault.maybe_sync()
         nums, user = [], self.accounts.session_user(sid)
         for r in self.ready_rows():
             run, name = r["run"], f'<a href="{r["href"]}">{html.escape(r["name"])}</a>'
             if self._running(run):
-                row("진행 중", "정리 중", f'{name}{self._watch(run["url"])}', datetime.fromtimestamp(run["at"], self.tz).isoformat())
+                row("진행 중", "정리 중", f'{name}{self._watch(run["url"])}', run["at"])
                 continue
             nums.append(r["no"])
             why = f'{html.escape(run["error"] or "Claude가 아직 끝내지 못했어요.")}{self._watch(run["url"])}' if run else ""
-            row("정리할 차례", "", name + (f'<br><span class="meta">{why}</span>' if why else ""))
+            row("정리할 차례", "", name + (f'<br><span class="meta">{why}</span>' if why else ""), r["at"])
         for x in self._recent():
             t = html.escape(x["title"])
             if x.get("href"):  # 아직 정리하지 않은 것은 확인 대기나 정리할 차례에 있다
@@ -794,17 +798,18 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 t = html.escape(str(props.get("summary") or x["title"]))
                 made = [p for n in link_targets(props.get("notes")) if (p := self.vault.index.path_of(n))]
                 links = ", ".join(f'<a href="/notes/n/{self.vault.ref_of(p)}">{html.escape(PurePosixPath(p).stem)}</a>' for p in made)
-                row("끝남", "", (f"{t} → {links}" if links else f'<a href="{html.escape(x["href"])}">{t}</a>'), x["at"])
+                row("끝남", "", (f"{t} → {links}" if links else f'<a href="{html.escape(x["href"])}">{t}</a>'), feed.stamp(x["at"], self.tz))
                 continue
             body = f'<a href="{html.escape(x["href"])}">{t}</a>' if x.get("href") else f"{t} (비밀 노트)"
-            row("끝남", "", body + (f' <span class="meta">가린 값 {x["masked"]}개</span>' if x.get("masked") else ""), x["at"])
+            row("끝남", "", body + (f' <span class="meta">가린 값 {x["masked"]}개</span>' if x.get("masked") else ""), feed.stamp(x["at"], self.tz))
         clear = btn("clear", "목록 지우기")
         ask = btn("tidy", "내 Claude로 정리") if user and self.accounts.claude(user.username) else ""
         ask += f' <button type="button" class="linkbtn" data-copy="{html.escape(ASK.format(n=", ".join(nums)))}">요청문 복사</button>'
-        body = "".join(f'<h3 class="sec">{g} {len(rows)}건{clear if g == "끝남" else ask if g == "정리할 차례" else ""}</h3><ul class="cstat">{"".join(rows)}</ul>'
-                       for g, rows in groups.items() if rows)
-        return (f'<div id="cstat"{" data-live" if groups["진행 중"] else ""}>'
-                + (body or '<p class="none">처리 중인 것이 없어요.</p>') + "</div>")
+        bar = " · ".join(f'{g} {len(rows)}건{clear if g == "끝남" else ask if g == "정리할 차례" else ""}' for g, rows in groups.items() if rows)
+        items = "".join(x for rows in groups.values() for x in rows)
+        left = sum(len(rows) for g, rows in groups.items() if g != "끝남")
+        return (f'<div id="cstat" data-n="{left}"{" data-live" if groups["진행 중"] else ""}>'
+                + (f'<div class="putbar">{bar}</div><ul class="cstat">{items}</ul>' if items else "") + "</div>")
 
     async def status(self, request: Request) -> Response:
         if not self._user(request):
@@ -1650,7 +1655,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         return t
 
     def swept_html(self, csrf: str, notice: str = "") -> str:
-        """알림 화면의 '가린 비밀값' 구획. 값은 보이지 않는다."""
+        """알림 화면에서 '비밀값'만 볼 때의 노트별 목록. 값은 보이지 않는다."""
         esc = html.escape
         rows = self.sweep.view()
         if not rows:
@@ -1669,8 +1674,8 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 to = f'<a href="{_q(r["note"])}">{esc(r["note"])}</a>' if r["note"] else "어느 고객사 값인지 몰라 가리기만 했어요"
                 items += (f'<li><span>{esc(r["label"].removeprefix("🔒"))} → {to}'
                           f'{since}</span>{btn}</li>')
-            cards.append(f'<div class="card mkc"><a href="/notes/n/{esc(str(rs[0]["ref"]))}"><b>{esc(rs[0]["title"])}</b></a><ul>{items}</ul></div>')
-        old = (f'<details class="lsec"><summary>이전 것 {len(cards) - 5}건</summary>{"".join(cards[5:])}</details>'
+            cards.append(f'<div class="card mkc"{feed.at(feed.stamp(rs[0]["at"], self.tz))}><a href="/notes/n/{esc(str(rs[0]["ref"]))}"><b>{esc(rs[0]["title"])}</b></a><ul>{items}</ul></div>')
+        old = (f'<details class="lsec tail"><summary>이전 것 {len(cards) - 5}건</summary>{"".join(cards[5:])}</details>'
                if len(cards) > 5 else "")
         return (f'<div id="mkbox" data-n="{len(rows)}" data-csrf="{csrf}">{notice}{"".join(cards[:5])}{old}</div>')
 
@@ -1938,19 +1943,20 @@ COLLECT_JS = r"""'use strict';
 """
 
 
-# 알림 화면의 '확인 대기'와 '넣기 처리' 구획. 처음 한 번 불러오고, 진행 중인 것이 있는 동안만 5초마다 새로 고친다
+# 알림 화면의 '확인 대기'와 '넣기 처리' 줄들(한 목록에 섞이고, 구분 필터는 /notes/push.js). 처음 한 번 불러오고, 진행 중인 것이 있는 동안만 5초마다 새로 고친다
 STATUS_JS = r"""'use strict';
 (function () {
   const $ = id => document.getElementById(id);
   const put = (id, h) => { const b = $(id); if (b) b.outerHTML = h; };
   const get = async u => { const r = await fetch(u, {credentials: 'same-origin'}); if (!r.ok) throw new Error(r.status); return r.text(); };
+  const chip = (f, n) => { const c = document.querySelector('#afilt a[data-f=' + f + '] .n'); if (c) c.textContent = +n || ''; };
+  const lost = (id, why) => { const b = $(id); if (!b) return; delete b.dataset.wait; b.innerHTML = '<p class="flash err"></p>'; b.firstChild.textContent = why; };
   async function load(first) {
     try {
       const was = $('cstat') && 'live' in $('cstat').dataset;
-      put('cstat', await get('/collect/status'));
-      if (first && location.hash === '#put') $('put').scrollIntoView();
+      put('cstat', await get('/collect/status')); chip('put', $('cstat').dataset.n);
       return was;
-    } catch (e) { if (first && $('cstat')) $('cstat').textContent = '처리 상황을 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'; }
+    } catch (e) { if (first) lost('cstat', '넣기 처리 상황을 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'); }
   }
 
   // --- 확인 대기 ---
@@ -1959,10 +1965,10 @@ STATUS_JS = r"""'use strict';
   const editing = () => { const b = $('ckbox'); return b && (b.dataset.busy || b.querySelector('.ed:not([hidden]), .orig:not([hidden])')); };
   function count() {
     const b = $('ckbox'), go = b && b.querySelector('.ckgo');
-    const sum = $('cksum'); if (sum) sum.textContent = b && +b.dataset.n ? b.dataset.n + '건' : '';
+    if (b) chip('check', b.dataset.n);
     if (!go) return;
     const n = picked().length;
-    b.querySelector('.ckbar b').textContent = n + '건';
+    b.querySelector('.ckbar b').textContent = n + '건'; b.querySelector('.ckbar').classList.toggle('has', n > 0);
     go.disabled = !n; go.textContent = n ? n + '건 정리' : '정리';
     boxes().forEach(x => x.closest('.ckc').classList.toggle('on', x.checked));
     b.querySelector('[data-ck=all]').textContent = n && n === boxes().length ? '모두 풀기' : '모두 고르기';
@@ -1978,9 +1984,8 @@ STATUS_JS = r"""'use strict';
       const h = await get('/collect/check');
       if (!first && editing()) return;
       show(h, picked().map(x => x.value));
-      if (first && boxes().length === 1) { boxes()[0].checked = true; count(); }
-      if (first && location.hash === '#check') $('check').scrollIntoView();
-    } catch (e) { if (first && $('ckbox')) $('ckbox').textContent = '확인할 자료를 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'; }
+      if (first && boxes().length === 1 && $('feed').dataset.f === 'check') { boxes()[0].checked = true; count(); }
+    } catch (e) { if (first) lost('ckbox', '확인할 자료를 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.'); }
   }
   async function copy(text) {
     try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* 아래 방법으로 */ }
@@ -2004,7 +2009,7 @@ STATUS_JS = r"""'use strict';
   }
   const fail = why => { const b = $('ckbox'); let p = b.querySelector('.ckerr');
     if (!p) { p = document.createElement('p'); p.className = 'flash err ckerr'; p.setAttribute('role', 'alert'); b.querySelector('.ckbar').before(p); }
-    p.textContent = why; };
+    p.textContent = why; p.scrollIntoView({block: 'center'}); };
   const form = (action, ids) => { const f = new FormData(); f.append('csrf', $('ckbox').dataset.csrf); f.append('action', action); ids.forEach(i => f.append('id', i)); return f; };
   document.addEventListener('change', ev => { if (ev.target.matches('#ckbox .ckc > input')) count(); });
   document.addEventListener('click', async ev => {
@@ -2023,13 +2028,13 @@ STATUS_JS = r"""'use strict';
         try { p.textContent = await get('/collect/check?orig=' + card.dataset.id); } catch (e) { p.textContent = '원문을 불러오지 못했어요.'; } }
     } else if (act === 'drop') {
       const why = await send(form('drop', [card.dataset.id]), picked().map(x => x.value)); if (why) fail(why);
-    } else if (act === 'go') {
-      const on = picked(), ask = $('ckbox').dataset.ask.replace('{n}', on.map(x => x.dataset.no).join(', '));
+    } else if (act === 'go' || act === 'one') {  // 고른 것 모두, 또는 그 카드 하나
+      const on = act === 'one' ? [card.querySelector('input[type=checkbox]')] : picked(), ask = $('ckbox').dataset.ask.replace('{n}', on.map(x => x.dataset.no).join(', '));
       const auto = 'auto' in $('ckbox').dataset;  // 내 Claude가 바로 정리한다
       const ok = auto ? null : copy(ask);  // 누른 순간에 복사해야 브라우저가 허락한다
       if (auto) t.textContent = '맡기는 중…';
-      const why = await send(form('approve', on.map(x => x.value)), []);
-      if (why) { fail(why); return; }
+      const why = await send(form('approve', on.map(x => x.value)), act === 'one' ? picked().map(x => x.value).filter(v => v !== card.dataset.id) : []);
+      if (why) { t.textContent = act === 'one' ? '정리' : t.textContent; fail(why); return; }
       const m = document.querySelector('#ckbox .cpmsg');
       if (auto) ($('ckbox').querySelector('.flash') || $('ckbox')).scrollIntoView({block: 'center'});
       else if (m) { m.textContent = await ok ? '복사해 두었어요.' : '자동으로 복사하지 못했어요. 아래 글을 복사해 주세요.'; m.closest('.asked').scrollIntoView({block: 'nearest'}); }
@@ -2051,14 +2056,14 @@ STATUS_JS = r"""'use strict';
     try {
       const r = await fetch(f.getAttribute('action'), {method: 'POST', body: new FormData(f), credentials: 'same-origin', headers: {'X-Part': '1'}});
       if (!r.ok) throw new Error(r.status);
-      put('cstat', await r.text());
+      put('cstat', await r.text()); chip('put', $('cstat').dataset.n);
     } catch (e) { delete b.dataset.busy; f.querySelectorAll('button').forEach(x => { x.disabled = false; }); }
   }, true);
 
   // --- 가린 비밀값 ---
-  function masked(h) { put('mkbox', h); const s = $('masked'); if (s) s.hidden = !$('mkbox').innerHTML; }
+  function masked(h) { put('mkbox', h); }
   (async () => {
-    try { masked(await get('/collect/swept')); if (location.hash === '#masked') $('masked').scrollIntoView(); } catch (e) { /* 구획을 숨긴 채 둔다 */ }
+    try { masked(await get('/collect/swept')); } catch (e) { /* 알림 줄은 그대로 보인다 */ }
   })();
   document.addEventListener('click', async ev => {
     const t = ev.target.closest('#mkbox [data-mk]');

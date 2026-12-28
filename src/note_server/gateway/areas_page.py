@@ -1,4 +1,5 @@
-"""회원 설정 화면의 '영역' 칸: 영역 나무 보기, 영역 추가·고치기(이름·옮기기·합치기·지우기), 기본 소속, 고객사 소속 지정, 고객사 → 소속 바꾸기, 소속 닫기.
+"""회원 설정 화면의 '영역' 칸: 영역 나무 보기, 영역 추가·고치기(이름·옮기기·합치기·지우기), 기본 소속, 소속 닫기,
+고객사 소속 나무(고객사를 소속 아래로 옮기기·고객사 → 소속 바꾸기).
 
 저장은 POST /notes/areas가 받고 설정 화면(#areas)으로 돌려보낸다. 사람이 하는 일이라 검증된 노트도 바로 바뀐다
 (2026-12-20 사용자 결정: AI가 바꾼 것만 승인을 거친다).
@@ -7,6 +8,7 @@
 from __future__ import annotations
 
 import html
+from pathlib import PurePosixPath
 from urllib.parse import urlencode
 
 from starlette.requests import Request
@@ -55,33 +57,12 @@ def area_forms(vault, sid: str) -> str:
                    '<p class="tiny">AI가 어느 소속인지 모를 때 넣는 회사·단체예요. 이직하면 여기만 새 회사로 바꾸면 돼요.</p></form>')
     else:
         default = ('<div class="card"><h3>기본 소속</h3><p class="tiny">아직 소속(회사·단체)이 없어요. 아래 '
-                   '\'고객사 노트를 소속으로 바꾸기\'나 \'영역 추가\'(종류: 소속)로 먼저 만들면 여기서 고를 수 있어요. '
+                   '\'영역 추가\'(종류: 소속)로 먼저 만들거나, 고객사로 적어 둔 내 회사를 소속으로 바꾸면 여기서 고를 수 있어요. '
                    '그때까지 AI는 영역을 모르는 업무 노트를 \'업무\'(업무 공통)에 넣어요.</p></div>')
-    custs = vault.index.list(folder=CUSTOMERS)
-    cust_block = ""
-    if custs:
-        crow = []
-        for c in custs:
-            a = view.area_of(c["path"]) or ""
-            crow.append(f'<div class="row"><input type="hidden" name="cust" value="{e(c["path"])}">'
-                        f'<span class="cname">{e(c["title"])}</span><select name="carea" aria-label="{e(c["title"])} 영역">'
-                        + "".join(opt(x, a) for x in tree if view.root_of(x["name"]) == "업무") + '</select></div>')
-        cust_block = (f'<form {act}><h3>고객사 소속</h3>{csrf}' + "".join(crow)
-                      + '<div class="row"><button class="pri" name="action" value="customers">저장</button></div>'
-                      '<p class="tiny">고객사를 어느 소속에서 맡는지 정해요. 그 고객사의 프로젝트·서버·일정이 함께 옮겨 가요.</p></form>')
-        conv = (f'<form {act}><h3>고객사 노트를 소속으로 바꾸기</h3>{csrf}<div class="row">'
-                '<select name="customer" aria-label="고객사">'
-                + "".join(f'<option value="{e(c["path"])}">{e(c["title"])}</option>' for c in custs)
-                + '</select><span>→ 상위</span><select name="parent" aria-label="상위 영역">'
-                + "".join(opt(x, "업무") for x in tree if view.root_of(x["name"]) == "업무" and x["state"] == "active")
-                + '</select><button class="gh" name="action" value="convert">바꾸기</button></div>'
-                '<p class="tiny">자기 회사·단체를 고객사로 적어 둔 경우에 써요. 노트가 영역으로 옮겨 가고(번호 그대로), '
-                '그 고객사를 가리키던 노트는 이 소속으로 들어가요.</p></form>')
-        cust_block += conv
     reqs = vault.area_requests.pending()
     req_note = (f'<p class="flash" role="status">AI가 올린 영역 변경 요청 {len(reqs)}건이 <a href="/review">승인 대기</a>에 있어요.</p>'
                 if reqs else "")
-    return req_note + table + default + add + cust_block
+    return req_note + table + default + customer_tree(vault, view, tree, csrf, opt) + add
 
 
 def area_tree(vault, view, tree: list[dict], csrf: str, opt) -> str:
@@ -128,22 +109,80 @@ def area_tree(vault, view, tree: list[dict], csrf: str, opt) -> str:
     return ('<div class="card"><h3>영역 나무</h3>'
             '<p class="tiny">⠿ 손잡이를 끌어 다른 영역 위에 놓으면 그 아래로 옮겨요. 이름 바꾸기·합치기·지우기는 줄 끝 ✎에서 해요.</p>'
             f'<ul class="atree">{"".join(rows)}</ul>'
-            f'<form method="post" action="/notes/areas" id="amove" hidden>{csrf}'
+            f'<form method="post" action="/notes/areas" id="amove" class="tmove" data-src="area" data-dst="target" hidden>{csrf}'
             '<input type="hidden" name="action" value="move"><input type="hidden" name="area">'
             '<input type="hidden" name="target"></form>'
             '<p class="tiny">★ 기본 소속: AI가 영역을 정할 단서가 없는 업무 노트를 여기에 넣고 "영역 추정"으로 알려 줘요. '
             '고객사·프로젝트에 단 영역은 거기 딸린 기록·일정이 따라가요.</p></div>')
 
 
-# 영역 나무 끌어 옮기기. 포인터 이벤트라 마우스·터치 둘 다 된다. 자기 자신·자기 하위·지금 상위에는 놓을 수 없다.
+def customer_tree(vault, view, tree: list[dict], csrf: str, opt) -> str:
+    """고객사 소속 나무: '업무' 아래 영역마다 거기서 맡는 고객사를 매달아 보여 준다. 고객사를 끌어 다른 소속에 놓으면 옮긴다.
+    영역 줄은 놓을 자리일 뿐이고, 영역 자체는 위 영역 나무에서 고친다."""
+    e = html.escape
+    custs = vault.index.list(folder=CUSTOMERS)
+    if not custs:
+        return ""
+    work = [x for x in tree if view.root_of(x["name"]) == "업무"]
+    names = {x["name"] for x in work}
+    linked = view.customer_counts()
+    at: dict[str, list[dict]] = {}
+    for c in sorted(custs, key=lambda c: c["title"]):
+        a = view.area_of(c["path"]) or ""
+        at.setdefault(a if a in names else "", []).append(c)
+
+    def customer(c: dict, area: str, depth: int) -> str:
+        title, path = e(c["title"]), e(c["path"])
+        now = view.area_of(c["path"]) or ""
+        head = f'<form method="post" action="/notes/areas">{csrf}'
+        # 소속이 없으면 첫 칸이 저절로 골라져 이미 정해진 것처럼 보이지 않게 한다.
+        none = "" if area else '<option value="" selected disabled>(소속 고르기)</option>'
+        edit = (f'<details class="aed"><summary>✎ 고치기</summary>{head}<input type="hidden" name="cust" value="{path}">'
+                f'<div class="row"><select name="carea" aria-label="{title} 소속" required>{none}'
+                + "".join(opt(x, area) for x in work)
+                + '</select><button class="pri" name="action" value="customers">여기로 옮기기</button></div></form>'
+                f'{head}<input type="hidden" name="customer" value="{path}">'
+                '<div class="row"><select name="parent" aria-label="상위 영역">'
+                + "".join(opt(x, "업무") for x in work if x["state"] == "active")
+                + '</select><button class="gh" name="action" value="convert">소속으로 바꾸기</button></div>'
+                '<p class="tiny">고객사로 적어 둔 내 회사·단체를 소속으로 바꿔요. 딸린 노트도 그 소속으로 들어가요.</p></form></details>')
+        out = f'<span class="chip">{e(now)}</span>' if now and not area else ""
+        return (f'<li class="an cust" data-id="{path}" data-name="{title}" data-parent="{e(area)}" data-depth="{depth}" '
+                f'style="--d:{depth}"><div class="ar"><span class="grip" title="끌어서 다른 소속 위에 놓으면 옮겨요" '
+                f'aria-hidden="true">⠿</span><span class="anm">{title}</span><span class="chip kind">고객사</span>{out}'
+                f'<span class="acnt">노트 {linked.get(c["title"].lower(), 0)}</span>{edit}</div></li>')
+
+    rows = []
+    for x in work:
+        name, mine = x["name"], at.get(x["name"], [])
+        chips = (('<span class="chip past">지난 소속</span>' if x["state"] == "past" else "")
+                 + ('<span class="chip star" title="기본 소속">★</span>' if x["default"] else ""))
+        rows.append(f'<li class="an{" root" if name in AREA_ROOTS else ""}" data-name="{e(name)}" data-depth="{x["depth"]}" '
+                    f'style="--d:{x["depth"]}"><div class="ar"><span class="grip none" aria-hidden="true"></span>'
+                    f'<b class="anm">{e(name)}</b>{chips}<span class="acnt">고객사 {len(mine)}</span></div></li>')
+        rows += [customer(c, name, x["depth"] + 1) for c in mine]
+    if at.get(""):
+        rows.append('<li class="an root nodrop" data-depth="0" style="--d:0"><div class="ar">'
+                    '<span class="grip none" aria-hidden="true"></span><b class="anm">소속 없음</b>'
+                    f'<span class="acnt">고객사 {len(at[""])}</span></div></li>')
+        rows += [customer(c, "", 1) for c in at[""]]
+    return ('<div class="card"><h3>고객사 소속</h3>'
+            '<p class="tiny">고객사의 ⠿ 손잡이를 끌어 맡는 소속 위에 놓으세요. 딸린 프로젝트·서버·일정도 따라가요.</p>'
+            f'<ul class="atree" id="ctree">{"".join(rows)}</ul>'
+            f'<form method="post" action="/notes/areas" class="tmove" data-src="cust" data-dst="carea" hidden>{csrf}'
+            '<input type="hidden" name="action" value="customers"><input type="hidden" name="cust">'
+            '<input type="hidden" name="carea"></form></div>')
+
+
+# 나무(영역·고객사 소속) 끌어 옮기기. 나무마다 같은 카드의 .tmove 폼으로 보낸다. 고객사 줄에는 놓을 수 없다. 포인터 이벤트라 마우스·터치 둘 다 된다. 자기 자신·자기 하위·지금 상위에는 놓을 수 없다.
 AREAS_JS = r"""
-(() => {
-  const t = document.querySelector('.atree'), f = document.getElementById('amove');
-  if (!t || !f) return;
+document.querySelectorAll('.atree').forEach((t) => {
+  const f = t.parentElement.querySelector('.tmove');
+  if (!f) return;
   let src = null, ghost = null, over = null;
   const rows = () => [...t.querySelectorAll('.an')];
   const bad = (li, s = src) => {
-    if (!li || li === s || li.dataset.name === s.dataset.parent) return true;
+    if (!li || li === s || li.matches('.cust,.nodrop') || li.dataset.name === s.dataset.parent) return true;
     const all = rows(), i = all.indexOf(s), d = +s.dataset.depth;
     for (let k = i + 1; k < all.length && +all[k].dataset.depth > d; k++) if (all[k] === li) return true;
     return false;
@@ -151,7 +190,7 @@ AREAS_JS = r"""
   const clear = () => { if (over) over.classList.remove('over', 'bad'); over = null; };
   const move = (e) => {
     ghost.style.left = (e.clientX + 14) + 'px'; ghost.style.top = (e.clientY + 10) + 'px';
-    const el = document.elementFromPoint(e.clientX, e.clientY), li = el && el.closest('.atree .an');
+    const el = document.elementFromPoint(e.clientX, e.clientY), hit = el && el.closest('.atree .an'), li = hit && t.contains(hit) ? hit : null;
     if (li !== over) { clear(); over = li; if (li && li !== src) li.classList.add(bad(li) ? 'bad' : 'over'); }
   };
   const end = (ok) => {
@@ -159,7 +198,7 @@ AREAS_JS = r"""
     const s = src, target = over; ghost.remove(); s.classList.remove('drag'); clear(); src = null;
     document.body.classList.remove('adragging');
     if (ok && target && !bad(target, s)) {
-      f.elements.area.value = s.dataset.name; f.elements.target.value = target.dataset.name; f.submit();
+      f.elements[f.dataset.src].value = s.dataset.id || s.dataset.name; f.elements[f.dataset.dst].value = target.dataset.name; f.submit();
     }
   };
   t.addEventListener('pointerdown', (e) => {
@@ -173,7 +212,7 @@ AREAS_JS = r"""
   t.addEventListener('pointerup', () => end(true));
   t.addEventListener('pointercancel', () => end(false));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') end(false); });
-})();
+});
 """
 
 
@@ -215,10 +254,15 @@ class AreasPage:
                 return "기본 소속: 정하지 않음(업무 공통)"
             return "기본 소속: " + vault.set_default_area(str(form.get("area", "")))
         if action == "customers":
-            n = 0
-            for path, area in zip(form.getlist("cust"), form.getlist("carea")):
+            n, r = 0, None
+            pairs = list(zip(form.getlist("cust"), form.getlist("carea")))
+            for path, area in pairs:
+                if not str(area).strip():
+                    raise ValueError("옮길 소속을 골라 주세요.")
                 r = vault.set_note_area(who, str(path), str(area))
                 n += bool(r["changed"])
+            if r and len(pairs) == 1:
+                return f"고객사 소속: {PurePosixPath(r['path']).stem} → {r['area']}"
             return f"고객사 소속 저장({n}곳 바뀜)"
         if action == "convert":
             r = vault.convert_to_area(who, str(form.get("customer", "")), str(form.get("parent", "")))
