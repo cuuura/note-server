@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -114,7 +115,7 @@ def test_alerts_page_and_push_endpoints(vault, full, tmp_path):
     store.record("main", key="due|y", kind="due", title="⏳ 기한 오늘까지", body="B사 견적",
                  url="/schedule?view=day", task="50-schedule/B사 견적.md", status="none")
     page = c.get("/alerts").text
-    assert "지금 알림 2건" in page and "2회" in page and "이 기기에서 알림 받기" in page
+    assert "안 읽은 알림 2건" in page and "2회" in page and "이 기기에서 알림 받기" in page
     assert 'class="badge">2<' in page  # 알림 배지
     csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
     aid = re.search(r'name="id" value="(\d+)"', page).group(1)
@@ -142,6 +143,31 @@ def test_alerts_page_and_push_endpoints(vault, full, tmp_path):
     sid = store.subs("main", "me")[0].id
     c.post("/alerts", data={"csrf": csrf, "action": "unsub", "sub": str(sid)})
     assert store.subs("main") == []
+
+
+def test_alerts_one_list_newest_first(vault, tmp_path):
+    """구분을 나누지 않고 최근 것부터. 구분은 필터로 고르고, 버튼을 눌러 돌아와도 남는다."""
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/alerts"})
+    store, now = PushStore(tmp_path / "push.sqlite3"), time.time()
+    def add(title, kind, age, key="k"):
+        return store.record("main", key=key, kind=kind, title=title, body="x", status="sent", now=now - age)
+    add("오래된 안 읽은 일정", "due", 5 * 86400)
+    store.mark_read("main", alert_id=add("읽은 일정", "start", 3600))
+    add("새 기기", "login", 7200, "me|dev|d")
+    add("비밀값 가림", "swept", 60)
+    page = c.get("/alerts").text
+    feed = page[page.index('id="feed"'):]
+    at = [feed.index(t) for t in ("비밀값 가림", "읽은 일정", "새 기기", "오래된 안 읽은 일정")]
+    assert at == sorted(at) and 'data-f="all"' in feed[:60]
+    orders = [int(x) for x in re.findall(r'style="order:(-\d+)"', feed)]
+    assert len(orders) == 4 and orders == sorted(orders)
+    assert re.findall(r'class="card alert[^"]*" data-c="(\w+)"', feed) == ["secret", "schedule", "account", "schedule"]
+    assert 'id="feed" data-f="account"' in c.get("/alerts?f=account").text
+    assert 'id="feed" data-f="all"' in c.get('/alerts?f="><b>').text
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    r = c.post("/alerts?f=schedule", data={"csrf": csrf, "action": "read_all"}, follow_redirects=False)
+    assert r.headers["location"].startswith("/alerts?f=schedule&ok=")
 
 
 def test_manifest_and_sw(vault, tmp_path):

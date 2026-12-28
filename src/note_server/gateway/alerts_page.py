@@ -1,8 +1,9 @@
 """알림함 (/alerts)과 웹 푸시 창구(/push/*). 사람만 쓴다(검토자 로그인, 승인·일정과 같은 계정).
 
+- 한 목록: 아래 네 가지를 나누지 않고 최근 것부터 한 줄로 보이고, 위의 버튼으로 하나만 골라 본다(?f=, core/feed.py).
 - 확인 대기: 넣은 자료의 1차 정리를 훑어보고 '정리'를 누르는 곳(수집 컨테이너의 /collect/check). 누르기 전에는 외부 AI가 못 본다.
 - 넣기 처리: 새로 넣기로 넣은 것의 처리 상황(수집 컨테이너의 /collect/status를 불러온다). 취소·다시 시도·목록 지우기.
-- 알림함: 알림 서비스가 보낸(또는 조용한 시간에 쌓아 둔) 알림. 지금 알림 / 놓친 알림 / 이전 기록.
+- 알림함: 알림 서비스가 보낸(또는 조용한 시간에 쌓아 둔) 알림. 안 읽은 것은 모두, 읽은 것은 최근 50건.
   같은 일정의 알림은 한 줄로 접고 "N회"로 보인다. 행마다 완료·1시간 뒤·내일 아침·확인·열기.
 - 이 기기에서 알림 받기: 브라우저 푸시 구독을 등록한다(아이폰은 홈 화면에 추가한 웹앱에서만).
 - 등록한 기기 목록·해제·시험 알림, 조용한 시간 설정.
@@ -16,7 +17,6 @@ import html
 import json
 import re
 import time
-from datetime import datetime
 from urllib.parse import quote, urlencode
 
 from starlette.concurrency import run_in_threadpool
@@ -24,13 +24,19 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from ..core.errors import NoteError
+from ..core.feed import at, when
 from ..core.vault import Agent
 from ..push import PushStore, quiet_window, send_test_message, snooze_until
 from .accounts import device_label
 from .review import COOKIE, ReviewApp, _csrf
 
-NOW_HOURS = 24  # 이보다 오래된 안 읽은 알림은 '놓친 알림'
+FILTERS = {"all": "전체", "schedule": "일정", "check": "확인 대기", "put": "넣기 처리", "secret": "비밀값", "account": "로그인·관리"}
 STATUS_KO = {"held": "조용한 시간", "held_sent": "조용한 시간", "none": "받을 기기 없음", "failed": "보내기 실패"}
+
+
+def _kind(a: dict) -> str:
+    """알림의 구분(FILTERS)."""
+    return "account" if a["kind"] == "login" else "secret" if a["kind"] in ("swept", "share") else "schedule"
 
 
 def _code_ko(code: int) -> str:
@@ -46,14 +52,6 @@ def _code_ko(code: int) -> str:
     return f"실패({code})"
 
 
-def _when(ts: float, now: float, tz=None) -> str:
-    d = datetime.fromtimestamp(ts, tz)
-    n = datetime.fromtimestamp(now, tz)
-    if d.date() == n.date():
-        return d.strftime("%H:%M")
-    return f"{d.month}/{d.day} {d.strftime('%H:%M')}"
-
-
 class AlertsPage:
     def __init__(self, review: ReviewApp, store: PushStore):
         self.r = review
@@ -66,11 +64,11 @@ class AlertsPage:
 
     # --- 알림함 ---
     def _group(self, rows: list[dict]) -> list[tuple[dict, int]]:
-        """같은 일정(일정이 없으면 같은 알림)은 한 줄로. 가장 최근 것을 보인다."""
-        seen: dict[str, list] = {}
+        """같은 일정(일정이 없으면 같은 알림)은 읽은 것과 안 읽은 것 한 줄씩으로. 가장 최근 것을 보인다."""
+        seen: dict[tuple, list] = {}
         out = []
         for a in rows:
-            k = a["task"] or f"#{a['id']}"
+            k = (a["task"] or f"#{a['id']}", a["read_at"] is None)
             if k in seen:
                 seen[k][1] += 1
                 continue
@@ -84,31 +82,40 @@ class AlertsPage:
         d = snooze_until("tomorrow", now, rest=self.vault.rest_days(task, now.date())).date()
         return "내일 아침" if (d - now.date()).days == 1 else f"{'월화수목금토일'[d.weekday()]}요일 아침"
 
-    def _row(self, a: dict, n: int, csrf: str, now: float, *, unread: bool) -> str:
+    def _row(self, a: dict, n: int, csrf: str, now: float) -> str:
+        unread, c = a["read_at"] is None, _kind(a)
         st = STATUS_KO.get(a["status"])
         pills = (f'<span class="pill">{n}회</span>' if n > 1 else "") + (f'<span class="pill hold">{st}</span>' if st else "")
         body = html.escape(a["body"]).replace("\n", "<br>")
         hid = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{a["id"]}">'
         btns = ""
-        if unread:
+        if unread and c == "account":
+            if a["key"].split("|")[1] == "member":  # 관리자에게 온 가입 신청·삭제 예정·서버 멈춤, 용량 알림
+                btns = ('<button class="pri" name="action" value="open">열기</button>'
+                        '<button class="gh" name="action" value="read">확인</button>')
+            else:
+                btns = ('<button class="pri" name="action" value="read">내가 했어요</button>'
+                        '<button class="gh" name="action" value="notme">내가 아니에요</button>')
+        elif unread:
             if a["task"]:
                 btns += ('<button class="pri" name="action" value="done">완료</button>'
                          '<button class="gh" name="action" value="snooze60">1시간 뒤</button>'
                          '<button class="gh" name="action" value="snooze_tomorrow">'
                          f'{self._morning(a["task"])}</button>')
             btns += '<button class="gh" name="action" value="read">확인</button>'
-        btns += '<button class="gh" name="action" value="open">열기</button>'
-        return (f'<div class="card alert{" unread" if unread else ""}"><div class="row"><b>{html.escape(a["title"])}</b>'
-                f'<span class="pills">{pills}<span class="tiny">{_when(a["created"], now, self.tz)}</span></span></div>'
+        if c != "account" or not unread and a["url"] != "/alerts":
+            btns += '<button class="gh" name="action" value="open">열기</button>'
+        return (f'<div class="card alert{" unread" if unread else ""}" data-c="{c}"{at(a["created"])}><div class="row"><b>{html.escape(a["title"])}</b>'
+                f'<span class="pills">{pills}<span class="tiny">{FILTERS[c]} · {when(a["created"], now, self.tz)}</span></span></div>'
                 f'<div class="sm">{body}</div>'
-                f'<form method="post" action="/alerts" class="acts">{hid}{btns}</form></div>')
+                + (f'<form method="post" action="/alerts" class="acts">{hid}{btns}</form>' if btns else "") + '</div>')
 
     def _devices(self, user, csrf: str, now: float) -> str:
         mine = self.store.subs(self.space(user), user.username)
         rows = "".join(
             f'<div class="card dev" data-endpoint="{html.escape(s.endpoint)}"><div class="row"><b>{html.escape(s.label or "기기")}</b>'
-            f'<span class="tiny">등록 {_when(s.created, now, self.tz)}'
-            + (f" · 마지막 전달 {_when(s.last_ok, now, self.tz)}" if s.last_ok else "") + '</span></div>'
+            f'<span class="tiny">등록 {when(s.created, now, self.tz)}'
+            + (f" · 마지막 전달 {when(s.last_ok, now, self.tz)}" if s.last_ok else "") + '</span></div>'
             f'<form method="post" action="/alerts" class="acts"><input type="hidden" name="csrf" value="{csrf}">'
             f'<input type="hidden" name="sub" value="{s.id}"><button class="gh" name="action" value="unsub">해제</button>'
             '</form></div>' for s in mine)
@@ -136,25 +143,6 @@ class AlertsPage:
                 '<button class="gh" name="action" value="quiet">저장</button></div>'
                 '<p class="tiny">이 시간에는 알림을 보내지 않고 알림함에만 쌓아 두었다가, 끝나면 한 번에 묶어 보내요.</p></form>')
 
-    def _logins(self, rows: list[dict], csrf: str, now: float) -> str:
-        """안 읽은 로그인 알림(새 기기·새 AI 앱). 맨 위에 보인다."""
-        if not rows:
-            return ""
-        def btns(a: dict) -> str:
-            if a["key"].split("|")[1] == "member":  # 관리자에게 온 가입 신청·삭제 예정·서버 멈춤
-                return ('<button class="pri" name="action" value="open">열기</button>'
-                        '<button class="gh" name="action" value="read">확인</button>')
-            return ('<button class="pri" name="action" value="read">내가 했어요</button>'
-                    '<button class="gh" name="action" value="notme">내가 아니에요</button>')
-
-        cards = "".join(
-            f'<div class="card alert unread"><div class="row"><b>{html.escape(a["title"])}</b>'
-            f'<span class="pills"><span class="tiny">{_when(a["created"], now, self.tz)}</span></span></div>'
-            f'<div class="sm">{html.escape(a["body"])}</div>'
-            f'<form method="post" action="/alerts" class="acts"><input type="hidden" name="csrf" value="{csrf}">'
-            f'<input type="hidden" name="id" value="{a["id"]}">{btns(a)}</form></div>' for a in rows)
-        return f'<section class="ablk" id="logins"><h2>로그인·관리 알림</h2>{cards}</section>'
-
     def _not_me(self, user, a: dict, sid: str) -> tuple[str, str]:
         """'내가 아니에요': 그 기기나 AI 앱을 바로 끊고 비밀번호 바꾸기로 보낸다."""
         _, kind, key = a["key"].split("|", 2)
@@ -180,6 +168,7 @@ class AlertsPage:
         csrf = _csrf(sid)
         space = self.space(user)
         q = request.query_params
+        f = q.get("f") if q.get("f") in FILTERS else "all"
         notice = ""
         if request.method == "POST":
             form = await request.form()
@@ -191,7 +180,7 @@ class AlertsPage:
                 if go:
                     return RedirectResponse(go, status_code=303)
                 if not msg.startswith("!"):
-                    return RedirectResponse(f"/alerts?ok={quote(msg)}", status_code=303)
+                    return RedirectResponse(f"/alerts?{'' if f == 'all' else f'f={f}&'}ok={quote(msg)}", status_code=303)
                 notice = f'<p class="flash err">{html.escape(msg[1:])}</p>'
         elif q.get("ok"):
             notice = f'<p class="flash">✓ {html.escape(q["ok"][:200])}</p>'
@@ -200,40 +189,33 @@ class AlertsPage:
         self.vault = self.r.vault_for(user)
         self.tz = self.vault.tz
         every = self.store.alerts(space, username=user.username)
-        logins = [a for a in every if a["kind"] == "login" and a["read_at"] is None]
-        rows = [a for a in every if a["kind"] != "login"]
-        unread = [a for a in rows if a["read_at"] is None]
-        fresh = [a for a in unread if a["status"] not in ("held", "held_sent") and now - a["created"] < NOW_HOURS * 3600]
-        missed = [a for a in unread if a not in fresh]
-        old = [a for a in rows if a["read_at"] is not None][:50]
-
-        def sec(title: str, items: list[dict], *, unread_: bool, empty: str = "") -> str:
-            if not items:
-                return f'<h3 class="sec">{title}</h3><p class="none">{empty}</p>' if empty else ""
-            g = self._group(items)
-            return f'<h3 class="sec">{title} {len(items)}건</h3>' + "".join(
-                self._row(a, n, csrf, now, unread=unread_) for a, n in g)
+        unread = [a for a in every if a["read_at"] is None]
+        old = [a for a in every if a["read_at"] is not None][:50]
+        shown = sorted(unread + old, key=lambda a: a["created"], reverse=True)
+        rows = "".join(self._row(a, n, csrf, now) for a, n in self._group(shown))
+        count = {k: sum(_kind(a) == k for a in unread) for k in FILTERS}
+        chips = "".join(
+            f'<a href="/alerts{"" if k == "all" else f"?f={k}"}" data-f="{k}"{" class=on" if k == f else ""}>{label}'
+            f'<span class="n">{count[k] or ""}</span></a>' for k, label in FILTERS.items())
 
         snoozed = self.store.pending_snoozes(space)
         snz = ""
         if snoozed:
-            snz = '<h3 class="sec">미뤄 둔 알림</h3>' + "".join(
+            snz = f'<details class="lsec asec"><summary>미뤄 둔 알림 {len(snoozed)}건</summary>' + "".join(
                 f'<div class="card"><div class="row"><b>{html.escape(s["title"])}</b>'
-                f'<span class="tiny">{_when(s["until"], now, self.tz)}에 다시</span></div></div>' for s in snoozed)
+                f'<span class="tiny">{when(s["until"], now, self.tz)}에 다시</span></div></div>' for s in snoozed) + '</details>'
         readall = (f'<form method="post" action="/alerts"><input type="hidden" name="csrf" value="{csrf}">'
-                   '<button class="gh" name="action" value="read_all">모두 확인</button></form>') if unread or logins else ""
-        head = (f'<div class="shead"><div class="st"><h1>알림</h1><span class="sum">안 읽은 알림 {len(unread) + len(logins)}건</span>'
-                f'</div>{readall}</div>')
-        main = (f'<div class="inner alerts">{head}{notice}'
-                + self._logins(logins, csrf, now)
-                + '<section class="ablk" id="check"><h2>확인 대기<span id="cksum"></span></h2><div id="ckbox"><p class="none">불러오는 중…</p></div></section>'
-                + '<section class="ablk" id="masked" hidden><h2>가린 비밀값</h2><div id="mkbox"></div></section>'
-                # 수집 컨테이너(/collect)가 그 공간의 처리 상황을 HTML 조각으로 준다
-                + '<section class="ablk" id="put"><h2>넣기 처리</h2><div id="cstat"><p class="none">불러오는 중…</p></div></section>'
-                + '<section class="ablk"><h2>일정 알림</h2>'
-                + sec("지금 알림", fresh, unread_=True, empty="새 알림이 없어요.")
-                + sec("놓친 알림", missed, unread_=True) + snz + sec("이전 기록", old, unread_=False) + '</section>'
-                + '<section class="ablk"><h2>기기와 설정</h2>'
+                   '<button class="gh" name="action" value="read_all">모두 확인</button></form>') if unread else ""
+        head = (f'<div class="shead"><div class="st"><h1>알림</h1><span class="sum">안 읽은 알림 {len(unread)}건</span>'
+                f'</div><div class="hbtn">{readall}<a class="gh" href="#aset">알림 설정</a></div></div>')
+        main = (f'<div class="inner alerts">{head}{notice}<nav class="chips" id="afilt" aria-label="알림 구분">{chips}</nav>'
+                f'<div class="feed" id="feed" data-f="{f}">{rows}'
+                # 아래 셋은 수집 컨테이너(/collect)가 HTML 조각으로 준다. 줄마다 시각이 있어 위의 알림과 섞인다
+                '<section id="check" data-c="check"><div id="ckbox" data-wait></div></section>'
+                '<section id="put" data-c="put"><div id="cstat" data-wait></div></section>'
+                '<section id="masked" data-c="secret"><div id="mkbox"></div></section></div>'
+                '<p class="none" id="feedno" hidden></p>'
+                '<section class="ablk" id="aset"><h2>기기와 설정</h2>' + snz
                 + '<details class="lsec asec"' + ("" if self.store.subs(space, user.username) else " open")
                 + '><summary>알림 받을 기기</summary>' + self._devices(user, csrf, now) + '</details>'
                 + '<details class="lsec asec"><summary>알림 설정</summary>' + self._quiet(user, csrf) + '</details></section>'
