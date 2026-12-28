@@ -102,6 +102,13 @@ GRAPH_DEFAULT = frozenset({"log", "task", "missing", "orphan"})
 def _tucked(it: dict) -> bool:
     """목록·트리·그래프에서는 숨기고, 폴더 화면의 '정리된 노트 보기'로만 보는 노트."""
     return tucked(it["path"], it.get("status"))
+
+
+def _in_tree(it: dict, current: str) -> bool:
+    """왼쪽 목록에 보일 노트. 지난 내용은 지금 보는 것이면 보이고, 정리된 수집함 노트는 열어 두어도 보이지 않는다(아직 남은 것처럼 보여서)."""
+    return not _tucked(it) or it["path"] == current and not current.startswith(INBOX + "/")
+
+
 KIND_KO = {**TYPE_KO, "task": "일정", "inbox": "수집함", "meta": "관리 노트"}
 # 노트 목록 '고객사·프로젝트로 묶기'에서 '지정 안 됨'에 넣을 종류. 허브·개념·사람·참고 자료·영역처럼
 # 고객사·프로젝트보다 위에 있어 소속될 필요가 없는 노트(일정 포함)는 빈 칸이어도 넣지 않는다(2026-12-21 사용자 요청).
@@ -2234,7 +2241,7 @@ class Viewer:
 
     def _folders(self, vault, current: str, folder: str) -> str:
         """폴더 트리(업무). 지금 보는 노트(또는 폴더)가 든 폴더만 펼친다."""
-        items = [it for it in self._in_mode(vault, "work", vault.index.list()) if not _tucked(it) or it["path"] == current]
+        items = [it for it in self._in_mode(vault, "work", vault.index.list()) if _in_tree(it, current)]
         root: dict = {}
         for it in items:
             parts = it["path"].split("/")
@@ -2285,7 +2292,7 @@ class Viewer:
 
     def _personal_groupings(self, vault, current: str) -> list[tuple[str, str, str]]:
         """개인 노트를 묶는 기준: 날짜(달), 종류(다섯 가지), 주제(묶음 노트나 영역), 사람."""
-        rows = [r for r in self._in_mode(vault, "personal", vault.index.link_rows()) if not _tucked(r) or r["path"] == current]
+        rows = [r for r in self._in_mode(vault, "personal", vault.index.link_rows()) if _in_tree(r, current)]
         view = vault.areas()
         months: dict[str, list[dict]] = {}
         kinds: dict[str, list[dict]] = {}
@@ -2324,7 +2331,7 @@ class Viewer:
 
     def _groupings(self, vault, current: str) -> list[tuple[str, str, str]]:
         """업무 노트를 폴더 말고 다른 기준으로 묶은 목록: 종류(type), 고객사, 프로젝트."""
-        rows = [r for r in self._in_mode(vault, "work", vault.index.link_rows()) if not _tucked(r) or r["path"] == current]
+        rows = [r for r in self._in_mode(vault, "work", vault.index.link_rows()) if _in_tree(r, current)]
 
         order = {k: i for i, k in enumerate(KIND_KO)}
         by_type: dict[str, list[dict]] = {}

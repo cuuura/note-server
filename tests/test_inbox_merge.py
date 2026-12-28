@@ -198,3 +198,47 @@ def test_create_is_done_not_merged(vault):
     rel = _put(vault, "새 자료")
     _draft(vault, source="[[새 자료]]")
     assert _props(vault, rel)["status"] == "done"
+
+
+def test_source_number_or_bare_name_is_linked(vault):
+    """AI가 출처를 링크가 아니라 번호나 이름만으로 줘도 정리됨이 된다."""
+    for i, form in enumerate(("#{n}", "[[#{n}]]", "{t}", "00-inbox/{t}.md", "[[00-inbox/{t}]]")):
+        name = f"자료 {i}"
+        rel = _put(vault, name)
+        r = _draft(vault, f"절차 {i}", source=form.format(n=_props(vault, rel)["number"], t=name))
+        assert (_props(vault, rel)["status"], _props(vault, r["path"])["source"]) == ("done", f"[[{name}]]"), form
+    a, b, c = _put(vault, "하나"), _put(vault, "둘"), _put(vault, "셋")
+    r = _draft(vault, "여럿", source=f"#{_props(vault, a)['number']}, #{_props(vault, b)['number']}")
+    assert _props(vault, r["path"])["source"] == ["[[하나]]", "[[둘]]"]
+    assert {_props(vault, x)["status"] for x in (a, b)} == {"done"}
+    vault.set_properties(AI, path=r["path"], base_hash=r["version"], properties={"source": ["[[하나]]", f"#{_props(vault, c)['number']}"]})
+    assert _props(vault, c)["status"] in ("done", "merged") and _props(vault, r["path"])["source"] == ["[[하나]]", "[[셋]]"]
+
+
+def test_source_that_is_not_a_ready_inbox_note_is_kept(vault):
+    rel = _put(vault, "확인 전", status="check")
+    for i, src in enumerate(("회의 메모", "[[없는 노트]]", "#9999", "확인 전", ["회의 메모", "[[없는 노트]]"])):
+        r = _draft(vault, f"그대로 {i}", source=src)
+        assert _props(vault, r["path"])["source"] == src
+    assert _props(vault, rel)["status"] == "check"
+
+
+def test_proposal_source_number_waits(vault, full):
+    path, _ = _verified(vault, full)
+    rel = _put(vault, "제안 자료")
+    vault.propose_edit(AI, note=path, base_hash=vault.read(path)["version"], reason="출처 추가",
+                       properties={"source": f"#{_props(vault, rel)['number']}"})
+    assert _props(vault, rel)["status"] == "proposed"
+
+
+def test_open_tidied_note_is_not_in_tree(vault, tmp_path):
+    from note_server.gateway.links import note_url
+
+    rel = _put(vault, "보던 자료")
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW})
+    tree = '<summary><span>수집함</span>'
+    assert tree in c.get(note_url(vault, rel)).text
+    _draft(vault, source="[[보던 자료]]")
+    page = c.get(note_url(vault, rel)).text
+    assert "VPN 주소가 바뀜" in page and tree not in page

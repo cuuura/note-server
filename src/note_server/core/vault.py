@@ -1847,6 +1847,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
         reserved = sorted(set(props) & SERVER_PROPS)
         if reserved:
             raise NoteError("reserved_property", f"서버가 정하는 속성입니다: {', '.join(reserved)}", fix="빼고 다시 보내세요.")
+        if props.get("source"):
+            props["source"] = self._source_links(props["source"])
         now = self._now()
         filled: dict[str, Any] = {}
 
@@ -2016,6 +2018,32 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             if name not in out:
                 out.append(name)
         return out
+
+    def _source_links(self, value: Any) -> Any:
+        """출처로 준 노트 번호("#97")와 대괄호 없는 수집함 노트 이름·경로를 노트 링크로 바꾼다. 링크가 아니면 수집함 노트가
+        정리됨으로 바뀌지 않는다. 노트를 가리키지 않는 글("회의 메모")과 아직 열리지 않은 수집함 노트는 그대로 둔다."""
+        def one(x: Any) -> list[Any]:
+            if not isinstance(x, str):
+                return [x]
+            if re.fullmatch(r"\s*(?:\[\[)?#\d+(?:\]\])?(?:[\s,]+(?:\[\[)?#\d+(?:\]\])?)+\s*", x):  # "#97, #98"
+                return [y for n in re.findall(r"#\d+", x) for y in one(n)]
+            ref = x.strip()
+            if ref.startswith("[[") and ref.endswith("]]"):
+                ref = ref[2:-2].strip()
+            if "[[" in ref or self.index.path_of(ref) and x.strip().startswith("[["):
+                return [x]
+            no = number_ref(ref)
+            if no is not None:
+                found = self.index.by_number(no)
+                rel = found[0] if len(found) == 1 else None
+            else:
+                rel = self.index.path_of(ref.removeprefix(INBOX + "/").removesuffix(".md"))
+                if rel and not rel.startswith(INBOX + "/"):
+                    rel = None
+            return [f"[[{PurePosixPath(rel).stem.strip()}]]"] if rel and not self._unchecked(rel) else [x]
+
+        out = [y for x in (value if isinstance(value, list) else [value]) for y in one(x)]
+        return out if isinstance(value, list) or len(out) > 1 else out[0]
 
     def _tokens(self, name: str) -> dict[str, str]:
         """수집함 노트의 가린 자리(<IP-1> 등) → 그 자리가 가리키는 비밀 노트."""
@@ -2255,8 +2283,10 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             if outs:
                 n.properties["notes"] = outs
             n.properties["status"] = "merged" if merged else "done"
-            self._write(rel, full, n.render(), Agent("note-server", "full"),
-                        f"수집함 {'병합됨' if merged else '처리됨'}: {rel}")
+            text = n.render()
+            if full.read_bytes() != text.encode("utf-8"):  # 이미 정리된 출처를 다시 보내면 바뀐 것이 없어 커밋이 실패한다
+                self._write(rel, full, text, Agent("note-server", "full"),
+                            f"수집함 {'병합됨' if merged else '처리됨'}: {rel}")
             number = self._number_of(full)
             log = self.reviews.load(number, rel)
             if pending(log):
@@ -2405,6 +2435,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
                 raise NoteError("forbidden", "영역 노트는 AI가 직접 고칠 수 없습니다.",
                                 fix="request_area_changes로 바꿀 것을 요청하세요(사용자가 승인 화면에서 반영).")
             properties = dict(properties)
+            if properties.get("source"):
+                properties["source"] = self._source_links(properties["source"])
             for key in ("area", "parent"):
                 if properties.get(key) not in (None, "", []):
                     name = self._resolve_area(properties[key])
@@ -3137,6 +3169,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
                 properties.get("replaced_by") or n.properties.get("replaced_by")
             ):
                 raise NoteError("missing_property", "outdated로 바꿀 때는 replaced_by에 대체 노트 링크를 넣으세요.")
+            if properties.get("source"):
+                properties["source"] = self._source_links(properties["source"])
             for k, v in properties.items():
                 if v is None:
                     n.properties.pop(k, None)
