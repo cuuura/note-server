@@ -2854,12 +2854,14 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
     def postpone_day(self, path: str, *, due: date_type | None, start: date_type | None, days: int) -> date_type:
         """그만큼 미루면 옮겨 갈 날(기한, 없으면 시작 날짜)."""
         today = self._now().date()
-        base = max(due or start, today)
-        return postponed_to(due=due, start=start, today=today, days=days,
-                            holidays=self.rest_days(path, base + timedelta(days=days)))
+        since = max(due or start, today)  # 옮겨 갈 날은 늘 이날 뒤다
+        rest = self.rest_days(path, since)
+        if rest is not None and days > 31:
+            rest = {**rest, **self.rest_days(path, since + timedelta(days=days - 7))}
+        return postponed_to(due=due, start=start, today=today, days=days, holidays=rest)
 
     def postpone_task(self, agent: Agent, *, task: str, days: int, memo: str = "", via: str = "") -> dict[str, Any]:
-        """일정을 미룬다. 기준(기한, 없으면 시작)이 이미 지났으면 오늘부터 센다. 업무는 쉬는 날을 피해 다음 근무일로.
+        """일정을 미룬다. 누른 날이 아니라 원래 기한(없으면 시작)에서 센다. 업무는 쉬는 날을 피해 다음 근무일로.
         시작·끝·기한을 같은 만큼 옮기고 시각은 그대로 둔다."""
         if not 1 <= days <= 366:
             raise NoteError("bad_request", "미룰 날 수는 1~366입니다.")

@@ -81,12 +81,15 @@ def postponed_count(log: str) -> int:
 
 def postponed_to(*, due: date | None, start: date | None, today: date, days: int,
                  holidays: Container[date] | None = None) -> date:
-    """미룬 뒤의 날. 기준(기한, 없으면 시작)이 이미 지났으면 오늘부터 센다.
+    """미룬 뒤의 날. 누른 날이 아니라 기준(기한, 없으면 시작)에서 센다(2026-12-28 사용자 확인).
+    오래 지나서 그렇게 세어도 오늘 뒤가 아니면, 주 단위는 같은 요일로 더 넘기고 나머지는 오늘부터 센다.
     holidays를 주면(업무) 쉬는 날에 걸릴 때 다음 근무일로 옮긴다. 개인 일정은 None을 준다."""
     anchor = due or start
-    to = max(anchor, today) + timedelta(days=days)
+    to = anchor + timedelta(days=days)
+    if to <= today:
+        to = to + timedelta(days=((today - to).days // 7 + 1) * 7) if days % 7 == 0 else today + timedelta(days=days)
     if holidays is None or not is_off(to, holidays):
         return to
-    if not due and anchor >= today and anchor.weekday() >= 5 and days % 7 == 0:
+    if not due and anchor.weekday() >= 5 and days % 7 == 0:
         return to  # 일부러 주말로 잡은 작업은 다음 주말로
     return next_workday(to, holidays)
