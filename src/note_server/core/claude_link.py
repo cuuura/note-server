@@ -30,6 +30,10 @@ routine-fire-payload 블록에 정리할 수집함 노트 번호가 적혀 있�
 5. 나에게 묻지 말고 끝까지 해. 확실하지 않은 것은 unsure로 남겨.
 6. 끝나면 만들거나 고친 것을 번호와 함께 짧게 적어 줘."""
 
+# 연결하지 않았거나 실행하지 못했을 때 사람이 AI 앱에 붙여 넣는 글
+ASK = ("NeuroNote 수집함의 {n} 노트를 정리해 줘. get_guidelines와 get_guidelines(type=\"inbox\")를 먼저 읽고, 각 노트의 '확인한 내용'에 적힌 "
+       "제목·종류·프로젝트·할 일·지시를 따라 노트와 일정 초안을 만들어 줘. 끝나면 만든 것을 번호와 함께 짧게 알려 줘.")
+
 _URL = re.compile(r"https://api\.anthropic\.com/v1/claude_code/routines/(trig_[A-Za-z0-9]{8,64})/fire(?![\w/])")
 _TOKEN = re.compile(r"sk-ant-oat\d\d-[A-Za-z0-9_-]{20,300}")
 _SESSION = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]{1,100}")
