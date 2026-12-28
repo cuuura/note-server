@@ -1722,7 +1722,7 @@ padding:8px 12px 3px!important;position:sticky;top:-4px;background:var(--card)}.
 .sched-set .card{margin:0 0 16px;padding:16px 18px;box-shadow:none}.sched-set h3{margin:0 0 10px}.sched-set .row{justify-content:flex-start;gap:8px}
 .sched-set select,.sched-set input:not([type=checkbox]):not([type=color]):not([type=hidden]):not([type=file]){height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--card);color:inherit;font:inherit;box-sizing:border-box}
 #areas .row{flex-wrap:wrap;align-items:center}#areas .row input[name=name]{flex:1 1 220px;min-width:0}
-#areas .cname{min-width:120px;font-weight:600}#areas td.n{text-align:right}
+#areas td.n{text-align:right}
 .atree{list-style:none;margin:6px 0 10px;padding:0}.atree .an{margin:0;padding-left:calc(var(--d) * 22px)}
 .atree .ar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 8px;border-radius:8px;border:1px solid transparent}
 .atree .an.over>.ar{border-color:var(--acc);background:var(--soft)}.atree .an.bad>.ar{border-color:#c2410c55;opacity:.6}
@@ -1738,6 +1738,8 @@ padding:8px 12px 3px!important;position:sticky;top:-4px;background:var(--card)}.
 .aghost{position:fixed;z-index:99;pointer-events:none;background:var(--card);border:1px solid var(--acc);border-radius:8px;
 padding:4px 10px;font-weight:600;box-shadow:0 6px 20px #0003}body.adragging{user-select:none;cursor:grabbing}
 .atree .an.root>.ar{background:var(--soft)}
+#ctree .grip.none{display:none}#ctree .anm{max-width:calc(100% - 38px);overflow-wrap:anywhere}#ctree .aed button{max-width:100%;white-space:normal}
+@media(max-width:640px){#ctree .cust .kind{display:none}}
 .crow{display:flex;gap:8px;align-items:center;margin:0 0 8px}.crow .cdice{padding:4px 8px;min-width:0}.crow input[type=color]{width:46px;padding:2px}
 .crow{flex-wrap:wrap}.crow>*{flex:none}.crow input[name=name]{flex:1 1 96px;min-width:0;width:0}.crow .chk{white-space:nowrap}.crow .chk input{height:auto;margin:0}
 .sched-set .row select{min-width:0}.sched-set .row .pri,.sched-set .row .gh{flex:none}
