@@ -1737,6 +1737,9 @@ padding:8px 12px 3px!important;position:sticky;top:-4px;background:var(--card)}.
 padding:4px 10px;font-weight:600;box-shadow:0 6px 20px #0003}body.adragging{user-select:none;cursor:grabbing}
 .atree .an.root>.ar{background:var(--soft)}
 .crow{display:flex;gap:8px;align-items:center;margin:0 0 8px}.crow .cdice{padding:4px 8px;min-width:0}.crow input[type=color]{width:46px;padding:2px}
+.crow{flex-wrap:wrap}.crow>*{flex:none}.crow input[name=name]{flex:1 1 96px;min-width:0;width:0}.crow .chk{white-space:nowrap}.crow .chk input{height:auto;margin:0}
+.sched-set .row select{min-width:0}.sched-set .row .pri,.sched-set .row .gh{flex:none}
+@media (max-width:760px){.sched-set{padding:16px 12px}.sched-set .card{padding:14px 12px}}
 @media (max-width:760px){.tform .frow{grid-template-columns:1fr}.tform .frow>label{padding:0}.sfilter input[type=search]{flex:1}}
 .cb{margin:14px 0;border-radius:8px;overflow:hidden;background:var(--code-bg)}
 .cb .cbh{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;border-bottom:1px solid #ffffff14}
