@@ -33,7 +33,7 @@ from .missing import PAIR_MIN, MissingMixin, MissingStore
 from .relate import LINK_FILE, LinkStore, RelateMixin, cut_between, items_of
 from .semantic import Meaning
 from .linkhints import link_hints
-from .note import Note, Section, body_links, link_targets, version_hash
+from .note import Note, Section, body_links, link_targets, same_version, version_hash
 from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
 from .reviews import REVIEW_DIR, Entry, ReviewLog, close, cut_section, parse_section, pending, reply_text
@@ -1152,7 +1152,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
             rev = self.revision(ref, commit)
             rel, full = self._resolve(rev["path"])
             self._writable(rel)
-            if version_hash(full.read_bytes()) != base_hash:
+            if not same_version(full.read_bytes(), base_hash):
                 raise NoteError("conflict", "그사이 노트가 바뀌었습니다. 바뀐 내용을 다시 확인해 주세요.")
             if rev["before"] is None:
                 raise NoteError("bad_request", "처음 만든 때라 그 전 내용이 없습니다.")
@@ -1302,7 +1302,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin):
         rel, full = self._resolve(rel, keep_ext=keep)
         with self._write_lock():
             if expect is not None:
-                if not full.exists() or version_hash(full.read_bytes()) != expect:
+                if not full.exists() or not same_version(full.read_bytes(), expect):
                     return False
             if full.exists() and full.read_text(encoding="utf-8") == text:
                 return False

@@ -581,7 +581,12 @@ class CheckDesk:
         try:
             if action == "approve":
                 nums = await run_in_threadpool(self.check_approve, user.username, ids)
-                notice = await run_in_threadpool(self._asked, user.username, nums) if nums else '<p class="flash err">이미 정리했거나 버린 자료예요.</p>'
+                left = {key_of(str(x[2]["raw"])) for x in await run_in_threadpool(self._check_notes)} & set(ids)
+                notice = await run_in_threadpool(self._asked, user.username, nums) if nums else ""
+                if left:  # 자료는 그대로 있는데 쓰지 못했다
+                    notice = f'<p class="flash err">{len(left)}건은 그사이 자료가 바뀌어 정리하지 못했어요. 다시 눌러 주세요.</p>{notice}'
+                elif not nums:
+                    notice = '<p class="flash err">이미 정리했거나 버린 자료예요.</p>'
             elif action == "drop" and ids:
                 if await run_in_threadpool(self.check_drop, user.username, ids[0]):
                     notice = '<p class="flash">버렸어요. 30일 안에 <a href="/notes/trash">휴지통</a>에서 되돌릴 수 있어요.</p>'

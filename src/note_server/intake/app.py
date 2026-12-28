@@ -44,7 +44,7 @@ from ..config import Settings
 from ..core import feed
 from ..core.errors import NoteError
 from ..core.pages import back_to_page
-from ..core.note import close_fences, link_targets, version_hash
+from ..core.note import close_fences, lf, link_targets, version_hash
 from ..core.schema import CHECK, INBOX
 from ..core.spaces import SpacePaths, Spaces
 from ..core.usage import human, save_raw
@@ -134,7 +134,7 @@ def _read(name: str, data: bytes) -> tuple[str | None, str]:
             return None, str(e)
     if ext in TEXT_EXT or not ext:
         text = read_text(data)
-        return text, "" if text is not None else "글자로 된 파일이 아님"
+        return (lf(text), "") if text is not None else (None, "글자로 된 파일이 아님")
     return None, "사진의 글자 인식은 아직 지원하지 않음" if ext in IMAGE_EXT else "이 형식은 읽지 못함"
 
 
@@ -552,7 +552,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
         form = await request.form(max_files=MAX_FILES, max_part_size=MAX_FILE)
         if not hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
             return reply(False, "요청이 만료됐습니다. 다시 넣어 주세요.", status=400)
-        memo = str(form.get("memo", "")).strip()
+        memo = lf(str(form.get("memo", ""))).strip()
         project = str(form.get("project", "")).strip()
         uploads = [f for f in form.getlist("files") if getattr(f, "filename", "")]
         held = [h for h in dict.fromkeys(map(str, form.getlist("held"))) if _HELD_ID.fullmatch(h)]
@@ -621,6 +621,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
     def handle(self, username: str, memo: str, project: str, files: list[tuple[str, bytes]], kind: str = "auto",
                title: str = "", at: datetime | None = None) -> dict:
         """수집물 하나: 종류 판단, 핵심 로직 떼기, 가려서 수집함에 넣기."""
+        memo = lf(memo)
         cut: list[str] = []
         if kind != "note":
             kind, guess = self.judge_kind(memo, files)

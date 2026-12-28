@@ -23,6 +23,18 @@ def version_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:16]
 
 
+def lf(text: str) -> str:
+    """줄바꿈을 \\n 하나로. 웹 입력창과 윈도우 파일은 \\r\\n으로 들어온다."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def same_version(data: bytes, expect: str) -> bool:
+    """파일이 그 버전인지. read_text로 읽은 글은 \\r\\n이 \\n으로 바뀌므로, 그렇게 잰 버전도 같은 것으로 본다."""
+    if version_hash(data) == expect:
+        return True
+    return b"\r" in data and version_hash(data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")) == expect
+
+
 @dataclass
 class Section:
     name: str

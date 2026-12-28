@@ -181,3 +181,30 @@ def test_closed_to_agents_until_approved(vault, vault_dir, full, tmp_path):
     app.check_approve("me", [_key(vault, rel)])
     found, by_no, _, note, project = asyncio.run(look())
     assert found["count"] == by_no["count"] == 1 and "김가람" in note["body"] and rel in project["backlinks"]
+
+
+def test_approve_note_with_crlf(vault, full, tmp_path):
+    """웹 입력창에 붙여 넣은 글(CRLF)이 그대로 저장된 예전 노트도 정리되고, 새로 넣는 글은 LF로 저장한다."""
+    app, _, c = _start(vault, tmp_path)
+    text = LONG.replace("\n", "\r\n")
+    old = app.process("me", text, "", [])["path"]  # 예전처럼 줄바꿈을 고치지 않고 저장
+    assert b"\r\n" in (vault.root / old).read_bytes()
+    app.check_run()
+    r = c.post("/collect/check", data={"csrf": _csrf(c), "action": "approve", "id": _key(vault, old)})
+    assert "이미 정리" not in r.text and vault.read(old)["properties"]["status"] == "new"
+    raw = (vault.root / old).read_bytes()
+    assert b"\r" not in raw and "7번째 줄".encode() in raw
+    c.post("/collect", data={"csrf": re.search(r'name="csrf" value="([^"]+)"', c.get("/collect").text).group(1),
+                                    "memo": text.replace("장애", "회의"), "kind": "note"},
+           files=[("files", ("로그.txt", "가\r\n나".encode(), "text/plain"))])
+    [(rel, *_)] = app._check_notes()
+    assert b"\r" not in (vault.root / rel).read_bytes()
+
+
+def test_approve_says_when_note_changed(vault, full, tmp_path, monkeypatch):
+    app, _, c = _start(vault, tmp_path)
+    rel = app.process("me", LONG, "", [])["path"]
+    csrf, key = _csrf(c), _key(vault, rel)
+    monkeypatch.setattr(vault, "system_write", lambda *a, **k: False)
+    r = c.post("/collect/check", data={"csrf": csrf, "action": "approve", "id": key})
+    assert "1건은 그사이 자료가 바뀌어" in r.text and "이미 정리" not in r.text
