@@ -67,7 +67,7 @@ from ..core.templates import FORM_LABELS, KINDS, TYPE_KIND, label_of
 from ..core.upload_guard import magic_mime, request_too_big
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import _split
-from . import ask_view, issue_view
+from . import ask_view, issue_view, knowledge_view
 from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
@@ -1718,7 +1718,7 @@ color:#cfd8d2;max-width:150px}
 padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 .cb .cbc:hover{background:#ffffff22}.cb .cbc.ok{color:#8fd6b0;border-color:#8fd6b055}
 .body .cb pre{margin:0;border-radius:0}
-""" + issue_view.CSS + ask_view.ASK_CSS + code_css() + "\n"
+""" + issue_view.CSS + ask_view.ASK_CSS + knowledge_view.CSS + code_css() + "\n"
 
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
@@ -2700,7 +2700,9 @@ class Viewer:
                 return _mark_links(md_render(text), kind)
 
             chain = vault.chain(path)
-            top = issue_view.card(props_d, entries, ref, csrf, small, chain, lambda p: note_url(vault, p))
+            know = (knowledge_view.strip(vault, path, csrf, bool(self.r.accounts and self.r.accounts.claude(user.username)))
+                    if props_d.get("state") == "done" else "")
+            top = issue_view.card(props_d, entries, ref, csrf, small, chain, lambda p: note_url(vault, p), know)
             if entries is not None:
                 rendered = rendered.replace(f"<p>{issue_view.SLOT}</p>", issue_view.timeline(
                     entries, ref, csrf, small, lambda w: "나" if w == user.username else self._display(w),

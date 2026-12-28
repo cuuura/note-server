@@ -26,6 +26,8 @@ from .asks import ASK_DIR, AskMixin, AskStore, words_of
 from .checks import check_note, check_title, note_too_large
 from .errors import NoteError, Problems
 from .index import Hit, Index
+from .knowledge import FILE as KNOWLEDGE_FILE
+from .knowledge import KnowledgeMixin, KnowledgeStore
 from .relate import LINK_FILE, LinkStore, RelateMixin, cut_between, items_of
 from .semantic import Meaning
 from .linkhints import link_hints
@@ -158,7 +160,7 @@ def _normalize_dates(props: dict[str, Any]) -> None:
             pass
 
 
-class Vault(AskMixin, RelateMixin):
+class Vault(AskMixin, RelateMixin, KnowledgeMixin):
     def __init__(
         self,
         root: Path,
@@ -195,6 +197,7 @@ class Vault(AskMixin, RelateMixin):
         self._lock_file = self.root / ".note-server.lock"
         self.proposals = ProposalStore(self.root / PROPOSAL_DIR)
         self.reviews = ReviewLog(self.root / REVIEW_DIR)  # 검토 의견과 반영 내용(본문 밖)
+        self.knowledge = KnowledgeStore(self.root / KNOWLEDGE_FILE)  # 지식 후보에서 정리를 맡긴 기록과 '남기지 않음'
         self.links = LinkStore(self.root / LINK_FILE)  # 누가 이었는지, 사람이 끊은 연결
         self.asks = AskStore(self.root / ASK_DIR)  # AI 보정: AI가 헷갈려서 묻는 곳(본문 밖)
         self._asks_cache: tuple[Any, dict[str, list]] = (None, {})

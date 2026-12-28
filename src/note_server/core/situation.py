@@ -197,7 +197,7 @@ def _subject(vault: Vault, rows: dict[str, dict], rel: str) -> dict[str, Any]:
 
 
 # --- 노트 하나 ---
-def _links(r: dict) -> set[str]:
+def links_of(r: dict) -> set[str]:
     out = set(body_links(r["body"]))
     for k, v in r["props"].items():
         if k not in ("area", "parent"):
@@ -217,8 +217,8 @@ def _note(vault: Vault, rows: dict[str, dict], rel: str) -> dict[str, Any]:
     if note.get("sealed") or rel not in rows:
         return out
     me, names = rows[rel], vault.index.titles()
-    to = {p for x in _links(me) if (p := names.get(x)) in rows} - {rel}
-    back = {p for p, r in rows.items() if p != rel and any(names.get(x) == rel for x in _links(r))}
+    to = {p for x in links_of(me) if (p := names.get(x)) in rows} - {rel}
+    back = {p for p, r in rows.items() if p != rel and any(names.get(x) == rel for x in links_of(r))}
     near = [rows[p] for p in sorted(to | back) if rows[p]["status"] != "outdated"]
     source = {p for x in link_targets(me["props"].get("source")) if (p := names.get(x.lower())) in rows}
     shown = {rel}
