@@ -1674,7 +1674,7 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .bell:hover{background:var(--soft);text-decoration:none}.bell.on{color:var(--acc)}
 .bell .badge{position:absolute;top:2px;right:0;margin:0}.mhead .bell{margin-left:auto}
 .alerts .card.alert.unread{border-left:3px solid var(--acc)}.alerts .card .sm{margin:4px 0 6px}
-.shead .hbtn{display:flex;gap:8px;align-items:center}.shead .hbtn form{margin:0}
+.alerts:has(.feed[data-f=check]) #clr,#clr[hidden]{display:none}.shead .hbtn{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.shead .hbtn form{margin:0}
 #afilt .n{margin-left:5px;font-weight:600;color:var(--acc)}#afilt .n:empty{display:none}#afilt a.on .n{color:inherit}#afilt a:hover{text-decoration:none}
 .feed{display:flex;flex-direction:column;reading-flow:flex-visual}.feed>section,.feed>section>div,.feed .cstat{display:contents}
 .feed .card{cursor:default}.feed .flash,.feed .asked,.feed .ckh,.feed .putbar{order:-2147483000}.feed .ckbar,.feed .tail{order:1}

@@ -5,6 +5,7 @@
 - 넣기 처리: 새로 넣기로 넣은 것의 처리 상황(수집 컨테이너의 /collect/status를 불러온다). 취소·다시 시도·목록 지우기.
 - 알림함: 알림 서비스가 보낸(또는 조용한 시간에 쌓아 둔) 알림. 안 읽은 것은 모두, 읽은 것은 최근 50건.
   같은 일정의 알림은 한 줄로 접고 "N회"로 보인다. 행마다 완료·1시간 뒤·내일 아침·확인·열기.
+- 본 알림 지우기: 읽은 알림만 목록에서 지운다. 한꺼번에 지울 때는 끝나지 않은 일정의 알림을 남긴다. 일정은 어느 쪽이든 그대로다.
 - 이 기기에서 알림 받기: 브라우저 푸시 구독을 등록한다(아이폰은 홈 화면에 추가한 웹앱에서만).
 - 등록한 기기 목록·해제·시험 알림, 조용한 시간 설정.
 - /push/act: 알림에 달린 버튼(안드로이드)이 부른다. 로그인 대신 알림마다 넣은 서명(7일)을 확인한다.
@@ -27,6 +28,7 @@ from ..core.errors import NoteError
 from ..core.feed import at, when
 from ..core.vault import Agent
 from ..push import PushStore, quiet_window, send_test_message, snooze_until
+from ..reminder import CLOSED
 from .accounts import device_label
 from .review import COOKIE, ReviewApp, _csrf
 
@@ -105,6 +107,8 @@ class AlertsPage:
             btns += '<button class="gh" name="action" value="read">확인</button>'
         if c != "account" or not unread and a["url"] != "/alerts":
             btns += '<button class="gh" name="action" value="open">열기</button>'
+        if not unread:
+            btns += '<button class="gh" name="action" value="del">지우기</button>'
         return (f'<div class="card alert{" unread" if unread else ""}" data-c="{c}"{at(a["created"])}><div class="row"><b>{html.escape(a["title"])}</b>'
                 f'<span class="pills">{pills}<span class="tiny">{FILTERS[c]} · {when(a["created"], now, self.tz)}</span></span></div>'
                 f'<div class="sm">{body}</div>'
@@ -176,7 +180,7 @@ class AlertsPage:
                 notice = '<p class="flash err">요청이 만료됐습니다. 다시 시도해 주세요.</p>'
             else:
                 # 푸시 발송·볼트 쓰기는 기기마다 최대 20초 걸릴 수 있어 이벤트 루프를 막지 않게 따로 돌린다
-                msg, go = await run_in_threadpool(self._act, user, form, sid)
+                msg, go = await run_in_threadpool(self._act, user, form, sid, f)
                 if go:
                     return RedirectResponse(go, status_code=303)
                 if not msg.startswith("!"):
@@ -206,8 +210,11 @@ class AlertsPage:
                 f'<span class="tiny">{when(s["until"], now, self.tz)}에 다시</span></div></div>' for s in snoozed) + '</details>'
         readall = (f'<form method="post" action="/alerts"><input type="hidden" name="csrf" value="{csrf}">'
                    '<button class="gh" name="action" value="read_all">모두 확인</button></form>') if unread else ""
+        # 끝난 넣기 처리만 남아 있어도 지울 수 있게 화면(status.js)이 hidden을 푼다
+        clear = (f'<form method="post" action="/alerts" id="clr"{"" if old else " hidden"}><input type="hidden" name="csrf" value="{csrf}">'
+                 '<input type="hidden" name="put" value="0"><button class="gh" name="action" value="del_read">본 알림 지우기</button></form>')
         head = (f'<div class="shead"><div class="st"><h1>알림</h1><span class="sum">안 읽은 알림 {len(unread)}건</span>'
-                f'</div><div class="hbtn">{readall}<a class="gh" href="#aset">알림 설정</a></div></div>')
+                f'</div><div class="hbtn">{readall}{clear}<a class="gh" href="#aset">알림 설정</a></div></div>')
         main = (f'<div class="inner alerts">{head}{notice}<nav class="chips" id="afilt" aria-label="알림 구분">{chips}</nav>'
                 f'<div class="feed" id="feed" data-f="{f}">{rows}'
                 # 아래 셋은 수집 컨테이너(/collect)가 HTML 조각으로 준다. 줄마다 시각이 있어 위의 알림과 섞인다
@@ -225,12 +232,14 @@ class AlertsPage:
                 '<script src="/notes/push.js" defer></script><script src="/collect/status.js" defer></script>')
         return self.r.ui(request, user, "알림", main, tab="alerts")
 
-    def _act(self, user, form, sid: str = "") -> tuple[str, str]:
+    def _act(self, user, form, sid: str = "", f: str = "all") -> tuple[str, str]:
         space = self.space(user)
         action = str(form.get("action", ""))
         if action == "read_all":
             n = self.store.mark_read(space, username=user.username)
             return f"{n}건 확인", ""
+        if action == "del_read":
+            return self._clear(user, f, str(form.get("put", ""))), ""
         if action == "quiet":
             vals = {"quiet": "on" if form.get("quiet") == "on" else "off"}
             for k in ("quiet_start", "quiet_end"):
@@ -260,6 +269,10 @@ class AlertsPage:
         a = next((x for x in self.store.alerts(space, 500, user.username) if x["id"] == aid), None)
         if a is None:
             return "!지난 알림입니다.", ""
+        if action == "del":
+            ids = [x["id"] for x in self.store.alerts(space, 500, user.username)
+                   if x["id"] == aid or a["task"] and x["task"] == a["task"]]
+            return ("지웠어요" if self.store.delete_read(space, ids, user.username) else "!먼저 확인을 눌러 주세요."), ""
         if action == "notme" and a["kind"] == "login":
             return self._not_me(user, a, sid)
         if action == "read":
@@ -272,6 +285,23 @@ class AlertsPage:
         if not a["task"]:
             return "!일정 알림이 아닙니다.", ""
         return task_action(self.r.vault_for(user), self.store, space, user.username, a["task"], action), ""
+
+    def _clear(self, user, f: str, put: str) -> str:
+        """고른 구분의 읽은 알림을 지운다. 끝나지 않은 일정의 알림은 남긴다(미뤄 둔 것은 다시 오니 지운다).
+        put: 화면이 먼저 지운 '끝남' 넣기 처리 수."""
+        space, vault = self.space(user), self.r.vault_for(user)
+        rows = [a for a in self.store.alerts(space, 500, user.username) if a["read_at"] is not None and f in ("all", _kind(a))]
+        again, keep = {s["task"] for s in self.store.pending_snoozes(space)}, set()
+        for task in {a["task"] for a in rows if a["task"]} - again:
+            try:
+                if (vault.read(task)["properties"].get("state") or "todo") not in CLOSED:
+                    keep.add(task)
+            except NoteError:  # 지운 일정
+                continue
+        n = self.store.delete_read(space, [a["id"] for a in rows if a["task"] not in keep], user.username)
+        n += int(put) if put.isdigit() and len(put) < 3 else 0
+        left = f"할 일이 남은 알림 {len(keep)}건은 남겨 뒀어요." if keep else ""
+        return " ".join(x for x in (f"본 알림 {n}건을 지웠어요." if n else "" if keep else "지울 알림이 없어요.", left) if x)
 
     # --- 푸시 창구 ---
     async def key(self, request: Request) -> Response:

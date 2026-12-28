@@ -328,6 +328,14 @@ class PushStore:
         return self._x(f"update alerts set read_at=? where space=? and read_at is null and {self._MINE}",
                        (now, space, username, username)).rowcount
 
+    def delete_read(self, space: str, ids: list[int], username: str = "") -> int:
+        """알림함에서 지운다. 읽은 것만, 로그인 알림은 본인 것만. 일정과 미루기는 그대로다."""
+        n = 0
+        for i in ids:
+            n += self._x(f"delete from alerts where space=? and id=? and read_at is not null and {self._MINE}",
+                         (space, i, username, username)).rowcount
+        return n
+
     def held(self, space: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self._x("select * from alerts where space=? and status='held' order by created",
                                          (space,))]

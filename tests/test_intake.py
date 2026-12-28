@@ -413,6 +413,10 @@ def test_submit_queue(vault, full, vault_dir, tmp_path, monkeypatch):
     app._queue_now = ""
     assert app.queue_run() == 1
     n = len(list(inbox.glob("*.md")))
+    app._recent = lambda: [{"at": "2026-12-28T10:00:00+09:00", "title": t, "kind": "logic"} for t in ("가", "나")]  # 한 건만 빼기
+    app._forget("2026-12-28T10:00:00+09:00|가")
+    del app._recent
+    assert [x["title"] for x in app._recent()] == ["나"]
     r = c.post("/collect/queue", data={"csrf": token, "action": "clear"}, headers={"X-Part": "1"})
     assert "끝남" not in r.text and len(list(inbox.glob("*.md"))) == n
 

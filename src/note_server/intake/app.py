@@ -787,6 +787,7 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             why = f'{html.escape(run["error"] or "Claude가 아직 끝내지 못했어요.")}{self._watch(run["url"])}' if run else ""
             row("정리할 차례", "", name + (f'<br><span class="meta">{why}</span>' if why else ""), r["at"])
         for x in self._recent():
+            gone = btn("forget", "지우기", f'{x["at"]}|{x["title"]}')
             t = html.escape(x["title"])
             if x.get("href"):  # 아직 정리하지 않은 것은 확인 대기나 정리할 차례에 있다
                 try:
@@ -799,17 +800,17 @@ class IntakeApp(SecretWorkshop, CheckDesk):
                 t = html.escape(str(props.get("summary") or x["title"]))
                 made = [p for n in link_targets(props.get("notes")) if (p := self.vault.index.path_of(n))]
                 links = ", ".join(f'<a href="/notes/n/{self.vault.ref_of(p)}">{html.escape(PurePosixPath(p).stem)}</a>' for p in made)
-                row("끝남", "", (f"{t} → {links}" if links else f'<a href="{html.escape(x["href"])}">{t}</a>'), feed.stamp(x["at"], self.tz))
+                row("끝남", "", (f"{t} → {links}" if links else f'<a href="{html.escape(x["href"])}">{t}</a>') + gone, feed.stamp(x["at"], self.tz))
                 continue
             body = f'<a href="{html.escape(x["href"])}">{t}</a>' if x.get("href") else f"{t} (비밀 노트)"
-            row("끝남", "", body + (f' <span class="meta">가린 값 {x["masked"]}개</span>' if x.get("masked") else ""), feed.stamp(x["at"], self.tz))
+            row("끝남", "", body + (f' <span class="meta">가린 값 {x["masked"]}개</span>' if x.get("masked") else "") + gone, feed.stamp(x["at"], self.tz))
         clear = btn("clear", "목록 지우기")
         ask = btn("tidy", "내 Claude로 정리") if user and self.accounts.claude(user.username) else ""
         ask += f' <button type="button" class="linkbtn" data-copy="{html.escape(ASK.format(n=", ".join(nums)))}">요청문 복사</button>'
         bar = " · ".join(f'{g} {len(rows)}건{clear if g == "끝남" else ask if g == "정리할 차례" else ""}' for g, rows in groups.items() if rows)
         items = "".join(x for rows in groups.values() for x in rows)
         left = sum(len(rows) for g, rows in groups.items() if g != "끝남")
-        return (f'<div id="cstat" data-n="{left}"{" data-live" if groups["진행 중"] else ""}>'
+        return (f'<div id="cstat" data-n="{left}" data-done="{len(groups["끝남"])}"{" data-live" if groups["진행 중"] else ""}>'
                 + (f'<div class="putbar">{bar}</div><ul class="cstat">{items}</ul>' if items else "") + "</div>")
 
     async def status(self, request: Request) -> Response:
@@ -860,12 +861,19 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             self.vault.system_write(rel, f"---\n{_dump(props)}\n---\n\n{body}", job["user"], f"받아쓰기 취소: {rel}",
                                     expect=version_hash(old.encode()))
 
+    def _forget(self, key: str) -> None:
+        """끝난 목록에서 한 건만 뺀다."""
+        with self._queue_lock:
+            _atomic_json(self._queue_dir() / "recent.json", [x for x in self._recent() if f'{x["at"]}|{x["title"]}' != key])
+
     async def queue_post(self, request: Request) -> Response:
         sid, form = _sid(self.accounts, request), await request.form()
         user = self._user(request)
         if user and hmac.compare_digest(str(form.get("csrf", "")), _csrf(sid)):
             if form.get("action") == "tidy":
                 await run_in_threadpool(self.tidy_again, user.username)
+            elif form.get("action") == "forget":
+                await run_in_threadpool(self._forget, str(form.get("id", "")))
             else:
                 await run_in_threadpool(self.queue_action, str(form.get("action", "")), str(form.get("id", "")))
         if request.headers.get("x-part"):  # 화면을 다시 열지 않고 목록만 바꾼다(적던 메모가 남게)
@@ -1980,6 +1988,20 @@ STATUS_JS = r"""'use strict';
   const get = async u => { const r = await fetch(u, {credentials: 'same-origin'}); if (!r.ok) throw new Error(r.status); return r.text(); };
   const chip = (f, n) => { const c = document.querySelector('#afilt a[data-f=' + f + '] .n'); if (c) c.textContent = +n || ''; };
   const lost = (id, why) => { const b = $(id); if (!b) return; delete b.dataset.wait; b.innerHTML = '<p class="flash err"></p>'; b.firstChild.textContent = why; };
+  // '본 알림 지우기'는 끝난 넣기 처리도 함께 지운다. 그 목록은 수집 쪽에 있어 먼저 비우고 이어서 보낸다
+  const clr = $('clr'), had = clr && !clr.hidden;
+  const done = () => { const f = $('feed').dataset.f; return ['all', 'put'].includes(f) && $('cstat') ? +$('cstat').dataset.done || 0 : 0; };
+  if (clr) {
+    new MutationObserver(() => { clr.hidden = !had && !done(); }).observe($('feed'), {childList: true, subtree: true, attributes: true, attributeFilter: ['data-f']});
+    clr.addEventListener('submit', async ev => {
+      const a = $('cstat') && $('cstat').querySelector('.putbar input[name=action][value=clear]'), n = done();
+      if (clr.dataset.sent || !n || !a) return;
+      ev.preventDefault(); clr.dataset.sent = '1';
+      try { const r = await fetch('/collect/queue', {method: 'POST', body: new FormData(a.form), credentials: 'same-origin', headers: {'X-Part': '1'}});
+        if (r.ok) clr.elements.put.value = n; } catch (e) { /* 알림만 지운다 */ }
+      clr.requestSubmit(clr.querySelector('button'));
+    });
+  }
   async function load(first) {
     try {
       const was = $('cstat') && 'live' in $('cstat').dataset;

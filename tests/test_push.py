@@ -170,6 +170,39 @@ def test_alerts_one_list_newest_first(vault, tmp_path):
     assert r.headers["location"].startswith("/alerts?f=schedule&ok=")
 
 
+def test_delete_seen_alerts(vault, full, tmp_path):
+    """읽은 것만 지운다. 한꺼번에 지울 때 할 일이 남은 알림은 남기고, 일정은 그대로다."""
+    for t in ("B사 견적", "C사 회신", "D사 점검"):
+        vault.create(full, type="task", title=t, properties={"due": vault._now().date().isoformat()}, sections={"내용": "x"})
+    vault.update_task(full, task="C사 회신", state="done")
+    c = _client(vault, tmp_path)
+    c.post("/review/login", data={"username": "me", "password": PW, "next": "/alerts"})
+    store = PushStore(tmp_path / "push.sqlite3")
+    def add(title, kind="due", key="k", task="", read=True):
+        i = store.record("main", key=key, kind=kind, title=title, body="x", task=task and f"50-schedule/{task}.md", status="sent")
+        if read:
+            store.mark_read("main", alert_id=i)
+        return i
+    titles = lambda: {a["title"] for a in store.alerts("main", username="me")} | {a["title"] for a in store.alerts("main", username="kim")}  # noqa: E731
+    new, todo = add("안 읽음", read=False), add("남은 일", task="B사 견적")
+    add("끝난 일", task="C사 회신")
+    add("미룬 일", task="D사 점검")
+    store.snooze("main", "50-schedule/D사 점검.md", "D사 점검", vault._now() + timedelta(days=1))
+    add("요약", kind="daily")
+    add("내 로그인", kind="login", key="me|dev|d")
+    add("남의 로그인", kind="login", key="kim|dev|d")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', c.get("/alerts").text).group(1)
+    r = c.post("/alerts?f=account", data={"csrf": csrf, "action": "del_read"})
+    assert "본 알림 1건을 지웠어요." in r.text and titles() == {"안 읽음", "남은 일", "끝난 일", "미룬 일", "요약", "남의 로그인"}
+    r = c.post("/alerts", data={"csrf": csrf, "action": "del_read", "put": "2"})
+    assert "본 알림 5건을 지웠어요. 할 일이 남은 알림 1건은 남겨 뒀어요." in r.text
+    assert titles() == {"안 읽음", "남은 일", "남의 로그인"} and store.pending_snoozes("main")
+    # 한 건씩은 할 일이 남아도 지운다. 안 읽은 것은 지우지 않는다
+    assert "먼저 확인" in c.post("/alerts", data={"csrf": csrf, "action": "del", "id": new}).text
+    c.post("/alerts", data={"csrf": csrf, "action": "del", "id": todo})
+    assert titles() == {"안 읽음", "남의 로그인"} and vault.read("B사 견적")["properties"].get("state", "todo") == "todo"
+
+
 def test_manifest_and_sw(vault, tmp_path):
     c = _client(vault, tmp_path)
     m = c.get("/notes/manifest.webmanifest").json()
