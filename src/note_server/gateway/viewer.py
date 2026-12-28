@@ -71,7 +71,7 @@ from ..core.upload_guard import magic_mime, request_too_big
 from ..core.usage import human
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import KIND_LABEL, OLD, _split
-from . import ask_view, issue_view, knowledge_view, missing_view
+from . import ask_view, issue_view, knowledge_view, missing_view, settings_page
 from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
@@ -782,7 +782,7 @@ FIND_JS = r"""
 })();
 """
 APP_JS += SUGGEST_JS + CATS_JS + FIND_JS
-APP_JS += AREAS_JS
+APP_JS += AREAS_JS + settings_page.JS
 # 노트 화면의 '공유'·'내보내기'와 설정의 '링크 복사'. 복사는 받아 오는 동안에도 클릭 권한이 유지되게 ClipboardItem(약속)을 먼저 쓴다.
 SHARE_JS = r"""
 (function () {
@@ -4006,28 +4006,34 @@ class Viewer:
         from .security_page import connections_box, security_box
 
         sec = security_box(self.r, request, user, notice if qp.get("at") == "security" else "")
-        sec += connections_box(self.r, request, user, notice if qp.get("at") == "connections" else "")
+        conn = connections_box(self.r, request, user, notice if qp.get("at") == "connections" else "")
         leave = self.r.joins.box(request, user, notice if qp.get("at") == "leave" else "") if self.r.joins else ""
         from .claude_page import claude_box
 
-        sec += claude_box(self.r, request, user, notice if qp.get("at") == "claude" else "")
+        claude = claude_box(self.r, request, user, notice if qp.get("at") == "claude" else "")
         space = await run_in_threadpool(self._space_box, user)
-        if qp.get("at") in ("profile", "security", "connections", "claude", "leave"):
-            notice = ""
-        main = f"""<div class="inner"><div class="phead"><h1 class="title">설정</h1></div>{prof}{space}{sec}
-<section class="setbox sched-set" id="areas"><h2>영역</h2><p class="lead">노트·일정을 개인/업무와 그 아래 소속·주제로 나눠요.</p>
-{notice if qp.get("at") == "areas" else ""}{areas}</section>
-<section class="setbox sched-set" id="sched"><h2>일정</h2><p class="lead">내 계정에 저장돼 모든 기기에 같이 적용돼요.</p>
-{"" if qp.get("at") == "areas" else notice}{sched}</section>
-<section class="setbox"><h2>볼트 점검</h2><p class="lead">깨진 링크·빠진 속성처럼 노트에서 손볼 곳을 모아 보여 줘요.</p>
-{self._lint_line(self.r.vault_for(user))}<p><a class="gh" href="/notes/lint">점검 결과 보기</a></p></section>
-<section class="setbox"><h2>단축키</h2><p class="lead">이 기기(브라우저)에만 적용돼요.</p>
+        lint = (f'''<section class="setbox" id="lint"><h2>볼트 점검</h2><p class="lead">깨진 링크·빠진 속성처럼 노트에서 손볼 곳을 모아 보여 줘요.</p>
+{self._lint_line(self.r.vault_for(user))}<p><a class="gh" href="/notes/lint">점검 결과 보기</a></p></section>''')
+        keys = f'''<section class="setbox" id="keys"><h2>단축키</h2><p class="lead">이 기기(브라우저)에만 적용돼요.</p>
 <label class="tgl"><input type="checkbox" id="opt-khint" checked><span class="sw" aria-hidden="true"></span>
 <span><b>단축키 힌트 보기</b><small>Ctrl·Alt·Ctrl+Alt를 누르고 있으면 화면의 버튼 옆에 단축키를 띄워요. 꺼도 단축키는 그대로 써요.</small></span></label>
-<table class="ktable"><thead><tr><th>기능</th><th>단축키</th></tr></thead><tbody>{rows}</tbody></table></section>
-{self._shares_box(request, user, notice if qp.get("at") == "shares" else "")}
-<section class="setbox"><h2>휴지통</h2><p class="tiny">지운 노트·일정은 {TRASH_DAYS}일 동안 남아 되돌릴 수 있어요.</p>
-<a class="gh" href="/notes/trash">휴지통 열기</a></section>{leave}</div>"""
+<table class="ktable"><thead><tr><th>기능</th><th>단축키</th></tr></thead><tbody>{rows}</tbody></table></section>'''
+        trash = (f'<section class="setbox" id="trash"><h2>휴지통</h2><p class="tiny">지운 노트·일정은 {TRASH_DAYS}일 동안 남아 되돌릴 수 있어요.</p>'
+                 '<a class="gh" href="/notes/trash">휴지통 열기</a></section>')
+        alerts = ('<section class="setbox" id="alerts"><h2>알림</h2><p class="lead">알림 받을 기기와 조용한 시간을 정해요.</p>'
+                  '<a class="gh" href="/alerts">알림 화면 열기</a></section>') if getattr(self.r, "push", None) else ""
+        at = qp.get("at") or ("sched" if notice else "")  # 일정 저장은 at 없이 돌아온다
+        boxes = {
+            "profile": prof, "space": space, "leave": leave, "security": sec, "connections": conn, "claude": claude,
+            "areas": '<section class="setbox sched-set" id="areas"><h2>영역</h2><p class="lead">노트·일정을 개인/업무와 그 아래 소속·주제로 나눠요.</p>'
+                     f'{notice if at == "areas" else ""}{areas}</section>',
+            "sched": '<section class="setbox sched-set" id="sched"><h2>일정</h2><p class="lead">내 계정에 저장돼 모든 기기에 같이 적용돼요.</p>'
+                     f'{notice if at == "sched" else ""}{sched}</section>',
+            "alerts": alerts, "lint": lint, "shares": self._shares_box(request, user, notice if at == "shares" else ""),
+            "trash": trash, "keys": keys}
+        links = (("저장 규칙 설정", "볼트 점검 화면", "무시하고 저장 규칙", "/notes/lint#rules"),)
+        main = ('<div class="inner wide"><div class="phead"><h1 class="title">설정</h1></div>'
+                + settings_page.render(boxes, at=at, links=links) + "</div>")
         return self._shell(request, user, "설정", main, tab="settings")
 
     async def avatar(self, request: Request) -> Response:

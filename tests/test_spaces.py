@@ -534,6 +534,29 @@ def test_web_settings_page_key_hints(vault_dir, tmp_path):
     assert "key-hints" in me.get("/notes/app.js").text
 
 
+def test_settings_categories(vault_dir, tmp_path):
+    """설정은 카테고리로 나뉘고, 모든 칸이 어느 한 카테고리에 들어 있다. 저장하고 돌아오면 그 칸의 카테고리가 열린다."""
+    import re
+
+    from note_server.gateway.settings_page import GROUP_OF, GROUPS
+
+    s = _settings(vault_dir, tmp_path, auth_mode="local")
+    Accounts(s.auth_db).add_user("me", PW, "full", reviewer=True)
+    me = _login(build(s, spaces=Spaces(s)).streamable_http_app(), "me")
+    page = me.get("/notes/settings").text
+    assert re.findall(r'<a href="#g-(\w+)"', page) == [g[0] for g in GROUPS]
+    parts = re.split(r'<div class="setp[^"]*" id="g-(\w+)"', page)
+    where = {box: key for key, body in zip(parts[1::2], parts[2::2])
+             for box in re.findall(r'<section class="setbox[^"]*" id="(\w+)"', body)}
+    assert where == GROUP_OF and page.count('<section class="setbox') == len(GROUP_OF)
+    assert 'class="setw home"' in page and 'id="setq"' in page and '<div class="setp on" id="g-account"' in page
+    page = me.get("/notes/settings", params={"at": "shares", "ok": "링크를 껐어요"}).text
+    assert '<div class="setp on" id="g-notes"' in page and 'class="setw"' in page
+    assert page.count("링크를 껐어요") == 1
+    page = me.get("/notes/settings", params={"ok": "공휴일: 표시 안 함"}).text  # 일정 저장은 at 없이 온다
+    assert '<div class="setp on" id="g-sched"' in page and page.count("공휴일: 표시 안 함") == 1
+
+
 def test_account_menu_and_avatar(vault_dir, tmp_path):
     """프로필 동그라미를 누르면 계정 메뉴(설정·볼트 점검·사이트 관리·로그아웃). 사진을 올리고 지울 수 있다."""
     import re
