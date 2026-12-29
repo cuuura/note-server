@@ -34,7 +34,7 @@ def test_tools_end_to_end(vault_dir, tmp_path):
             assert names == {"get_guidelines", "get_context", "search", "read_note", "create_note", "append_section", "edit_draft", "set_properties",
                              "create_task", "update_task", "list_schedule", "propose_edit", "list_categories", "set_categories",
                              "delete_note", "list_trash", "restore_note", "list_areas", "request_area_changes", "list_area_requests",
-                             "link_notes", "finish_fixes"}
+                             "link_notes", "finish_fixes", "note_history"}
             g = _payload(await c.call_tool("get_guidelines", {"type": "howto"}))
             assert g["templates"]["howto"]["required_sections"][0] == "사전 조건"
             early = _payload(await c.call_tool("create_note", {
@@ -43,6 +43,7 @@ def test_tools_end_to_end(vault_dir, tmp_path):
             assert "get_guidelines" in early["notice"]
             full = _payload(await c.call_tool("get_guidelines", {}))
             assert "작업별로 남는 노트" in full["rules"]
+            assert set(full["tools"]) == names and "새로고침" in full["tools_notice"]
             assert set(full["vault"]) == {"hubs", "hub_about", "customers", "projects", "groups", "areas", "default_area", "customers_by_area"}
             assert full["vault"]["hubs"]
             r = _payload(await c.call_tool("create_note", {
@@ -149,3 +150,17 @@ def test_static_tokens():
     v = StaticTokenVerifier(s)
     assert asyncio.run(v.verify_token("x" * 32)).claims == {"note_agent": "claude-app", "note_grade": "full"}
     assert asyncio.run(v.verify_token("y" * 32)) is None
+
+
+def test_connection_survives_restart(vault_dir, tmp_path):
+    """서버가 다시 떠서 모르는 연결 번호가 와도 받는다."""
+    from starlette.testclient import TestClient
+
+    from note_server.gateway.mcp_app import http_app
+
+    app = http_app(build(_settings(vault_dir, tmp_path, local_agent="tester", local_grade="draft")), "127.0.0.1")
+    with TestClient(app, base_url="http://127.0.0.1:8000") as c:
+        r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                   headers={"Accept": "application/json, text/event-stream", "Mcp-Session-Id": "before-restart",
+                            "MCP-Protocol-Version": "2025-06-18"})
+    assert r.status_code == 200 and "note_history" in r.text

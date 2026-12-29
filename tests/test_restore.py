@@ -97,3 +97,22 @@ def test_history_page(vault, tmp_path):
     r = c.post("/notes/history", data={**form, "csrf": _csrf(got)}, follow_redirects=False)
     assert r.status_code == 303 and "고친" not in vault.read(path)["body"]
     assert c.get("/notes/history", params={"n": form["n"], "c": "x"}).status_code == 404
+
+
+def test_history_for_ai(vault):
+    vault.reject_sensitive = False
+    path = _note(vault)
+    _edit(vault, path, "1. 서버 10.9.8.7에 접속한다\n2. 백업한다")
+    _edit(vault, path, "1. 서버에 접속한다\n2. 백업한다")
+    got = vault.history_for_agent(path, limit=2)
+    assert [r["who"] for r in got["changes"]] == ["Claude", "Claude"] and got["has_more"] is True
+    top = vault.history_for_agent(f"#{got['number']}", got["changes"][0]["change"])
+    assert "+1. 서버에 접속한다" in top["diff"] and top["later_changes"] == 0 and top["created"] is False
+    assert "10.9.8.7" not in str(top) and "가림" in top["diff"]  # 지금 노트에 없는 민감한 값은 이력으로도 나가지 않는다
+    first = vault.history_for_agent(path)["changes"][-1]
+    assert vault.history_for_agent(path, first["change"])["created"] is True
+    for bad in ("abc", "0" * 40):
+        with pytest.raises(NoteError):
+            vault.history_for_agent(path, bad)
+    with pytest.raises(NoteError):
+        vault.history_for_agent("A사 운영 WAS 1 접속")

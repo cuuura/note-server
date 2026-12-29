@@ -61,6 +61,11 @@ LINKED_NOTICE = ("linked는 이 일에 이어 둔 노트입니다. 답에서 '#�
                  "본문이 필요하면 read_note로 읽으세요. 노트에 없는 파일·클래스·함수 이름은 지어내지 마세요.")
 # 수집함 노트를 읽으면 붙인다. 규정이 나뉘기 전에 만든 예약 작업은 수집함 규정을 따로 읽을 줄 모른다
 INBOX_NOTICE = '정리하기 전에 get_guidelines(type="inbox")를 읽으세요. 이미 읽었으면 그대로 진행하세요.'
+# get_guidelines 결과에 도구 이름과 함께 붙인다. ChatGPT는 도구 목록을 스스로 새로 받지 않아 옛 도구로 일하고도 모른다
+TOOLS_NOTICE = ("tools는 지금 서버에 있는 도구입니다. 이 가운데 네가 쓸 수 없는 것이 있거나 규정에 나온 매개변수가 네 도구에 없으면, "
+                "앱이 옛 도구 목록을 쓰는 것입니다. 있는 도구로 하던 일을 마치고, 사용자에게 앱의 NeuroNote 연결을 새로고침(ChatGPT는 "
+                "chatgpt.com/plugins에서 NeuroNote의 Refresh)한 뒤 새 대화를 열어 달라고 한 번 알리세요. "
+                "사용자가 일부러 끈 도구라고 하면 다시 말하지 마세요.")
 # 도구 표시. AI 앱은 읽기 전용이 아닌 도구를 쓰기로 보고 사용자에게 확인을 받는다(표시가 없으면 쓰기로 본다).
 READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 ADDS = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)  # 덧붙이거나 제안만 한다
@@ -167,7 +172,11 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
     def tool(kind: ToolAnnotations) -> Callable[[Callable[..., dict]], Callable[..., dict]]:
         return lambda fn: register(fn, kind)
 
+    tools: list[str] = []  # 지금 서버의 도구 이름
+
     def register(fn: Callable[..., dict], kind: ToolAnnotations) -> Callable[..., dict]:
+        tools.append(fn.__name__)
+
         @functools.wraps(fn)
         def wrapper(*args: Any, **kw: Any) -> dict:
             try:
@@ -228,8 +237,9 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         names["default_area"] = view.path_of(view.default_org())
         names["customers_by_area"] = {k: sorted(v)[:200] for k, v in sorted(by_area.items())}
         g = vault.profile.load().guide
-        return guidelines(None, names, g.preset, g.extra, vault.profile.contact_allowed(),
-                          templates=vault.templates.all())
+        out = guidelines(None, names, g.preset, g.extra, vault.profile.contact_allowed(),
+                         templates=vault.templates.all())
+        return {**out, "tools": tools, "tools_notice": TOOLS_NOTICE}
 
     @tool(READS)
     def search(
@@ -243,6 +253,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         limit: int = 10,
         area: str | None = None,
         commented: bool = False,
+        offset: int = 0,
     ) -> dict:
         """키워드로 노트를 찾는다. 공백으로 나눈 단어가 모두 맞는 노트를 점수순으로 돌려준다(조사와 같은 뜻의 말은 서버가 맞춘다).
         그 뒤에 뜻이 비슷한 노트(matched_in이 meaning)를 붙인다. 문장으로 물어도 된다. passage는 맞는 대목, section은 그 항목이다.
@@ -250,12 +261,15 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         query를 "#12"로 주면 번호가 12인 노트를 찾는다. 결과마다 number(노트 번호)와 area(영역 경로)가 있다.
         hub·customer·project는 노트 이름, updated_after는 YYYY-MM-DD. area는 영역 이름(예: 업무, 개인, 회사 이름):
         그 영역과 하위 영역의 노트만 찾는다. commented=true면 사람이 남긴 검토 의견을 아직 반영하지 않은 노트만. 결과는 제목·한 줄 요약·맞는 대목뿐이니
-        본문은 read_note로 읽는다. ambiguous가 true면 사용자에게 어느 것인지 묻는다."""
+        본문은 read_note로 읽는다. ambiguous가 true면 사용자에게 어느 것인지 묻는다.
+        type은 틀 이름(예: howto·issue·todo·event)이나 종류(task는 일정·할 일·요청·장애 전부, inbox는 수집함)다.
+        total은 맞는 노트 전체 수다. has_more가 true면 잘린 것이니 전부라고 말하지 말고, 모두 봐야 하면 offset에 next_offset을
+        넣어 이어 부른다. limit은 50까지. query를 비우면 필터에 맞는 노트를 모두 준다."""
         _, vault, _ = ctx("read")
         return vault.search(
             query, type=type, hub=hub, customer=customer, project=project,
-            status=status, updated_after=updated_after, limit=min(limit, 50), area=area, commented=commented,
-            hide=UNCHECKED,
+            status=status, updated_after=updated_after, limit=min(limit, 50), offset=offset, area=area,
+            commented=commented, hide=UNCHECKED,
         )
 
     @tool(READS)
@@ -275,6 +289,16 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
             if out.get("properties", {}).get("type") == "inbox":
                 out["rules_notice"] = INBOX_NOTICE
         return out
+
+    @tool(READS)
+    def note_history(note: str, change: str | None = None, limit: int = 20) -> dict:
+        """노트 하나의 작성·수정 이력. 누가 언제 무엇을 바꿨는지, 저장이 제대로 됐는지 확인할 때 쓴다. 모든 저장은 이미 이력에 남으니 따로 적지 않는다.
+        change를 비우면 최근 것부터 목록(when 때, who 누가, what 무엇을, note 비고)을 limit건(100까지) 준다. has_more가 true면 더 있다.
+        목록의 change 값을 change에 넣으면 그 수정에서 바뀐 줄(diff, -는 전 +는 후)과 그 뒤의 수정 수(later_changes)를 준다.
+        diff는 옛 내용이니 지금 내용은 read_note로 본다. 되돌리기는 사용자가 웹의 노트 화면 이력에서 한다."""
+        _, vault, _ = ctx("read")
+        out = vault.history_for_agent(note, change or "", limit)
+        return {"content_notice": CONTENT_NOTICE.replace("아래 properties와 body는", "아래 이력과 바뀐 글은"), **out}
 
     @tool(READS)
     def get_context(about: str = "") -> dict:
@@ -682,3 +706,9 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         return vault.set_categories(a, categories, rename or {})
 
     return server
+
+
+def http_app(server: MCPServer, host: str):
+    """HTTP로 여는 앱. 연결 번호(세션)를 메모리에 두지 않는다: 요청마다 토큰으로 계정을 알아보므로 필요 없고,
+    두면 배포로 서버가 다시 뜰 때 휴대폰·AI 앱의 기존 연결이 모두 'Session not found'로 끊긴다(2026-12-29)."""
+    return server.streamable_http_app(host=host, stateless_http=True)

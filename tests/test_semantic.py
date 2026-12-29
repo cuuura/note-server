@@ -118,3 +118,16 @@ def test_unreadable_model_does_not_stop_server(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "stat", denied)
     monkeypatch.setattr(semantic.os, "access", lambda *a: False)
     assert semantic.start(tmp_path, lambda: []) is None
+
+
+def test_far_meanings_only_when_letters_miss(notes):
+    """글자가 맞는 노트가 있으면 뜻만 어렴풋이 비슷한 노트(0.5)는 붙이지 않는다."""
+    q = "점검 하수구"
+    assert titles(notes, q) == ["집주인에게 받을 것"]
+    _put(notes, "10-notes", "하수구 점검 차례", "차례대로 한다.", type="howto")
+    notes.index.sync()
+    assert titles(notes, q) == ["하수구 점검 차례"]
+
+
+def test_embeds_are_not_text():
+    assert [p.text for p in pieces("![[관련 노트.base]]\n\n본문이 여기에 있다.")] == ["본문이 여기에 있다."]

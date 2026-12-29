@@ -78,3 +78,19 @@ def test_dav_lockout_per_ip(tmp_path):
         assert not acc.check_dav("me", "wrong", "8.8.4.9")
     assert not acc.check_dav("me", pw, "8.8.4.9")
     assert acc.check_dav("me", pw, "9.9.9.7")
+
+
+def test_web_login_lasts_while_used(tmp_path, monkeypatch):
+    import note_server.gateway.accounts as m
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(m.time, "time", lambda: now[0])
+    acc = Accounts(tmp_path / "auth.sqlite3")
+    acc.add_user("me", "correct horse battery", "full", reviewer=True)
+    sid = acc.new_session("me")
+    for _ in range(3):  # 20일마다 쓰면 60일이 지나도 그대로
+        now[0] += 20 * 86400
+        assert acc.session_user(sid)
+    assert Accounts(tmp_path / "auth.sqlite3").session_user(sid)  # 서버를 다시 띄워도
+    now[0] += 31 * 86400
+    assert acc.session_user(sid) is None

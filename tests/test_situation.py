@@ -126,7 +126,7 @@ def test_tools_say_whether_they_only_read(vault_dir, tmp_path):
             tools = {t.name: t.annotations for t in (await c.list_tools()).tools}
             assert {n for n, a in tools.items() if a.read_only_hint} == {
                 "get_guidelines", "get_context", "search", "read_note", "list_schedule", "list_trash", "list_areas",
-                "list_area_requests", "list_categories"}
+                "list_area_requests", "list_categories", "note_history"}
             assert tools["delete_note"].destructive_hint is True and tools["create_task"].destructive_hint is False
             out = _payload(await c.call_tool("get_context", {"about": "A사"}))
             assert list(out)[0] == "content_notice" and "update_task" in out["record_notice"]
@@ -186,3 +186,18 @@ def test_same_name_alone_is_not_similar(alike):
     alike.index.sync()
     alike.meaning.refresh()
     assert [x["title"] for x in situation.gather(alike, "A사 하수구 막힘")["similar"]] == ["배관 청소 요령"]
+
+
+def test_internal_deadline_counts(vault):
+    vault.ensure_areas()
+    _at(vault, "2026-12-29")
+    a, b = _task(vault, "실적 취합", internal_due="2026-12-29"), _task(vault, "보고서 제출", due="2027-02-10", internal_due="2026-12-29")
+    day = situation.gather(vault)
+    assert {t["title"] for t in day["today_tasks"]} == {"실적 취합", "보고서 제출"} and "undated" not in day
+    assert all(str(t["internal_due"]) == "2026-12-29" for t in day["today_tasks"])
+    got = vault.schedule(range="today")
+    assert {i["path"] for i in got["items"]} == {a["path"], b["path"]} and "undated" not in got
+    _at(vault, "2026-12-30")
+    assert [i["title"] for i in vault.schedule(range="overdue")["items"]] == ["실적 취합"]
+    r = vault.postpone_task(AI, task=a["path"], days=1)
+    assert str(r["properties"]["internal_due"]) == "2026-12-31"

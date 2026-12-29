@@ -17,7 +17,7 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from ..core.areas import PERSONAL, WORK
-from ..core.daylist import CONFIRM, DUE, GROUPS, LASTDAY, LATE, TODAY, group_of
+from ..core.daylist import CONFIRM, DUE, GROUPS, INNER, LASTDAY, LATE, TODAY, group_of
 from ..core.errors import NoteError, Problems
 from ..core.relate import keep_reasons
 from ..core.repeat import rule_ko
@@ -60,9 +60,14 @@ def _md(v: str | None) -> str:
     return f"{d.month}/{d.day}({WD[d.weekday()]})" + (f" {t}" if t else "")
 
 
+def _due(it: dict) -> date | None:
+    """기한. 없으면 내부 마감(core.schedule.deadline과 같은 규칙)."""
+    return _d(it.get("due")) or _d(it.get("internal_due"))
+
+
 def _span(it: dict) -> tuple[date, date] | None:
     """화면에 놓을 날짜 구간(core.schedule.task_span과 같은 규칙)."""
-    s, e, due = _d(it.get("date")), _d(it.get("end")), _d(it.get("due"))
+    s, e, due = _d(it.get("date")), _d(it.get("end")), _due(it)
     if s:
         return s, max(x for x in (s, e, due) if x)
     return (due, due) if due else None
@@ -85,6 +90,8 @@ def _when(it: dict) -> str:
         parts.append(_md(it["date"]) + (f" ~ {_md(it['end'])}" if it.get("end") else ""))
     if it.get("due"):
         parts.append(f"기한 {_md(it['due'])}")
+    if it.get("internal_due"):
+        parts.append(f"내부 마감 {_md(it['internal_due'])}")
     return " · ".join(parts)
 
 
@@ -205,7 +212,7 @@ class SchedulePage:
         """미룸 버튼에 붙일, 옮겨 갈 날짜."""
         if action not in LATER:
             return ""
-        d = self._vault.postpone_day(it["path"], due=_d(it.get("due")), start=_d(it.get("date")), days=LATER[action])
+        d = self._vault.postpone_day(it["path"], due=_due(it), start=_d(it.get("date")), days=LATER[action])
         return f' <i class="to">{_md(d.isoformat())}</i>'
 
     def _link(self, it: dict) -> str:
@@ -238,8 +245,7 @@ class SchedulePage:
 
     def _meta(self, it: dict) -> str:
         bits = [it.get("number") and f"#{it['number']}", _when(it) or "날짜 없음",
-                it.get("internal_due") and f"내부 마감 {_md(it['internal_due'])}", it.get("repeat") and rule_ko(it["repeat"]),
-                it.get("owner") and f"담당 {it['owner']}", it.get("customer"), it.get("project")]
+                it.get("repeat") and rule_ko(it["repeat"]), it.get("owner") and f"담당 {it['owner']}", it.get("customer"), it.get("project")]
         return html.escape(" · ".join(str(x) for x in bits if x))
 
     def _row(self, it: dict, sid: str, back: str) -> str:
@@ -408,10 +414,11 @@ class SchedulePage:
                 here = span and span[0] <= anchor <= span[1]
                 g = st if here or (st == "hold" and now and it.get("overdue")) else None
             else:
-                g = group_of(state=st, start=_d(it.get("date")), end=_d(it.get("end")), due=_d(it.get("due")),
+                g = group_of(state=st, start=_d(it.get("date")), end=_d(it.get("end")), due=_due(it),
                              issue=it.get("form") == "issue", personal=me, day=anchor, holidays=hol,
-                             confirm=bool(it.get("repeat") and it.get("estimated")))
-                if not now and g not in (TODAY, DUE) and not (g == LASTDAY and anchor > today):
+                             confirm=bool(it.get("repeat") and it.get("estimated")),
+                             inner=_d(it.get("internal_due")) if it.get("due") else None)
+                if not now and g not in (TODAY, DUE) and not (g in (LASTDAY, INNER) and anchor > today):
                     g = "doing" if g == "doing" and span and span[0] <= anchor <= span[1] else None
             if g:
                 sides[me].setdefault(g, []).append(it)
@@ -424,7 +431,7 @@ class SchedulePage:
             out += f'<section class="{"me" if me else "work"}"><h2><i></i>{name} <span>{n}건</span></h2>'
             for g, label in labels.items():
                 rows = sorted(groups.get(g, []), key=lambda i: (
-                    str(_d(i.get("due")) or _d(i.get("date")) or "9"), _time(i.get("date")) or _time(i.get("due")),
+                    str(_due(i) or _d(i.get("date")) or "9"), _time(i.get("date")) or _time(i.get("due")),
                     i["title"]))
                 if rows:
                     out += (f'<h3{" class=late" if g == LATE else ""}>{label}</h3>'
@@ -603,7 +610,7 @@ class SchedulePage:
                 return f"{flash_ref(vault, r['path'])}: 날짜 확인"
             elif action in LATER:
                 r = vault.postpone_task(who, task=path, days=LATER[action], via=f"일정 페이지에서 {ACTIONS[action]}")
-                to = r["properties"].get("due") or r["properties"].get("date")
+                to = next((v for k in ("due", "internal_due", "date") if (v := r["properties"].get(k))), None)
                 return f"{flash_ref(vault, r['path'])}: {ACTIONS[action]} → {_md(str(to))}"
             else:
                 return "!알 수 없는 동작입니다."

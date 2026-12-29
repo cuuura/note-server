@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 MODEL_ID = "bge-m3-int8-1"  # 모델이나 대목에 붙이는 글의 꼴을 바꾸면 이 값을 바꾼다(저장한 벡터를 버린다)
 MIN_SCORE = 0.43  # 이보다 멀면 상관없는 글로 본다
+MIN_BESIDE = 0.55  # 글자가 맞는 노트가 있을 때 덧붙일 기준. 실서버에서 엉뚱한 것은 0.49~0.53, 맞는 것은 0.59~0.65였다
 NEAR_TOP = 0.07  # 가장 가까운 노트와 이만큼 넘게 벌어지면 뺀다
 SECTION_EDGE = 0.03  # 요약과 이만큼 안에서 비슷하면, 눌러서 갈 자리가 있는 본문 대목을 보인다
 MAX_NOTES = 5
@@ -41,6 +42,7 @@ _HEAD = re.compile(r"^(#{1,6})\s+(.+?)\s*#*$")
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?")
 _RULE = re.compile(r"^[\s|:\-]+$")
 _WIKI = re.compile(r"!?\[\[([^\]|#\n]*)[^\]|\n]*(?:\|([^\]\n]*))?\]\]")
+_EMBED = re.compile(r"!\[\[[^\]|\n]*\]\]")  # 끼워 넣은 그림·목록(![[관련 노트.base]]). 이름은 이 노트의 말이 아니다
 _LINK = re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)")
 _SENT = re.compile(r"(?<=[.!?。])\s+")
 
@@ -86,7 +88,7 @@ def pieces(body: str) -> list[Piece]:
             if len(buf) >= MIN_PIECE:
                 flush()
             continue
-        for sent in _SENT.split(plain(raw)):
+        for sent in _SENT.split(plain(_EMBED.sub("", raw))):
             while sent:
                 part, sent = sent[:MAX_PIECE], sent[MAX_PIECE:]
                 if buf and len(buf) + len(part) >= MAX_PIECE:
@@ -309,7 +311,7 @@ class Meaning:
             self._pairs = (matrix, least, got)
         return got
 
-    def near(self, query: str, paths: Iterable[str]) -> list[Near]:
+    def near(self, query: str, paths: Iterable[str], least: float = MIN_SCORE) -> list[Near]:
         """paths 안에서 뜻이 가까운 노트, 가까운 순. 노트마다 가장 가까운 대목 하나."""
         q = " ".join(query.split())[:300]
         with self._lock:
@@ -326,7 +328,7 @@ class Meaning:
         out = self._closest(rows, matrix @ v, paths)
         if not out:
             return []
-        floor = max(MIN_SCORE, out[0].score - NEAR_TOP)
+        floor = max(least, out[0].score - NEAR_TOP)
         return [n for n in out if n.score >= floor][:MAX_NOTES]
 
     def like(self, path: str, paths: Iterable[str], floor: float) -> list[Near]:

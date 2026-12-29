@@ -10,9 +10,10 @@ import re
 from collections.abc import Container
 from datetime import date, timedelta
 
-LATE, TODAY, DUE, LASTDAY, CONFIRM, DOING, UNDATED = "late", "today", "due", "lastday", "confirm", "doing", "undated"
+LATE, TODAY, DUE, INNER, LASTDAY, CONFIRM, DOING, UNDATED = (
+    "late", "today", "due", "inner", "lastday", "confirm", "doing", "undated")
 GROUPS = {
-    LATE: "기한 지남", TODAY: "오늘 일정", DUE: "오늘 기한", LASTDAY: "오늘이 마지막 근무일",
+    LATE: "기한 지남", TODAY: "오늘 일정", DUE: "오늘 기한", INNER: "내부 마감", LASTDAY: "오늘이 마지막 근무일",
     CONFIRM: "날짜 확인",
     DOING: "진행 중", UNDATED: "날짜 없는 요청·장애",
 }
@@ -45,16 +46,23 @@ def confirm_day(day: date, personal: bool, holidays: Container[date] = ()) -> da
 
 
 def group_of(*, state: str, start: date | None, end: date | None, due: date | None, issue: bool, personal: bool,
-             day: date, holidays: Container[date] = (), confirm: bool = False) -> str | None:
+             day: date, holidays: Container[date] = (), confirm: bool = False,
+             inner: date | None = None) -> str | None:
     """끝나지 않은 일정이 그날 목록의 어느 묶음에 드는지. 그날 챙길 일이 아니면 None.
-    confirm은 날짜가 추정이라 확인받을 반복 일정인지."""
+    confirm은 날짜가 추정이라 확인받을 반복 일정인지. due는 기한(core.schedule.deadline), inner는 기한과 다른 날의 내부 마감."""
+    def last_chance(d: date) -> bool:
+        """d가 다음 근무일 전이라 오늘이 마지막 근무일인지."""
+        return not personal and not is_off(day, holidays) and day < d < next_workday(day, holidays)
+
     if due and due < day:
         return LATE
     if start and start <= day <= max(start, end or start):
         return TODAY
     if due == day:
         return DUE
-    if due and not personal and not is_off(day, holidays) and due < next_workday(day, holidays):
+    if inner and (inner == day or last_chance(inner)):
+        return INNER
+    if due and last_chance(due):
         return LASTDAY
     if confirm and (at := due or start) and confirm_day(at, personal, holidays) <= day < at:
         return CONFIRM
@@ -70,7 +78,7 @@ def on_day_off(start: date | None, end: date | None, day: date) -> bool:
     return day in (start, end)
 
 
-_MOVED = re.compile(r"(?:^|[\s;,])(?:due|date): (\d{4}-\d\d-\d\d\S*) → (\d{4}-\d\d-\d\d\S*)")
+_MOVED = re.compile(r"(?:^|[\s;,])(?:due|date|internal_due): (\d{4}-\d\d-\d\d\S*) → (\d{4}-\d\d-\d\d\S*)")
 
 
 def postponed_count(log: str) -> int:

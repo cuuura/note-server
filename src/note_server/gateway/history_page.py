@@ -8,28 +8,16 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from ..core.errors import NoteError
-from ..core.note import Note, version_hash
+from ..core.note import version_hash
+from ..core.notediff import readable
 from ..core.vault import Agent
 from .links import note_url, ref_q, target
 from .review import COOKIE, _ago, _csrf, _diff_html
 from .viewer import PROP_KO
 
-# 저장할 때마다 서버가 새로 적는 속성: 비교에서 뺀다
-_NOISE = {"updated", "updated_by", "number", "created_by"}
-
 
 def _readable(text: str) -> str:
-    """비교에 쓸 글: 속성은 '이름: 값' 줄로, 그 아래 본문."""
-    try:
-        note = Note.parse(text)
-    except ValueError:
-        return text
-    rows = []
-    for k, v in note.properties.items():
-        if k in _NOISE or v in (None, "", []):
-            continue
-        rows.append(f"{PROP_KO.get(k, k)}: {', '.join(map(str, v)) if isinstance(v, list) else v}")
-    return "\n".join([*rows, "", note.body.strip()])
+    return readable(text, lambda k: PROP_KO.get(k, k))
 
 
 class HistoryPage:

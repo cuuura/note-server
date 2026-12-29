@@ -4,6 +4,7 @@
   쉬는 날(토·일·공휴일)에는 개인 일정과 그날 날짜가 잡힌 업무만 담고, 담을 것이 없으면 보내지 않는다.
 - 시작 알림: 시각이 있는 일정은 시작 30분 전(기본).
 - 기한 알림: 기한 전날 18:00(기본). 기준은 '기한 당일 18:00'이고 그보다 1일 앞이 기본값이다.
+  내부 마감이 있으면 그것도 같은 때 알린다.
   업무는 그 전날이 쉬는 날이면 마지막 근무일로 당긴다(remind를 직접 정한 일정은 그대로).
 - 일정의 remind 속성(30m·2h·1d, 쉼표로 여럿, none)이 기본 간격을 바꾼다.
 - 미룬 알림: 알림함·알림 버튼·AI가 미룬 일정은 그 시각에 다시 알린다(그사이 끝났으면 안 보냄).
@@ -28,12 +29,12 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from .core.areas import PERSONAL
-from .core.daylist import (CONFIRM, GROUPS, DOING, LASTDAY, LATE, POSTPONED_MIN, TODAY, confirm_day, group_of, is_off, on_day_off,
+from .core.daylist import (CONFIRM, GROUPS, DOING, INNER, LASTDAY, LATE, POSTPONED_MIN, TODAY, confirm_day, group_of, is_off, on_day_off,
                            postponed_count, workday_on_or_before)
 from .core.note import Note, link_targets
 from .core.checks import sensitive_summary
 from .core.schema import CHECK, INBOX
-from .core.schedule import day_of, parse_offset, parse_remind, parse_when
+from .core.schedule import day_of, deadline, inner_deadline, parse_offset, parse_remind, parse_when
 from .core.schedule_settings import holiday_map
 from .core.shares import ShareWatch
 from .push import PushStore, http_post, in_quiet
@@ -104,6 +105,8 @@ class Task:
     personal: bool = False  # 개인 영역. 영역이 없으면 업무로 본다
     postponed: int = 0  # 미룬 횟수
     confirm: bool = False  # 날짜를 추정으로 둔 반복 일정
+    inner: date | None = None  # 기한과 다른 날의 내부 마감
+    inner_only: bool = False  # 기한 없이 내부 마감만 있어 due가 내부 마감인 일
 
 
 def _at(v: Any, tz: ZoneInfo) -> datetime | None:
@@ -124,11 +127,12 @@ def task_from_props(path: str, title: str, pr: dict, tz: ZoneInfo, *, personal: 
     t = Task(
         path=path, title=title, state=str(pr.get("state") or "todo"),
         start=day_of(pr.get("date")), start_at=_at(pr.get("date"), tz) if pr.get("date") else None,
-        end=day_of(pr.get("end")), due=day_of(pr.get("due")),
+        end=day_of(pr.get("end")), due=deadline(pr),
         due_at=_at(pr.get("due"), tz) if pr.get("due") else None,
         remind=remind, customer=", ".join(link_targets(pr.get("customer"))),
         issue=pr.get("form") == "issue", personal=personal, postponed=postponed,
         confirm=bool(pr.get("repeat")) and pr.get("estimated") is True,
+        inner=inner_deadline(pr), inner_only=bool(deadline(pr)) and not day_of(pr.get("due")),
     )
     return t if (t.start or t.due or t.issue or t.state == "doing") else None
 
@@ -182,7 +186,9 @@ def _line(t: Task, group: str) -> str:
     head = f"{t.start_at.strftime('%H:%M')} " if t.start_at and group == TODAY else ""
     notes = []
     if group in (LATE, LASTDAY, DOING) and t.due:
-        notes.append(f"기한 {_md(t.due)}")
+        notes.append(f"{'내부 마감' if t.inner_only else '기한'} {_md(t.due)}")
+    if group == INNER:
+        notes.append(_md(t.inner) + (f", 기한 {_md(t.due)}" if t.due else ""))
     if group == CONFIRM:
         d = t.due or t.start
         notes.append(f"추정 {_md(d)} {WEEKDAYS[d.weekday()]}요일")
@@ -209,7 +215,7 @@ def _daily(open_: list[Task], today: date, hol: dict[date, str], cfg: RemindConf
             # 날짜 확인은 일주일 전 아침에 한 번만 알린다. 일정 화면에는 답할 때까지 남는다
             ask = t.confirm and at is not None and confirm_day(at, personal, hol) == today
             g = group_of(state=t.state, start=t.start, end=t.end, due=t.due, issue=t.issue, personal=personal,
-                         day=today, holidays=hol, confirm=ask)
+                         day=today, holidays=hol, confirm=ask, inner=t.inner)
             if g:
                 groups.setdefault(g, []).append(t)
         if groups:
@@ -278,17 +284,19 @@ def plan(tasks: list[Task], now: datetime, cfg: RemindConfig, checks: int = 0,
                     body = t.title if cfg.titles else "시작하는 일정이 있습니다."
                     alerts.append(Alert(f"start|{t.path}|{t.start_at.isoformat()}|{off}", head, body,
                                         _day_url(t.start_at.date()), t.path))
-        # 기한 알림: 기준은 기한 당일 due_at(기한에 시각이 있으면 그 시각)
-        if t.due:
-            ref = t.due_at or datetime.combine(t.due, cfg.due_at, tz)
+        # 기한 알림: 기준은 기한 당일 due_at(기한에 시각이 있으면 그 시각). 내부 마감이 따로 있으면 그것도 같은 때 알린다
+        for day, at, word in ((t.due, t.due_at, "내부 마감" if t.inner_only else "기한"), (t.inner, None, "내부 마감")):
+            if not day:
+                continue
+            ref = at or datetime.combine(day, cfg.due_at, tz)
             for off in (cfg.due_before if offs is None else offs):
                 fire, until = _due_fire(t, ref, off, hol)
                 if fire <= now < until:
-                    dd = (t.due - today).days
-                    when = "오늘" if dd <= 0 else "내일" if dd == 1 else f"{dd}일 뒤({_md(t.due)})"
+                    dd = (day - today).days
+                    when = "오늘" if dd <= 0 else "내일" if dd == 1 else f"{dd}일 뒤({_md(day)})"
                     body = t.title if cfg.titles else "기한이 다가오는 일정이 있습니다."
-                    alerts.append(Alert(f"due|{t.path}|{t.due.isoformat()}|{off}", f"⏳ 기한 {when}까지", body,
-                                        _day_url(t.due), t.path))
+                    alerts.append(Alert(f"due|{t.path}|{day.isoformat()}|{off}", f"⏳ {word} {when}까지", body,
+                                        _day_url(day), t.path))
     return alerts
 
 

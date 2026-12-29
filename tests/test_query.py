@@ -1,6 +1,7 @@
 """검색어 풀기(조사·같은 뜻의 말)와 결과 차례."""
 import pytest
 
+from note_server.core.errors import NoteError
 from note_server.core.query import parse
 
 
@@ -61,3 +62,28 @@ def test_parse():
     assert [t.alts[0].text for t in parse("안")] == ["안"]
     assert parse("") == []
     assert {"초기화가", "초기화"} <= {a.text for a in parse("초기화가")[0].alts}
+
+
+def test_paging_says_how_many_are_left(vault):
+    for i in range(12):
+        _put(vault, "00-inbox", f"자료 {i:02}", "글", type="inbox", status="new")
+    vault.index.sync()
+    a = vault.search("", type="inbox", limit=10)
+    assert (a["count"], a["total"], a["has_more"], a["next_offset"]) == (10, 12, True, 10) and "ambiguous" not in a
+    b = vault.search("", type="inbox", limit=10, offset=10)
+    assert b["count"] == 2 and "has_more" not in b
+    assert len({r["path"] for r in a["results"] + b["results"]}) == 12
+    end = vault.search("", type="inbox", offset=12)
+    assert end["count"] == 0 and end["total"] == 12 and "이 뒤로는" in end["hint"]
+
+
+def test_type_takes_template_names(vault):
+    _put(vault, "50-schedule", "접속 장애", "글", type="task", form="issue", date="2026-12-29")
+    _put(vault, "50-schedule", "정기 점검", "글", type="task", date="2026-12-30")
+    _put(vault, "50-schedule", "견적 보내기", "글", type="task", due="2026-12-30")
+    vault.index.sync()
+    assert titles(vault, "", type="issue") == titles(vault, "", type="요청·장애") == ["접속 장애"]
+    assert titles(vault, "", type="event") == ["정기 점검"] and titles(vault, "", type="todo") == ["견적 보내기"]
+    assert len(titles(vault, "", type="task")) == 3
+    with pytest.raises(NoteError):
+        vault.search("", type="없는 종류")

@@ -199,7 +199,7 @@ def test_minutes(web):
     w.get("/collect/secret")
     assert 290 < left() <= 300  # 늘릴 때도 정한 시간만큼
     save("720")
-    assert "로그아웃할 때까지 열려 있어요" in c.get("/review/unlock").text  # 바꾸면 다시 인증
+    assert "12시간 동안 열려 있어요" in c.get("/review/unlock").text  # 바꾸면 다시 인증
     _unlock(c, "password", password=PW)
     assert left() > 11 * 3600
     assert "목록에서 골라" in save("99999") and acc.get_user("me").secret_minutes == 720

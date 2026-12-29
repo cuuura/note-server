@@ -4,7 +4,8 @@
 - date: 시작(약속·작업일). 시각이 있으면 YYYY-MM-DDTHH:MM
 - end:  끝(여러 날에 걸치는 일정). date가 있어야 한다
 - due:  기한(할 일)
-date와 due 중 하나는 꼭 있다.
+- internal_due: 내부 취합 마감. due가 없으면 이것을 기한으로 본다
+넷 다 없으면 날짜를 정하지 않은 일이다.
 """
 
 from __future__ import annotations
@@ -50,10 +51,21 @@ def day_of(value: Any) -> date | None:
     return v if isinstance(v, date) else date.fromisoformat(v[:10])
 
 
+def deadline(props: dict) -> date | None:
+    """이 일의 기한. 기한이 없고 내부 마감만 있으면 내부 마감이 기한이다."""
+    return day_of(props.get("due")) or day_of(props.get("internal_due"))
+
+
+def inner_deadline(props: dict) -> date | None:
+    """기한과 따로 챙길 내부 마감. 기한이 없거나 같은 날이면 None."""
+    due, inner = day_of(props.get("due")), day_of(props.get("internal_due"))
+    return inner if due and inner != due else None
+
+
 def task_span(props: dict) -> tuple[date, date] | None:
     """일정이 차지하는 날짜 구간. 시작~끝(또는 시작 하루), 기한만 있으면 기한 하루.
     시작과 기한이 다 있으면 시작부터 기한까지."""
-    start, end, due = day_of(props.get("date")), day_of(props.get("end")), day_of(props.get("due"))
+    start, end, due = day_of(props.get("date")), day_of(props.get("end")), deadline(props)
     if start:
         last = max(x for x in (start, end, due) if x)
         return start, last

@@ -31,8 +31,9 @@ from .knowledge import KnowledgeMixin, KnowledgeStore
 from .missing import FILE as MISSING_FILE
 from .missing import PAIR_MIN, MissingMixin, MissingStore
 from .relate import LINK_FILE, LinkStore, RelateMixin, cut_between, items_of
-from .semantic import Meaning
+from .semantic import MIN_BESIDE, MIN_SCORE, Meaning
 from .linkhints import link_hints
+from .notediff import DIFF_MAX, diff, readable
 from .note import Note, Section, body_links, link_targets, same_version, version_hash
 from .merge import apply_edit, rebase
 from .numbers import is_key, number_ref, numbered, read_number, title_key, with_number, without_number
@@ -60,6 +61,8 @@ from .schedule import (
     parse_when,
     resolve_range,
     task_span,
+    deadline,
+    inner_deadline,
     task_title,
 )
 from .schema import (
@@ -133,6 +136,7 @@ def _parse(data: bytes, rel: str) -> Note:
 
 
 MAX_CHAIN = 10  # 한 화면에 이어 보일 앞뒤 일의 수
+_PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
 TASK_EXTRA = ("area", "priority", "category", "related", "follows", "links", "internal_due", "condition", "done_check", "due_basis",
               "estimated", "project", "customer", "form", "repeat")
 REPEAT_KEEP = ("project", "customer", "area", "owner", "priority", "category", "remind", "links", "condition", "done_check",
@@ -1130,6 +1134,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
             if len(lines) < 2 or lines[0] != commit:
                 continue
             state, *paths = lines[1].split("\t")
+            if any(p.split("/", 1)[0] in SEALED_FOLDERS for p in paths):
+                raise gone
             after = self._show(commit, paths[-1])
             before = None if state.startswith("A") else self._show(f"{commit}^", paths[0])
             if after is None:
@@ -1142,6 +1148,48 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
                     "before": self.link_secrets(before)[0] if before is not None else None,
                     "after": self.link_secrets(after)[0], "current": full.read_text(encoding="utf-8")}
         raise gone
+
+    def history_for_agent(self, ref: str, change: str = "", limit: int = 20) -> dict[str, Any]:
+        """AI에게 주는 이력. change를 비우면 목록, 주면 그 수정에서 바뀐 곳. 지금 노트를 못 읽는 것은 이력도 못 본다."""
+        self.maybe_sync()
+        self.fresh_inbox()
+        rel, full = self._resolve(self.locate(ref))
+        self.guard_unchecked(rel)
+        if rel.split("/", 1)[0] in SEALED_FOLDERS:
+            raise NoteError("forbidden", "비밀 노트의 이력은 볼 수 없습니다.")
+        out: dict[str, Any] = {"ok": True, "path": rel, "title": full.stem, "number": self._number_of(full)}
+        if not change.strip():
+            limit = max(1, min(limit, 100))
+            rows = self.history(rel, limit + 1)
+            if len(rows) > limit:
+                out["has_more"] = True
+            out["changes"] = [{**({"change": r["commit"][:10]} if r["commit"] else {}),
+                               **{k: r[k] for k in ("when", "who", "what", "note") if r[k]},
+                               **({"open": True} if r["open"] else {})} for r in rows[:limit]]
+            return out
+        key = change.strip().lower()
+        hit = [r["commit"] for r in self._git_rows(rel, 500) if len(key) >= 7 and r["commit"].startswith(key)]
+        if len(hit) != 1:
+            raise NoteError("not_found", "이 노트의 이력에 없는 수정입니다.", fix="change 없이 불러 목록의 change 값을 넣으세요.")
+        rev = self.revision(rel, hit[0])
+        row, now = rev["row"], {x.strip() for x in readable(rev["current"]).splitlines()}
+        text = diff(*(self._hide_gone(readable(rev[k] or ""), now) for k in ("before", "after")))
+        out |= {"change": hit[0][:10], **{k: row[k] for k in ("when", "who", "what") if row[k]},
+                "created": rev["before"] is None, "later_changes": rev["later"], "diff": text[:DIFF_MAX]}
+        if len(text) > DIFF_MAX:
+            out["diff_cut"] = f"바뀐 곳이 길어 앞 {DIFF_MAX:,}자만 있습니다."
+        return out
+
+    def _hide_gone(self, text: str, now: set[str]) -> str:
+        """옛 글에만 있고 지금 노트에는 없는 줄에 민감한 값이 있으면 그 줄을 가린다. 지운 값이 이력으로 AI에게 다시 나가지 않게."""
+        from ..masking import detect
+
+        skip = self._sensitive_skip()
+        lines = _PEM.sub("(지운 개인 키)", text).splitlines()
+        for n in {f.line - 1 for f in detect("\n".join(lines), allow=self._check_allow()) if f.kind not in skip}:
+            if lines[n].strip() not in now:
+                lines[n] = "(민감 정보가 있던 줄이라 가림)"
+        return "\n".join(lines)
 
     def restored_text(self, current: str, old: str) -> str | None:
         """옛 글(old)로 되돌린 노트 글. 본문과 사람·AI가 쓰는 속성만 옛것으로 하고 번호·만든이 같은 서버 속성은 지금 것을 지킨다.
@@ -1621,11 +1669,17 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
         waiting = {r[0]: counts[r[1]] for r in self.index.numbers() if r[1] in counts} if counts else {}
         if commented:
             filters["paths"] = set(waiting) & filters.get("paths", set(waiting))
-        hits = self.index.search(query, **filters)
+        limit, offset = max(1, min(filters.pop("limit", 10), 200)), max(0, filters.pop("offset", 0))
+        if filters.get("type"):
+            self._type_filter(filters)
+        found = self.index.found(query, **filters)
+        hits = [h for h, _ in found]
         near = self.near(query, hits, **filters)
         if near and hits and hits[0].partial:
             hits = []  # 일부 낱말만 맞은 노트보다 뜻이 비슷한 노트가 낫다
-        hits = (hits + near)[: max(1, min(filters.get("limit", 10), 200))]
+        every = hits + near
+        hits = every[offset: offset + limit]
+        self.index.mark(query, [x for x in found if any(x[0] is h for h in hits)])
         results = []
         for h in hits:
             d = h.to_dict()
@@ -1635,19 +1689,40 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
             if h.path in waiting:
                 d["review_comments"] = waiting[h.path]
             results.append(d)
-        out: dict[str, Any] = {"ok": True, "count": len(hits), "results": results}
+        out: dict[str, Any] = {"ok": True, "count": len(hits), "total": len(every), "results": results}
+        if offset + limit < len(every):
+            out["has_more"], out["next_offset"] = True, offset + limit
         live = [h for h in hits if not h.old and not h.meaning]  # 지난 내용은 뒤에 있고, 고를 후보로 치지 않는다
         if hits and hits[0].meaning:
             out["hint"] = "글자가 맞는 노트는 없고 뜻이 비슷한 노트입니다. read_note로 읽어 찾던 노트가 맞는지 확인하세요."
         elif hits and hits[0].partial:
             out["partial"] = True
             out["hint"] = "모든 낱말이 맞는 노트가 없어 일부만 맞는 노트입니다. 찾던 노트가 맞는지 확인하고, 아니면 다른 표현으로 다시 찾아보세요."
-        elif len(live) >= 2 and live[0].score > 0 and live[1].score >= live[0].score * 0.8:
+        elif query.strip() and not offset and len(live) >= 2 and live[0].score > 0 and live[1].score >= live[0].score * 0.8:
             out["ambiguous"] = True
             out["hint"] = "후보가 비슷합니다. 추측하지 말고 사용자에게 어느 것인지 물어보세요."
         if not hits:
-            out["hint"] = "결과가 없습니다. 다른 표현이나 필터를 빼고 다시 찾아보세요."
+            out["hint"] = "이 뒤로는 결과가 없습니다." if every else "결과가 없습니다. 다른 표현이나 필터를 빼고 다시 찾아보세요."
         return out
+
+    def _type_filter(self, filters: dict[str, Any]) -> None:
+        """type에 틀 이름이나 화면 이름을 줘도 찾게 한다. 요청·장애와 할 일·일정은 저장할 때 모두 task라 속성으로 가른다:
+        요청·장애(issue)는 form으로, 일정(event)은 날짜(date)가 있는 일, 할 일(todo)은 없는 일."""
+        name = str(filters["type"]).strip()
+        tpl = self.templates.find(name)
+        kind = tpl.type if tpl else name
+        if not tpl and kind not in TYPES and kind != "inbox" and not self.index.list(type=kind):
+            raise NoteError("unknown_type", f"알 수 없는 종류: {name}",
+                            fix=f"type은 {', '.join(sorted({'inbox', 'task', *TYPES, *self.templates.all()}))} 중 하나입니다.")
+        filters["type"] = kind
+        if not tpl or kind != "task" or tpl.key == "task":
+            return
+        got = set()
+        for r in self.index.context_rows():
+            form, dated = r["props"].get("form") or "", bool(r["props"].get("date"))
+            if r["type"] == "task" and (form == tpl.form if tpl.form else not form and dated == (tpl.key == "event")):
+                got.add(r["path"])
+        filters["paths"] = got & filters.get("paths", got)
 
     def near(self, query: str, hits: list[Hit], **filters: Any) -> list[Hit]:
         """뜻이 비슷한 노트. 같은 필터를 거치고, 글자로 이미 나온 노트와 지난 내용은 뺀다."""
@@ -1657,7 +1732,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
         pool = {h.path: h for h in self.index.pool(**filters)}
         have = {h.path for h in hits if not h.partial}
         out = []
-        for n in self.meaning.near(query, pool):
+        # 글자가 모두 맞는 노트가 이미 있으면 뜻만 비슷한 노트는 더 가까운 것만 붙인다
+        for n in self.meaning.near(query, pool, MIN_BESIDE if have else MIN_SCORE):
             if n.path not in have:
                 h = pool[n.path]
                 h.meaning, h.score, h.matched, h.section, h.passage = True, n.score, ["meaning"], n.piece.section, n.piece.text
@@ -2949,7 +3025,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
         pr = _parse(full.read_bytes(), rel).properties
         if pr.get("type") != "task":
             raise NoteError("not_task", "일정(task) 노트가 아닙니다.")
-        due, start = day_of(pr.get("due")), day_of(pr.get("date"))
+        due, start = deadline(pr), day_of(pr.get("date"))
         if not due and not start:
             raise NoteError("bad_date", "미룰 날짜가 없습니다.")
         shift = self.postpone_day(rel, due=due, start=start, days=days) - (due or start)
@@ -2963,7 +3039,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
                 moved[k] = (datetime.fromisoformat(w) + shift).strftime("%Y-%m-%dT%H:%M")
             else:
                 moved[k] = (w + shift).isoformat()
-        return self.update_task(agent, task=rel, memo=memo, via=via.strip() or f"{days}일 미룸", **moved)
+        extra = {k: moved.pop(k) for k in ("internal_due",) if k in moved}
+        return self.update_task(agent, task=rel, memo=memo, via=via.strip() or f"{days}일 미룸", extra=extra or None, **moved)
 
     def _sync_meeting_checkbox(self, task: Note, title: str, done: bool) -> str | None:
         """일정을 뽑아낸 회의록 줄이 체크박스면 완료 여부를 맞춘다. 잠금 안에서 부른다."""
@@ -3077,7 +3154,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
                 if not overdue_only and (st != "done" or include_done or state == "done"):
                     undated.append(row)
                 continue
-            due = day_of(pr.get("due"))
+            due, inner = deadline(pr), inner_deadline(pr)
             late = st != "done" and due is not None and due < today
             if late:
                 row["overdue"] = True
@@ -3087,7 +3164,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
                 continue
             if st == "done" and not (include_done or state == "done"):
                 continue
-            if span[0] <= hi and span[1] >= lo:
+            if (span[0] <= hi and span[1] >= lo) or (inner and lo <= inner <= hi):  # 내부 마감만 이 기간인 일도
                 items.append((span[0], row))
             elif late and lo <= today <= hi:
                 overdue.append(row)

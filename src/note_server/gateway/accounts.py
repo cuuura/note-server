@@ -142,10 +142,11 @@ IP_MAX_FAILURES = 20  # IP 하나가 10분 동안 (아이디를 바꿔 가며) �
 USER_MAX_FAILURES = 50  # 한 아이디가 1시간 동안 (여러 IP에서) 틀린 횟수
 USER_LOCK_SECONDS = 3600
 SECRET_METHODS = ("password", "totp", "passkey")  # 비밀 노트를 열 때 물을 수 있는 것
-SESSION_TTL = 12 * 3600  # 웹 로그인이 유지되는 시간
-# 한 번 인증하면 비밀 노트를 열어 두는 시간(분). 로그인마다 따로라 '로그아웃할 때까지'는 로그인 유지 시간과 같다
+SESSION_TTL = 30 * 86400  # 웹 로그인이 유지되는 시간. 쓸 때마다 다시 이만큼 늘어난다(2026-12-29 사용자 결정)
+COOKIE_TTL = 400 * 86400  # 로그인 쿠키를 브라우저에 두는 시간(브라우저가 허용하는 최대). 끝나는 때는 서버의 SESSION_TTL이 정한다
+# 한 번 인증하면 비밀 노트를 열어 두는 시간(분). 로그인마다 따로다. 로그인이 길어져도 이것은 12시간을 넘기지 않는다
 SECRET_MINUTES = {1: "1분", 5: "5분", 15: "15분", 30: "30분", 60: "1시간", 240: "4시간",
-                  SESSION_TTL // 60: "로그아웃할 때까지"}
+                  720: "12시간"}
 SECRET_DEFAULT = 15
 DEVICE_COOKIE = "note_dev"
 DEVICE_TTL = 90 * 24 * 3600
@@ -640,7 +641,9 @@ class Accounts:
         if not u or not u.reviewer or u.disabled:
             return None
         if self._due("s:" + _h(sid)):
-            self._x("update sessions set last=? where token_hash=?", (time.time(), _h(sid)))
+            now = time.time()
+            self._x("update sessions set last=? where token_hash=?", (now, _h(sid)))
+            self._x("update tokens set expires=? where token_hash=? and kind='session'", (now + SESSION_TTL, _h(sid)))
         return u
 
     def _due(self, key: str) -> bool:

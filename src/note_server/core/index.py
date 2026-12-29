@@ -378,31 +378,20 @@ class Index:
                 for p, t, ty, s, no in self._db.execute(q + " ORDER BY path", args)
             ]
 
-    def search(
-        self,
-        query: str,
-        *,
-        type: str | None = None,
-        hub: str | None = None,
-        customer: str | None = None,
-        project: str | None = None,
-        status: str | None = None,
-        updated_after: str | None = None,
-        limit: int = 10,
-        paths: set[str] | None = None,
-        hide: frozenset[str] = frozenset(),
-    ) -> list[Hit]:
-        """paths를 주면 그 경로들 안에서만 찾는다(영역 필터)."""
-        found = self._find(query, type=type, hub=hub, customer=customer, project=project, status=status,
-                           updated_after=updated_after, paths=paths, hide=hide)
+    def found(self, query: str, **filters: Any) -> list[tuple[Hit, str]]:
+        """맞는 노트 전부와 본문, 점수 높은 순. filters: type·hub·customer·project·status·updated_after,
+        paths(그 경로들 안에서만), hide(뺄 상태)."""
+        return self._find(query, **filters)
+
+    def mark(self, query: str, found: list[tuple[Hit, str]]) -> None:
+        """본문이 맞은 노트에 맞는 대목을 적는다. 보일 것만 준다."""
         terms = self._terms(query) if query.strip() else []
-        for h, body in found[: max(1, min(limit, 200))]:
+        for h, body in found:
             if terms and "body" in h.matched:
                 got = [(sum(1 for t in terms if t.score(p.text.lower())), p) for p in pieces(body)]
                 n, best = max(got, key=lambda x: x[0], default=(0, None))
                 if n:
                     h.section, h.passage = best.section, best.text
-        return [h for h, _ in found[: max(1, min(limit, 200))]]
 
     def pool(self, **filters: Any) -> list[Hit]:
         """필터에 맞는 노트 전부(지난 내용 제외). 뜻으로 찾기가 이 안에서 고른다."""

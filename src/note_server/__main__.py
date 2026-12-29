@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
                     forwarded_allow_ips="*")
         return 0
 
-    from .gateway.mcp_app import build
+    from .gateway.mcp_app import build, http_app
 
     if args.command == "stdio":
         if settings.auth_mode != "none":
@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     spaces = Spaces(settings)
     if settings.embed_dir is not None:  # 뜻으로 찾기: 모델은 이 프로세스(창구)만 읽는다
         semantic.start(settings.embed_dir, lambda: [spaces.vault(n).meaning for n in spaces.names()])
-    app = build(settings, spaces=spaces).streamable_http_app(host=settings.host)
+    app = http_app(build(settings, spaces=spaces), settings.host)
     app.add_exception_handler(405, back_to_page)
     if settings.auth_mode == "token":
         from .gateway.auth import QueryKeyMiddleware

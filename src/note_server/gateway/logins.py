@@ -12,7 +12,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from ..push import in_quiet
-from .accounts import DEVICE_COOKIE, SESSION_TTL, Accounts, User, device_label, set_device_cookie
+from .accounts import COOKIE_TTL, DEVICE_COOKIE, Accounts, User, device_label, set_device_cookie
 
 
 def open_session(r, request, accounts: Accounts, user: User, *, cookie: str, secure: bool, alerts: "LoginAlerts | None"):
@@ -22,7 +22,7 @@ def open_session(r, request, accounts: Accounts, user: User, *, cookie: str, sec
              and not accounts.knows_device(user.username, request.cookies.get(DEVICE_COOKIE, "")))
     dev = set_device_cookie(r, accounts, request, user.username, secure)
     sid = accounts.new_session(user.username, label=label, device=dev)
-    r.set_cookie(cookie, sid, max_age=SESSION_TTL, path="/", httponly=True, secure=secure, samesite="lax")
+    r.set_cookie(cookie, sid, max_age=COOKIE_TTL, path="/", httponly=True, secure=secure, samesite="lax")
     if fresh and alerts:
         alerts.device(user, accounts.device_key(sid), label)
     return r

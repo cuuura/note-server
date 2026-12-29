@@ -38,8 +38,7 @@ def unlock_url(next_: str) -> str:
 
 
 def keep_for(minutes: int) -> str:
-    name = SECRET_MINUTES.get(minutes, f"{minutes}분")
-    return name if name.endswith("까지") else name + " 동안"
+    return SECRET_MINUTES.get(minutes, f"{minutes}분") + " 동안"
 
 
 class SecretLock:

@@ -16,7 +16,7 @@ from . import progress
 from .errors import NoteError
 from .graph_check import suggest
 from .note import Note, body_links, link_targets
-from .schedule import day_of, task_span
+from .schedule import day_of, deadline, inner_deadline, task_span
 from .schema import AREAS, CONCEPTS, CUSTOMERS, HUBS, INBOX, LOGS, META, NOTES, PROJECTS, UNCHECKED
 
 if TYPE_CHECKING:
@@ -110,7 +110,7 @@ def _brief(r: dict, **more: Any) -> dict[str, Any]:
     if _is_task(r):
         pr = r["props"]
         out["state"] = pr.get("state") or "todo"
-        out.update({k: pr[k] for k in ("date", "end", "due", "owner", "priority", "form", "completed")
+        out.update({k: pr[k] for k in ("date", "end", "due", "internal_due", "owner", "priority", "form", "completed")
                     if pr.get(k) not in (None, "")})
         last = _last(r)
         if last:
@@ -131,7 +131,7 @@ def _put(out: dict[str, Any], key: str, items: Iterable[dict], limit: int = LIMI
 def _in_order(tasks: Iterable[dict]) -> list[dict]:
     """기한(없으면 날짜)이 이른 것부터. 날짜 없는 일은 뒤."""
     def key(r: dict):
-        d = day_of(r["props"].get("due")) or day_of(r["props"].get("date"))
+        d = deadline(r["props"]) or day_of(r["props"].get("date"))
         return d or date.max, r["title"]
     return sorted(tasks, key=key)
 
@@ -268,13 +268,15 @@ def _day(vault: Vault, rows: dict[str, dict]) -> dict[str, Any]:
         if pr.get("state") == "hold":
             held += 1
             continue
-        span, due = task_span(pr), day_of(pr.get("due"))
+        span, due, inner = task_span(pr), deadline(pr), inner_deadline(pr)
         touched = day_of(r["updated"][:10])
         if span and (span[1] < today or (due and due < today)):
             group = "overdue"
+        elif inner == today:
+            group = "today_tasks"
         elif span and span[0] <= today and (due is None or due == today or day_of(pr.get("date"))):
             group = "today_tasks"
-        elif span and span[0] <= today + timedelta(days=SOON_DAYS):
+        elif span and min(span[0], inner if inner and inner > today else span[0]) <= today + timedelta(days=SOON_DAYS):
             group = "upcoming"
         elif touched and (today - touched).days >= STALE_DAYS:
             group = "stale"

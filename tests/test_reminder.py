@@ -329,3 +329,15 @@ def test_reminder_opens_read_only_space_with_inbox_left(vault_dir, tmp_path, mon
     with pytest.raises(Stop):
         loop_spaces(Spaces(), c, 60)
     assert [a["body"] for a in PushStore(tmp_path / "p.db").alerts("main")] == ["점검"]
+
+
+def test_internal_deadline_is_a_deadline():
+    only, both = T("취합", internal_due="2026-12-30"), T("보고서", due="2027-01-08", internal_due="2026-12-30")
+    body = plan([only, both], at(2026, 12, 30, 8, 31), cfg(), holidays=HOL)[0].body
+    assert body == "[업무]\n오늘 기한: 취합\n내부 마감: 보고서 (12/30, 기한 1/8)"
+    eve = [a for a in plan([only, both], at(2026, 12, 29, 18, 1), cfg(), holidays=HOL) if a.kind == "due"]
+    assert [a.title for a in eve] == ["⏳ 내부 마감 내일까지"] * 2 and len({a.key for a in eve}) == 2
+    assert "기한 지남: 취합 (내부 마감 12/30)" in plan([only], at(2026, 12, 31, 8, 31), cfg(), holidays=HOL)[0].body
+    # 쉬는 날에 걸리면 마지막 근무일에
+    off = T("신정 취합", due="2027-01-08", internal_due="2027-01-01")
+    assert "내부 마감: 신정 취합 (1/1, 기한 1/8)" in plan([off], at(2026, 12, 31, 8, 31), cfg(), holidays=HOL)[0].body
