@@ -402,7 +402,7 @@ class Accounts:
 
     def revoke_app_tokens(self, username: str) -> None:
         """MCP로 연결한 앱의 토큰만 끊는다(화면 로그인은 그대로)."""
-        self._x("delete from tokens where username=? and kind in ('access','refresh')", (username,))
+        self._x("delete from tokens where username=? and kind in ('access','refresh','retired')", (username,))
         self._x("delete from codes where json_extract(data, '$.subject')=?", (username,))
         self._x("delete from app_links where username=?", (username,))
 
@@ -728,7 +728,7 @@ class Accounts:
 
     def drop_app(self, username: str, client_id: str) -> bool:
         hit = any(a["id"] == client_id for a in self.apps(username))
-        self._x("delete from tokens where username=? and client_id=? and kind in ('access','refresh')", (username, client_id))
+        self._x("delete from tokens where username=? and client_id=? and kind in ('access','refresh','retired')", (username, client_id))
         self._x("delete from codes where json_extract(data, '$.subject')=? and json_extract(data, '$.client_id')=?",
                 (username, client_id))
         self._x("delete from app_links where username=? and client_id=?", (username, client_id))
@@ -999,8 +999,28 @@ class Accounts:
         h = _h(token)
         r = self._x("select pair from tokens where token_hash=?", (h,))
         self._x("delete from tokens where token_hash=?", (h,))
+        self._x("delete from tokens where kind='retired' and pair=?", (h,))
         if r and r[0][0]:
             self._x("delete from tokens where token_hash=?", (r[0][0],))
+            self._x("delete from tokens where kind='retired' and pair=?", (r[0][0],))
+
+    # 갱신에 쓴 refresh 토큰(kind='retired', pair는 그것으로 새로 준 access 토큰). 앱이 새 토큰을 받지 못했거나
+    # 두 요청이 함께 갱신하면 옛 토큰으로 다시 온다. 바로 버리면 앱은 다시 로그인해야 한다(2026-12-29).
+    def retire_token(self, refresh: str, new_access: str, until: float, access_until: float) -> None:
+        """새 토큰이 쓰일 때까지(늦어도 until까지) 옛 refresh를 한 번 더 받을 수 있게 둔다. 짝 access는 access_until까지."""
+        h = _h(refresh)
+        r = self._x("select pair, kind from tokens where token_hash=?", (h,))
+        if r and r[0][1] == "refresh" and r[0][0]:
+            self._x("update tokens set expires=min(coalesce(expires, ?), ?) where token_hash=?",
+                    (access_until, access_until, r[0][0]))
+        self._x("update tokens set kind='retired', pair=?, expires=min(coalesce(expires, ?), ?) where token_hash=?",
+                (_h(new_access), until, until, h))
+
+    def settle_token(self, access: str, until: float) -> None:
+        """새 access 토큰을 앱이 받아 썼다: 그 앞의 옛 refresh는 until까지만 받는다."""
+        h = _h(access)
+        if self._x("select 1 from tokens where kind='retired' and pair=? and expires > ?", (h, until)):
+            self._x("update tokens set expires=? where kind='retired' and pair=? and expires > ?", (until, h, until))
 
     def revoke_user_tokens(self, username: str, keep: tuple[str, ...] = ()) -> None:
         """이 계정의 로그인·기기·AI 앱을 모두 끊는다. keep에 든 토큰만 남긴다."""

@@ -1732,8 +1732,9 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
         pool = {h.path: h for h in self.index.pool(**filters)}
         have = {h.path for h in hits if not h.partial}
         out = []
-        # 글자가 모두 맞는 노트가 이미 있으면 뜻만 비슷한 노트는 더 가까운 것만 붙인다
-        for n in self.meaning.near(query, pool, MIN_BESIDE if have else MIN_SCORE):
+        # 글자가 모두 맞는 노트가 있으면 뜻만 비슷한 노트는 더 가까운 것만 붙인다. 필터에 걸려 빠진 것도 있는 것으로 친다
+        exact = have or any(not h.partial for h, _ in self.index.found(query, hide=filters.get("hide", frozenset())))
+        for n in self.meaning.near(query, pool, MIN_BESIDE if exact else MIN_SCORE):
             if n.path not in have:
                 h = pool[n.path]
                 h.meaning, h.score, h.matched, h.section, h.passage = True, n.score, ["meaning"], n.piece.section, n.piece.text
@@ -1803,6 +1804,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
                                                      *(str(x) for x in (sections or {}).values())]), agent)
             out = self._create_locked(agent, type, title, properties, sections, lead,
                                       template=tpl if strict else None)
+            if out.get("already_saved"):
+                return out
             if type == "meeting":
                 rel = out["path"]
                 _, full = self._resolve(rel)
@@ -1980,6 +1983,12 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
             errs.extend(self._check_category(props.get("category")))
         existing = self.index.titles()
         clash = existing.get(title.lower())
+        def made() -> dict[str, Any] | None:
+            return self._already_made(clash, sent_props, sections or {}, lead, agent) if clash and not is_person(agent) else None
+
+        sent_props = dict(props)
+        if out := made():
+            return out
         if clash and (type == "task" or type in DATED_RECORDS):
             # 같은 이름의 일정·기록이 또 있을 수 있다 (정기 점검, 같은 사람과의 통화 등): 날짜를 붙여 구분한다
             day = day_of(props.get("date")) or day_of(props.get("due"))
@@ -1987,6 +1996,8 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
                 title = f"{title} ({day.isoformat()})"
                 filled["title"] = title
                 clash = existing.get(title.lower())
+                if out := made():
+                    return out
         if clash:
             errs.append(NoteError(
                 "duplicate", f"같은 이름의 노트가 있습니다: {clash}",
@@ -2060,6 +2071,35 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
             filled["inbox_done"] = done
         return {"ok": True, "path": rel, "title": title, "number": filled["number"], "version": version,
                 "filled_by_server": filled, "status": "draft"}
+
+    def _already_made(self, rel: str, props: dict[str, Any], sections: dict[str, str], lead: str, agent: Agent) -> dict[str, Any] | None:
+        """AI가 똑같은 노트를 다시 보냈으면(저장 뒤 답을 받지 못해 되풀이한 요청) 이미 있는 노트를 돌려준다.
+        오늘 만든 노트이고 보낸 속성과 본문이 모두 그대로일 때만. 그사이 고친 노트면 None."""
+        try:
+            data = self._resolve(rel)[1].read_bytes()
+            note = _parse(data, rel)
+        except (NoteError, OSError):
+            return None
+
+        def same(a: str, b: str | None) -> bool:
+            return b is not None and (a.strip() == b.strip() or self.link_secrets(a.strip())[0] == b.strip())
+
+        if note.properties.get("type") == "inbox" or note.properties.get("status") != "draft":
+            return None
+        if day_of(note.properties.get("created")) != self._now().date():
+            return None
+        if any(not _same(note.properties.get(k), v) for k, v in props.items()):
+            return None
+        sent = {k: str(v) for k, v in sections.items() if str(v).strip()}
+        if progress.SECTION in sent and props.get("form") == "issue":
+            sent[progress.SECTION] = progress.sign_all(sent[progress.SECTION], agent.actor,
+                                                       self._inbox_numbers(link_targets(props.get("source"))))
+        have = {s.name: s.content for s in note.sections if s.content.strip()}
+        if set(sent) != set(have) or not all(same(v, have[k]) for k, v in sent.items()) or (lead.strip() and not same(lead, note.lead)):
+            return None
+        return {"ok": True, "path": rel, "title": PurePosixPath(rel).stem, "number": note.properties.get("number"),
+                "version": version_hash(data), "status": "draft", "already_saved": True,
+                "message": "똑같은 노트가 이미 저장돼 있어 새로 만들지 않았습니다."}
 
     def reopen_inbox(self, reviewer: str, *, path: str, base_hash: str, comment: str = "") -> dict[str, Any]:
         """사람이 수집함 노트를 AI에게 다시 정리하라고 돌려보낸다: status를 new로, 의견은 검토 기록에.
@@ -2744,6 +2784,9 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
                 raise NoteError("conflict", "그사이 다른 곳(에이전트 등)에서 이 일정이 바뀌었습니다.",
                                 fix="다시 읽어(read_note) 바뀐 내용을 확인한 뒤 고치세요.")
             original = note.render()
+            again = memo.strip() and not is_person(agent) and self._memo_there(note, memo.strip(), names, agent)
+            if again:  # 저장 뒤 답을 받지 못해 되풀이한 요청
+                memo = ""
             if changes.get("follows"):
                 changes["follows"] = self._follow_links(changes["follows"], rel)
             # 일정은 진행 상황이라 검증된 일정의 영역도 AI가 승인 없이 바꾼다(2026-12-21 사용자 결정)
@@ -2760,6 +2803,7 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
             self._add_sources(note, names, original)
             if not changes and not memo.strip() and not sections and note.render() == original:
                 out = {"ok": True, "path": rel, "version": version_hash(full.read_bytes()), "unchanged": True,
+                        **({"already_saved": True} if again else {}),
                         "properties": {k: _fmt(note.properties.get(k)) for k in ("state", "date", "end", "due")}}
                 self._merged(out, names, rel, agent)
                 if unsure is not None:
@@ -2951,6 +2995,19 @@ class Vault(AskMixin, RelateMixin, KnowledgeMixin, MissingMixin, WorkLockMixin):
             self._validate(note)
             self._write(path, self._resolve(path)[1], note.render(), agent, f"반복 이어 적음: {path}")
         return {"path": path, "title": PurePosixPath(path).stem, "number": pr["number"], "existing": True}
+
+    def _memo_there(self, note: Note, memo: str, inbox: list[str], agent: Agent) -> bool:
+        """같은 날 같은 AI가 같은 말을 이미 적었는지."""
+        today = self._now().date()
+        if note.properties.get("form") == "issue":
+            sec = note.section(progress.SECTION)
+            entry = progress.line(today, memo, agent.actor, self._inbox_numbers(inbox))
+            return bool(sec) and any(f"\n{sec.content}\n".find(f"\n{x}\n") >= 0 for x in (entry, self.link_secrets(entry)[0]))
+        sec = note.section("진행 기록")
+        head = re.compile(rf"^- {today.isoformat()} \d\d:\d\d {re.escape(agent.name)}: ")
+        return bool(sec) and "\n" not in memo and any(
+            head.match(x) and head.sub("", x).split("; ")[-1] == memo.split("; ")[-1] and x.endswith(memo)
+            for x in sec.content.splitlines())
 
     def _untouched_next(self, note: Note, completed: str) -> tuple[str, str] | None:
         """이 일정을 끝낼 때 만들고 그 뒤로 아무도 손대지 않은 다음 회차의 (경로, 버전)."""

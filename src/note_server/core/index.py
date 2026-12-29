@@ -20,7 +20,7 @@ from typing import Any
 from .linkhints import NoteRow
 from .note import Note, body_links, link_targets
 from .query import Term, hit_words, parse
-from .schema import CONCEPTS, CUSTOMERS, HUBS, PROJECTS, SEALED_FOLDERS, tucked
+from .schema import CONCEPTS, CUSTOMERS, HUBS, INBOX, PROJECTS, SEALED_FOLDERS, tucked
 from .semantic import pieces
 
 SKIP_DIRS = {".git", ".obsidian", ".trash", ".note-server"}
@@ -356,6 +356,13 @@ class Index:
         with self._lock:
             return [NoteRow(p, t, ty, st, sm or "", [a for a in (al or "").split("\n") if a], no)
                     for p, t, ty, st, sm, al, no in self._db.execute(q)]
+
+    def inbox_results(self) -> dict[str, list[str]]:
+        """수집함 노트 경로 → 그것으로 만들거나 합친 노트 이름들."""
+        q = "SELECT m.path, f.props FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed=0 AND m.path LIKE ?"
+        with self._lock:
+            rows = self._db.execute(q, (INBOX + "/%",)).fetchall()
+        return {p: link_targets(json.loads(props or "{}").get("notes")) for p, props in rows}
 
     def area_rows(self) -> list[tuple[str, str, str | None, str | None, str | None, str | None]]:
         """(경로, 제목, 종류, 직접 단 영역(영역 노트는 상위), 고객사, 프로젝트). 영역 계산용(비밀 노트 제외)."""

@@ -49,8 +49,13 @@ class _Client(OAuthClientInformationFull):
 
 _LOOPBACK = {"localhost", "127.0.0.1", "[::1]", "::1"}
 
-ACCESS_TTL = 3600
+# 토큰은 요청마다 DB에서 확인하므로 연결을 끊거나 비밀번호를 바꾸면 남은 시간과 관계없이 바로 막힌다.
+# 1시간이면 갱신이 잦고, 갱신을 빠뜨리는 앱은 그때마다 다시 연결해야 했다(2026-12-29).
+ACCESS_TTL = 7 * 24 * 3600
 REFRESH_TTL = 30 * 24 * 3600
+RETRY_TTL = 24 * 3600  # 새 토큰이 한 번도 쓰이지 않았으면 옛 refresh로 다시 받을 수 있는 시간
+OVERLAP = 60  # 새 토큰이 쓰인 뒤 옛 refresh를 더 받는 시간(함께 갱신한 요청)
+OLD_ACCESS = 3600  # 갱신한 뒤 옛 access 토큰이 남는 시간
 
 
 class LocalOAuthProvider:
@@ -94,21 +99,27 @@ class LocalOAuthProvider:
 
     async def load_refresh_token(self, client, refresh_token: str) -> RefreshToken | None:
         d = self.accounts.load_token(refresh_token, "refresh")
+        d = d or self.accounts.load_token(refresh_token, "retired")
         if not d or d["client_id"] != client.client_id or not self._active(d["username"]):
+            why = "없거나 기한이 지난 토큰" if not d else "다른 앱의 토큰" if d["client_id"] != client.client_id else "멈춘 계정"
+            print(f"[MCP 토큰 갱신 거부] {self.accounts.app_name(client.client_id)}: {why}", flush=True)
             return None
         return RefreshToken(token=refresh_token, client_id=d["client_id"], scopes=d["scopes"],
                             expires_at=int(d["expires"]) if d["expires"] else None,
                             resource=d["resource"], subject=d["username"])
 
     async def exchange_refresh_token(self, client, refresh_token: RefreshToken, scopes: list[str]) -> OAuthToken:
-        self.accounts.drop_token(refresh_token.token)  # 회전: 쓴 refresh 토큰과 짝 access 토큰을 버린다
-        return self._issue(client.client_id, refresh_token.subject or "", scopes or refresh_token.scopes,
-                           refresh_token.resource)
+        new = self._issue(client.client_id, refresh_token.subject or "", scopes or refresh_token.scopes,
+                          refresh_token.resource)
+        now = time.time()
+        self.accounts.retire_token(refresh_token.token, new.access_token, now + RETRY_TTL, now + OLD_ACCESS)
+        return new
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         d = self.accounts.load_token(token, "access")
         if not d or not self._active(d["username"]):
             return None
+        self.accounts.settle_token(token, time.time() + OVERLAP)
         self.accounts.touch_app(d["username"], d["client_id"])
         return AccessToken(token=token, client_id=d["client_id"], scopes=d["scopes"],
                            expires_at=int(d["expires"]) if d["expires"] else None,

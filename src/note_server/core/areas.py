@@ -2,6 +2,7 @@
 
 - 영역은 노트(05-areas, type: area)다. parent로 상위 영역을 가리켜 나무를 이룬다. 최상위는 '업무'와 '개인'.
 - 노트는 area 속성으로 영역을 직접 달거나, 프로젝트·고객사에서 물려받는다(직접 > 프로젝트 > 고객사).
+- 영역이 없는 수집함 원본은 정리된 결과 노트의 영역을 따른다. 결과가 여러 영역이면 첫 결과의 영역으로 보이고, 찾기는 모두에서 된다.
   물려받는 값은 파일에 쓰지 않고 여기서 계산하므로, 고객사의 영역을 바꾸면 딸린 노트가 함께 옮겨 간다.
 - 아무것도 없는 노트는 만들 때 서버가 기본 소속을 직접 적어 둔다(나중에 기본 소속을 바꿔도 옛 노트는 그대로).
 - 영역으로 거를 때는 그 영역과 하위 영역 전부가 들어간다.
@@ -80,7 +81,8 @@ class AreaSettings:
 class AreaView:
     """영역 나무와 노트별 영역(직접·물려받음). 색인 한 시점의 계산 결과다."""
 
-    def __init__(self, nodes: dict[str, AreaNode], rows: list[tuple], default: str = ""):
+    def __init__(self, nodes: dict[str, AreaNode], rows: list[tuple], default: str = "",
+                 results: dict[str, list[str]] | None = None):
         self.nodes = nodes  # 소문자 이름 -> 노드
         self._rows = rows
         self.default_name = default
@@ -117,6 +119,14 @@ class AreaView:
             self._eff[r[0]] = a
             if why:
                 self._why[r[0]] = why
+        self._also: dict[str, set[str]] = {}  # 결과가 여러 영역에 걸친 수집함 원본 → 그 영역들(소문자)
+        for path, names in (results or {}).items():
+            if self._eff.get(path):
+                continue
+            got = [a for n in names if (src := by_title.get(n.lower())) and (a := self._eff.get(src[0]))]
+            if got:
+                self._eff[path], self._why[path] = got[0], "notes"
+                self._also[path] = {a.lower() for a in got}
 
     # --- 나무 ---
     def node(self, name: str | None) -> AreaNode | None:
@@ -181,13 +191,13 @@ class AreaView:
         return {p for p in self._eff if self.is_personal(p)}
 
     def source_of(self, path: str) -> str:
-        """영역을 어디서 얻었나: area(직접)·project·customer·self(영역 노트) 또는 ''(없음)."""
+        """영역을 어디서 얻었나: area(직접)·project·customer·self(영역 노트)·notes(정리된 결과) 또는 ''(없음)."""
         return self._why.get(path, "")
 
     def paths_in(self, name: str) -> set[str]:
         """그 영역(과 하위 영역)에 드는 노트 경로. 영역 노트 자신들도 들어간다."""
         keys = self.descendants(name)
-        return {p for p, a in self._eff.items() if a and a.lower() in keys}
+        return {p for p, a in self._eff.items() if a and (a.lower() in keys or self._also.get(p, set()) & keys)}
 
     def counts(self) -> dict[str, int]:
         """영역(소문자) -> 그 영역에 직접 든 노트 수(영역 노트 제외)."""
@@ -270,7 +280,7 @@ def build(index: Index, vault_root: Path, default: str = "") -> AreaView:
             str(pr.get("summary") or ""), [str(a) for a in (pr.get("aliases") or []) if a],
             str(pr.get("extras") or ""),
         )
-    return AreaView(nodes, rows, default)
+    return AreaView(nodes, rows, default, index.inbox_results())
 
 
 def area_link(name: str) -> str:

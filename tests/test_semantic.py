@@ -127,6 +127,13 @@ def test_far_meanings_only_when_letters_miss(notes):
     _put(notes, "10-notes", "하수구 점검 차례", "차례대로 한다.", type="howto")
     notes.index.sync()
     assert titles(notes, q) == ["하수구 점검 차례"]
+    # 글자가 맞는 노트가 필터에 걸려 빠져도 어렴풋한 것으로 채우지 않는다
+    q = "점검 분담금"
+    assert notes.search(q, type="task")["count"] == 1
+    _put(notes, "10-notes", "분담금 점검 차례", "차례대로 한다.", type="howto")
+    notes.index.sync()
+    assert notes.search(q, type="task")["count"] == 0
+    assert notes.search("분담금", type="task")["count"] == 1  # 뜻이 가까우면 그대로 붙는다
 
 
 def test_embeds_are_not_text():

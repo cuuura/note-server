@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import functools
+import hashlib
+import json
 from collections.abc import Callable
+from datetime import date as date_type
 from typing import Any
 
 from mcp.server.auth.settings import (
@@ -62,7 +65,8 @@ LINKED_NOTICE = ("linked는 이 일에 이어 둔 노트입니다. 답에서 '#�
 # 수집함 노트를 읽으면 붙인다. 규정이 나뉘기 전에 만든 예약 작업은 수집함 규정을 따로 읽을 줄 모른다
 INBOX_NOTICE = '정리하기 전에 get_guidelines(type="inbox")를 읽으세요. 이미 읽었으면 그대로 진행하세요.'
 # get_guidelines 결과에 도구 이름과 함께 붙인다. ChatGPT는 도구 목록을 스스로 새로 받지 않아 옛 도구로 일하고도 모른다
-TOOLS_NOTICE = ("tools는 지금 서버에 있는 도구입니다. 이 가운데 네가 쓸 수 없는 것이 있거나 규정에 나온 매개변수가 네 도구에 없으면, "
+TOOLS_NOTICE = ("tools는 지금 서버에 있는 도구이고 tools_version은 그 도구 판입니다. 네 get_guidelines 도구 설명 끝에 적힌 '도구 판'이 "
+                "이것과 다르거나 없으면, 또는 tools 가운데 네가 쓸 수 없는 것이 있으면, "
                 "앱이 옛 도구 목록을 쓰는 것입니다. 있는 도구로 하던 일을 마치고, 사용자에게 앱의 NeuroNote 연결을 새로고침(ChatGPT는 "
                 "chatgpt.com/plugins에서 NeuroNote의 Refresh)한 뒤 새 대화를 열어 달라고 한 번 알리세요. "
                 "사용자가 일부러 끈 도구라고 하면 다시 말하지 마세요.")
@@ -173,6 +177,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         return lambda fn: register(fn, kind)
 
     tools: list[str] = []  # 지금 서버의 도구 이름
+    version = [""]  # 도구 판: 도구의 이름·설명·매개변수가 바뀌면 달라진다
 
     def register(fn: Callable[..., dict], kind: ToolAnnotations) -> Callable[..., dict]:
         tools.append(fn.__name__)
@@ -239,7 +244,7 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         g = vault.profile.load().guide
         out = guidelines(None, names, g.preset, g.extra, vault.profile.contact_allowed(),
                          templates=vault.templates.all())
-        return {**out, "tools": tools, "tools_notice": TOOLS_NOTICE}
+        return {**out, "tools": tools, "tools_version": version[0], "tools_notice": TOOLS_NOTICE}
 
     @tool(READS)
     def search(
@@ -606,16 +611,24 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
     ) -> dict:
         """기간으로 일정을 찾는다. range는 today·tomorrow·this_week·next_week·this_month·next_month·overdue
         (주는 월요일 시작), 아니면 start·end(YYYY-MM-DD)를 준다. 둘 다 없으면 이번 주.
-        끝난(done) 일정은 include_done이나 state="done"일 때만 나온다. 결과의 today로 오늘 날짜를 안다.
+        query(제목의 낱말)만 주고 기간을 비우면 끝난 일까지 모든 기간에서 찾는다(같은 일이 있는지 볼 때).
+        그 밖에는 끝난(done) 일정은 include_done이나 state="done"일 때만 나온다. 결과의 today로 오늘 날짜를 안다.
         기간 안에 기한이 지난 일이 있으면 overdue로 따로 준다. category(일의 구분)·priority·customer로 거를 수 있고,
         날짜를 정하지 않은 할 일은 undated로 따로 준다. form이 issue면 요청·장애다.
         area(영역 이름: 개인, 업무, 회사 이름 등)를 주면 그 영역과 하위 영역의 일정만 준다. 결과마다 area(영역 경로)가 있다.
         holidays는 그 기간의 공휴일(사용자 거주 국가 기준)이다. 날짜를 정할 때 공휴일을 피한다."""
         _, vault, _ = ctx("read")
-        return vault.schedule(
+        every = bool(query and query.strip()) and not (range or start or end)
+        if every:
+            start, end, include_done = date_type.min.isoformat(), date_type.max.isoformat(), True
+        out = vault.schedule(
             range=range, start=start, end=end, state=state, customer=customer, project=project,
             owner=owner, query=query, include_done=include_done, category=category, priority=priority, area=area,
         )
+        if every:
+            out["from"] = out["to"] = None
+            out["period"] = "all"
+        return out
 
     @tool(READS)
     def list_areas() -> dict:
@@ -705,6 +718,12 @@ def build(settings: Settings, vault: Vault | None = None, spaces: Spaces | None 
         a, vault, _ = ctx("draft")
         return vault.set_categories(a, categories, rename or {})
 
+    # 도구 판을 get_guidelines 설명에 적는다. 앱이 옛 도구 목록을 쥐고 있으면 결과의 tools_version과 어긋나 AI가 알아챈다
+    found = server._tool_manager.list_tools()
+    spec = [(t.name, t.description, t.parameters) for t in found]
+    version[0] = hashlib.sha256(json.dumps(spec, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:8]
+    rules = next(t for t in found if t.name == "get_guidelines")
+    rules.description = f"{rules.description}\n도구 판: {version[0]}"
     return server
 
 
