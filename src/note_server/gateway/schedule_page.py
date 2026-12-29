@@ -24,11 +24,11 @@ from ..core.repeat import rule_ko
 from ..core.schema import CUSTOMERS, DUE_BASIS_KO, PRIORITY_KO, PROJECTS, TASK_PRIORITIES
 from ..core.schedule_settings import country_name, holiday_map, supported_countries
 from ..core.vault import Agent
+from .home_list import STATE_KO
 from .links import flash_ref, flash_text, next_ref, note_url, ref_q, target
 from .review import COOKIE, ReviewApp, _csrf
 from .viewer import _json_attr
 
-STATE_KO = {"todo": "할 일", "doing": "진행 중", "hold": "보류", "done": "끝남"}
 ACTIONS = {"done": "완료", "doing": "진행 중", "todo": "할 일로", "hold": "보류",
            "later1": "하루 미룸", "later7": "일주일 미룸"}
 LATER = {"later1": 1, "later7": 7}  # 미룰 날 수. 업무는 쉬는 날에 걸리면 다음 근무일로 간다

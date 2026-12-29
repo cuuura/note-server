@@ -52,7 +52,7 @@ def test_notes_are_split_by_mode(web):
     assert "2026년 11월" in tree and "A사 통화" not in mine
     people = tree.split('class="tp tp-u"', 1)[1]
     assert "<span>지민</span>" in people and "지민과 통화" in people
-    assert "다가오는 일정" in mine and "집들이" in mine and "최근 메모" in mine
+    assert "하는 일" in mine and "집들이" in mine and "최근 메모" in mine
     # 고른 모드는 다음에 열 때도 그대로다
     assert 'data-mode="personal"' in c.get("/notes").text
     kinds = c.get("/notes/folder?k=" + quote("기록")).text

@@ -237,7 +237,7 @@ def test_open_tidied_note_is_not_in_tree(vault, tmp_path):
     rel = _put(vault, "보던 자료")
     c = _client(vault, tmp_path)
     c.post("/review/login", data={"username": "me", "password": PW})
-    tree = '<summary><span>수집함</span>'
+    tree = '<span>수집함</span>'
     assert tree in c.get(note_url(vault, rel)).text
     _draft(vault, source="[[보던 자료]]")
     page = c.get(note_url(vault, rel)).text

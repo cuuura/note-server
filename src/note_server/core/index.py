@@ -274,7 +274,25 @@ class Index:
             out.append({"path": path, "title": title, "type": ty, "status": st, "summary": sm or "", "links": links,
                         "src": src, "customer": link_targets(pr.get("customer")),
                         "project": link_targets(pr.get("project")), "people": _names(pr.get("people")),
+                        "state": str(pr.get("state") or ""),
                         "date": str(pr.get("date") or pr.get("due") or created or "")[:10]})
+        return out
+
+    def home_rows(self) -> list[dict]:
+        """비밀 노트를 뺀 모든 노트의 속성(본문 없이). 노트 첫 화면 목록용."""
+        q = ("SELECT m.path, m.title, m.type, m.status, m.summary, m.number, m.created, m.updated, f.props "
+             "FROM meta m JOIN fts f ON f.path = m.path WHERE m.sealed = 0")
+        with self._lock:
+            rows = self._db.execute(q).fetchall()
+        out = []
+        for path, title, ty, st, sm, no, created, updated, props in rows:
+            try:
+                pr = json.loads(props or "{}")
+            except ValueError:
+                pr = {}
+            out.append({"path": path, "title": title, "type": ty, "status": st, "summary": sm or "", "number": no,
+                        "created": created or "", "updated": updated or "", "props": pr,
+                        "customer": link_targets(pr.get("customer")), "project": link_targets(pr.get("project"))})
         return out
 
     def context_rows(self) -> list[dict]:
