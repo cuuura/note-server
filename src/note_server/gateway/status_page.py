@@ -89,8 +89,7 @@ class StatusPage:
             f'<li><span>{SERVICES[o["name"]].label}</span><span>{when(o["start"], tz, now)}'
             f'{" · " + span(o["end"] - o["start"]) if o["end"] else "부터"}</span></li>'
             for o in self.watch.history() if o["name"] in SERVICES)
-        return (f'{CSS}<a class="crumb" href="/admin">← 회원 관리</a><div class="phead"><h1 class="title">서버 상태</h1></div>'
-                f'{self._top(states, now)}'
+        return (f'{CSS}{self._top(states, now)}'
                 + (f'<div class="box"><ul class="stl">{"".join(self._row(s, now) for s in states)}</ul></div>' if states else "")
                 + '<div class="box"><h3>버전과 저장</h3><dl class="kv" style="margin-bottom:0">'
                 + "".join(f"<dt>{k}</dt><dd>{html.escape(v)}</dd>" for k, v in info) + "</dl></div>"
@@ -100,7 +99,7 @@ class StatusPage:
         user, deny = self.admin._admin(request)
         if deny:
             return deny
-        return self.admin._page(request, user, "서버 상태", await run_in_threadpool(self.html))
+        return self.admin.section(request, user, "status", await run_in_threadpool(self.html))
 
     def mount(self, server) -> None:
         server.custom_route("/admin/status", methods=["GET"], include_in_schema=False)(self.page)

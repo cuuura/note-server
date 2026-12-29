@@ -216,3 +216,29 @@ def test_intake_records_raw_usage(vault, tmp_path):
             break
         time.sleep(0.05)
     assert got and got.bytes >= 500 and at > 0
+
+
+def test_admin_categories(vault, tmp_path):
+    """회원 관리와 회원 한 명의 화면은 카테고리로 나뉘고, 저장하면 그 카테고리로 돌아와 결과를 한 번 보여 준다."""
+    c, acc, _ = _setup(vault, tmp_path)
+    _login(c, "boss")
+    page = c.get("/admin").text
+    nav = page[page.index('<nav class="setn"'):]
+    nav = nav[:nav.index("</nav>")]
+    assert re.findall(r'<a href="([^"]+)"', nav) == ["#g-people", "#g-join", "#g-space", "/admin/status", "/admin/usage", "/admin/log"]
+    assert 'class="setw home"' in page and '<div class="setp on" id="g-people"' in page
+    tok = _csrf(page)
+    r = c.post("/admin/space/add", data={"csrf": tok, "name": "kids"}).text
+    assert '<div class="setp on" id="g-space"' in r and 'class="setw"' in r and r.count("공간을 만들었어요") == 1
+    # 저마다 주소가 있는 카테고리도 같은 메뉴를 보인다
+    for key in ("status", "usage", "log"):
+        t = c.get(f"/admin/{key}").text
+        assert f'<a href="/admin/{key}" aria-current=true>' in t and '<a href="/admin#g-people">' in t and len(re.findall(r'<div class="setp[ "]', t)) == 1
+    # 회원 한 명
+    t = c.get("/admin/user", params={"u": "me"}).text
+    assert re.findall(r'<a href="#g-(\w+)"', t) == ["account", "login", "sync", "end"]
+    r = c.post("/admin/user", data={"csrf": tok, "u": "me", "action": "logout"}).text
+    assert '<div class="setp on" id="g-login"' in r and r.count("연결을 모두 끊었어요") == 1
+    # 나간 회원은 있을 때만
+    r = c.post("/admin/user", data={"csrf": tok, "u": "me", "action": "delete", "confirm": "me"}).text
+    assert '<div class="setp on" id="g-left"' in r and "내보냈어요: me" in r

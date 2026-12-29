@@ -56,9 +56,8 @@ class LogPage:
         body = "".join(f'<h2 class="sub">{d}</h2><div class="box"><ul class="log">{"".join(x)}</ul></div>' for d, x in days.items())
         if more:
             body += f'<p><a class="gh" href="/admin/log?{e(urlencode({"u": who, "k": kind, "before": rows[-1]["id"]}))}">더 보기</a></p>'
-        return self.admin._page(request, me, "관리 기록", (
-            f'{CSS}<a class="crumb" href="/admin">← 회원 관리</a><div class="phead"><h1 class="title">관리 기록</h1></div>'
-            '<p class="cnt">회원과 권한을 바꾼 일을 1년 동안 남겨요. 비밀번호 같은 값은 적지 않아요.</p>'
+        return self.admin.section(request, me, "log", (
+            f'{CSS}<p class="cnt" style="margin-top:0">회원과 권한을 바꾼 일을 1년 동안 남겨요. 비밀번호 같은 값은 적지 않아요.</p>'
             f'<form class="fil"><select name="u" aria-label="회원">{opts("모든 회원", [(n, n) for n in names], who)}</select>'
             f'<select name="k" aria-label="일 종류">{opts("모든 일", KINDS.items(), kind)}</select><button class="gh">보기</button></form>'
             + (body or '<p class="empty">아직 기록이 없어요.</p>')))

@@ -4,12 +4,14 @@
 찾기는 서버에 묻지 않는다. 찾는 대상은 화면에 있는 제목(h2·h3)과 글이라, 칸이 늘어도 여기를 고칠 일이 없다.
 JS가 꺼져 있으면 모든 칸이 이어서 보인다.
 - PC: 왼쪽에 카테고리, 오른쪽에 그 칸들. 휴대폰: 카테고리 목록에서 골라 들어가고 '‹ 설정'으로 돌아온다.
+- 틀(frame)은 회원 관리 화면(admin_page.py)도 같이 쓴다.
 """
 
 from __future__ import annotations
 
 import html
 import json
+from typing import NamedTuple
 
 # (키, 이름, 설명, 들어가는 칸의 id 순서)
 GROUPS = (
@@ -43,9 +45,10 @@ CSS = """<style>
 .setn{position:sticky;top:76px;display:grid;gap:2px}.setn a{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:8px;color:var(--fg)}
 .setn a:hover{background:var(--soft);text-decoration:none}.setn svg{width:18px;height:18px;flex:none;color:var(--mut)}
 .setn small,.setn .go{display:none}.setn b{font-weight:500;font-size:15px}
+.setn em{font-style:normal;font-size:12px;font-weight:600;border-radius:99px;padding:1px 8px;margin-left:6px;background:var(--acc);color:#fff}
 .setw:not(.finding) .setn a[aria-current]{background:var(--soft)}.setw:not(.finding) .setn a[aria-current] b{font-weight:700}
 .setw:not(.finding) .setn a[aria-current] svg{color:var(--acc)}
-.setb{min-width:0}.setp>.setbox:first-of-type{margin-top:0}.setp .setbox{scroll-margin-top:76px}.setp+.setp{margin-top:16px}
+.setb{min-width:0}.setp>.setbox:first-of-type{margin-top:0}.setp [id]{scroll-margin-top:76px}.setp+.setp{margin-top:16px}
 .setph{display:none}.setw .setr{display:none}.setw.finding .setr{display:block}.setw.finding .setp{display:none}
 .setr a{display:block;padding:12px 16px;color:var(--fg);border-top:1px solid var(--line)}.setr a:first-child{border-top:0}
 .setr a:hover,.setr a.on{background:var(--soft);text-decoration:none}.setr a.on{box-shadow:inset 3px 0 0 var(--acc)}
@@ -62,43 +65,64 @@ CSS = """<style>
 .setph{display:flex;align-items:center;gap:4px;margin:0 0 12px}.setph a{display:flex;align-items:center;min-height:44px;margin-left:-8px;padding:0 10px 0 2px;color:var(--acc)}
 .setph h2{font-size:20px;margin:0}
 .setw.finding .setn{display:none}.setr a{padding:13px 14px}
-@media (scripting:enabled){.setw.home .setp{display:none}.setw:not(.home) .setn,.setw:not(.home) .setq,.inner:has(>.setw:not(.home))>.phead{display:none}}}
+@media (scripting:enabled){.setw.home .setp{display:none}.setw:not(.home) .setn,.setw:not(.home) .setq,.inner:has(>.setw:not(.home))>:is(.phead,.crumb){display:none}}}
 @media (prefers-reduced-motion:reduce){.sethit{animation:none;outline:2px solid var(--acc);outline-offset:4px}}
 </style>"""
 
 
-def render(boxes: dict[str, str], *, at: str = "", links: tuple[tuple[str, str, str, str], ...] = ()) -> str:
-    """boxes: 칸 id → HTML(없는 칸은 빈 글). at: 처음 보일 칸. links: 다른 화면에 있는 설정(제목, 자리, 찾는 말, 주소)."""
-    from .viewer import I_BACK, I_CAL, I_CHECK, I_FOLDER, I_LOCK_L, I_SEARCH, I_USERS, _svg
+class Cat(NamedTuple):
+    """카테고리 하나. body가 비고 href가 있으면 다른 주소의 화면으로 간다."""
+    key: str
+    name: str
+    about: str
+    icon: str
+    body: str = ""
+    href: str = ""
+    count: int = 0  # 이름 옆에 붙는, 처리할 일의 수
 
-    icons = {"account": I_USERS, "login": I_LOCK_L, "areas": I_FOLDER, "sched": I_CAL, "notes": I_CHECK,
-             "keys": _svg('<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/>')}
+
+def frame(cats: list[Cat], *, on: str, home: bool = False, back: str = "설정", back_href: str = "#all", search: str = "",
+          find: str = "") -> str:
+    """카테고리 틀. on: 보일 카테고리. home: 휴대폰에서 목록부터 보인다. back: 휴대폰에서 목록으로 돌아가는 글.
+    back_href가 #all이 아니면 카테고리가 주소마다 따로인 화면이라 JS가 바꾸지 않는다."""
+    from .viewer import I_BACK
+
     e = html.escape
-    first = GROUP_OF.get(at, "")
-    on = first or GROUPS[0][0]
     nav, panels = [], []
-    for key, name, about, ids in GROUPS:
-        body = "".join(boxes.get(i, "") for i in ids)
-        if not body:
-            continue
-        nav.append(f'<a href="#g-{key}"{" aria-current=true" if key == on else ""}>{icons[key]}'
-                   f'<span><b>{e(name)}</b><small>{e(about)}</small></span><i class="go">{I_BACK}</i></a>')
-        panels.append(f'<div class="setp{" on" if key == on else ""}" id="g-{key}" data-name="{e(name)}">'
-                      f'<div class="setph"><a href="#all" aria-label="설정 목록으로">{I_BACK}설정</a><h2>{e(name)}</h2></div>{body}</div>')
-    data = json.dumps({"words": WORDS, "links": links}, ensure_ascii=False)
-    return (f'{CSS}<div class="setw{"" if first else " home"}" data-find="{e(data)}">'
-            f'<div class="setq" role="search">{I_SEARCH}<input type="search" id="setq" placeholder="설정 검색" aria-label="설정 검색" '
-            'autocomplete="off" enterkeyhint="go"></div>'
-            f'<nav class="setn" aria-label="설정 카테고리">{"".join(nav)}</nav>'
+    for c in cats:
+        nav.append(f'<a href="{e(c.href or "#g-" + c.key)}"{" aria-current=true" if c.key == on else ""}>{c.icon}'
+                   f'<span><b>{e(c.name)}</b>{f"<em>{c.count}</em>" if c.count else ""}<small>{e(c.about)}</small></span>'
+                   f'<i class="go">{I_BACK}</i></a>')
+        if c.body:
+            panels.append(f'<div class="setp{" on" if c.key == on else ""}" id="g-{c.key}" data-name="{e(c.name)}">'
+                          f'<div class="setph"><a href="{e(back_href)}" aria-label="{e(back)} 목록으로">{I_BACK}{e(back)}</a>'
+                          f'<h2>{e(c.name)}</h2></div>{c.body}</div>')
+    return (f'{CSS}<div class="setw{" home" if home else ""}"{f""" data-find="{e(find)}\"""" if find else ""}>{search}'
+            f'<nav class="setn" aria-label="{e(back)} 카테고리">{"".join(nav)}</nav>'
             f'<div class="setb"><div class="setr" aria-live="polite"></div>{"".join(panels)}</div></div>')
 
 
+def render(boxes: dict[str, str], *, at: str = "", links: tuple[tuple[str, str, str, str], ...] = ()) -> str:
+    """boxes: 칸 id → HTML(없는 칸은 빈 글). at: 처음 보일 칸. links: 다른 화면에 있는 설정(제목, 자리, 찾는 말, 주소)."""
+    from .viewer import I_CAL, I_CHECK, I_FOLDER, I_LOCK_L, I_SEARCH, I_USERS, _svg
+
+    icons = {"account": I_USERS, "login": I_LOCK_L, "areas": I_FOLDER, "sched": I_CAL, "notes": I_CHECK,
+             "keys": _svg('<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/>')}
+    first = GROUP_OF.get(at, "")
+    cats = [Cat(key, name, about, icons[key], body) for key, name, about, ids in GROUPS
+            if (body := "".join(boxes.get(i, "") for i in ids))]
+    search = (f'<div class="setq" role="search">{I_SEARCH}<input type="search" id="setq" placeholder="설정 검색" aria-label="설정 검색" '
+              'autocomplete="off" enterkeyhint="go"></div>')
+    return frame(cats, on=first or GROUPS[0][0], home=not first, search=search,
+                 find=json.dumps({"words": WORDS, "links": links}, ensure_ascii=False))
+
+
 JS = r"""
-// 설정: 카테고리 바꾸기와 설정 찾기(settings_page.py)
+// 설정·회원 관리: 카테고리 바꾸기와 설정 찾기(settings_page.py)
 (() => {
-  const w = document.querySelector('.setw'); if (!w) return;
+  const w = document.querySelector('.setw'); if (!w || !w.querySelector('.setph a[href="#all"]')) return;
   const q = w.querySelector('#setq'), out = w.querySelector('.setr'), panels = [...w.querySelectorAll('.setp')];
-  const {words, links} = JSON.parse(w.dataset.find);
+  const {words, links} = JSON.parse(w.dataset.find || '{}');
   const begin = w.querySelector('.setp.on');
   const norm = s => s.normalize('NFC').toLowerCase().replace(/\s+/g, '');
   const show = p => {
@@ -113,7 +137,7 @@ JS = r"""
     if (!p) { if (location.hash === '#all' || !location.hash) { show(begin); clear(); w.classList.add('home'); window.scrollTo(0, 0); } return; }
     show(p); clear();
     // 카테고리의 첫 칸이면 맨 위부터 보인다(제목과 결과 알림이 가려지지 않게)
-    if (el === p || el === p.querySelector('.setbox')) window.scrollTo(0, 0); else el.scrollIntoView();
+    if (el === p || el === p.querySelector('.setph + *')) window.scrollTo(0, 0); else el.scrollIntoView();
   };
 
   const SKIP = 'script,style,select,textarea,.aed,.setph';
@@ -164,7 +188,7 @@ JS = r"""
   const rows = () => [...out.querySelectorAll('a')];
   const pick = n => { const r = rows(); if (!r.length) return; cur = (n + r.length) % r.length;
     r.forEach((a, i) => a.classList.toggle('on', i === cur)); r[cur].scrollIntoView({block: 'nearest'}); };
-  const clear = () => { q.value = ''; cur = -1; w.classList.remove('finding'); out.textContent = ''; };
+  const clear = () => { if (q) q.value = ''; cur = -1; w.classList.remove('finding'); out.textContent = ''; };
   const jump = (i, toks) => {
     if (location.hash !== '#' + i.box.id) history.pushState(null, '', '#' + i.box.id);
     show(i.box.closest('.setp')); clear(); q.blur();
@@ -206,8 +230,8 @@ JS = r"""
       box.append(a);
     });
   };
-  q.addEventListener('input', find);
-  q.addEventListener('keydown', ev => {
+  if (q) q.addEventListener('input', find);
+  if (q) q.addEventListener('keydown', ev => {
     if (ev.isComposing) return;
     if (ev.key === 'ArrowDown') { ev.preventDefault(); pick(cur + 1); }
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); pick(cur < 0 ? -1 : cur - 1); }
@@ -215,7 +239,7 @@ JS = r"""
     else if (ev.key === 'Escape') clear();
   });
   // 결과를 보다가 카테고리를 누르면 결과를 접는다(지금 카테고리를 다시 눌러 주소가 안 바뀌는 때도)
-  w.querySelectorAll('.setn a').forEach(a => a.addEventListener('click', () => { clear(); if (a.hash === location.hash) route(); }));
+  w.querySelectorAll('.setn a[href^="#"]').forEach(a => a.addEventListener('click', () => { clear(); if (a.hash === location.hash) route(); }));
   window.addEventListener('hashchange', route);
   window.addEventListener('popstate', route);
   if (location.hash) route();

@@ -9,6 +9,8 @@
 - 여기서 바꾼 일은 관리 기록(/admin/log)에 남는다(audit.py).
 - 새 회원 들이기: 초대 링크, 가입 신청 받기(켜고 끄기, 승인·거절), 직접 만들기(접어 둠).
 - 나간 회원: 30일 동안 보관하고 되살리거나 바로 지운다(members.py).
+- 화면은 카테고리로 나눈다(CATS, 틀은 settings_page.frame): 회원, 새 회원, 나간 회원, 공간, 서버 상태, 사용량, 관리 기록.
+  회원 한 명의 화면도 계정, 로그인·보안, AI·동기화, 끄기·내보내기로 나눈다. 저장한 뒤에는 at으로 그 카테고리에 돌아온다.
 - 공간 만들기. 공간 지우기는 노트가 사라지므로 화면에 두지 않는다.
 
 관리자는 note-server user admin 아이디 on 으로 정한다. 처음 버전을 올리면 기본 공간의 검토자가 관리자가 된다.
@@ -38,14 +40,19 @@ from .join_page import day_ko, erase_note
 from .members import ERASING, INVITE_DAYS, KEEP_DAYS, clean, erase_at
 from .quota import BAR_CSS, CHOICES, FULL, WARN, Room, size_ko
 from .review import COOKIE, ReviewApp, _csrf
+from .settings_page import Cat, frame
 
 PRESET_DESC = {"work": "고객사·프로젝트·장애·절차 중심(지금까지의 규정)",
                "personal": "생활 주제·레시피·여행·가족 일정 중심. 형식 검사는 같아요"}
+# 회원 한 명의 화면: 하는 일 → 그 일이 있는 카테고리
+USER_AT = {"perms": "account", "space": "account", "password": "login", "totp_reset": "login", "passkey_clear": "login", "logout": "login",
+           "mcp_grade": "sync", "mcp_logout": "sync", "webdav": "sync", "webdav_off": "sync",
+           "disable": "end", "enable": "end", "delete": "end"}
 GRADE_DESC = {"read": "검색·읽기만", "draft": "검증 전 노트까지", "full": "검증된 노트도 바로 고침"}
 
 CSS = """<style>
 .adm .phead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.adm .cnt{color:var(--mut);font-size:14px}
-.adm h2.sub{margin:28px 0 10px}.adm .ulist{display:grid;gap:8px}
+.adm h2.sub{margin:28px 0 10px}.adm .setph+h2.sub{margin-top:0}.adm .setw{margin-top:14px}.adm .ulist{display:grid;gap:8px}
 .adm .urow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.adm .urow b{font-size:16px}
 .adm .pills{display:flex;gap:6px;flex-wrap:wrap}.adm .pill{font-size:12px}
 .adm .pill.on{background:var(--ok-bg);color:var(--ok-fg)}.adm .pill.off{background:#fde7e4;color:#9f1f13}
@@ -122,8 +129,32 @@ class AdminPage:
                                    '<a href="/notes">노트로 돌아가기</a></div>', tab="admin", status=403)
         return user, None
 
-    def _page(self, request: Request, user: User, title: str, body: str, status: int = 200) -> Response:
-        return self.r.ui(request, user, title, f'{CSS}<div class="inner adm">{body}</div>', tab="admin", status=status)
+    def _page(self, request: Request, user: User, title: str, body: str, status: int = 200, wide: bool = False) -> Response:
+        return self.r.ui(request, user, title, f'{CSS}<div class="inner adm{" wide" if wide else ""}">{body}</div>', tab="admin", status=status)
+
+    def _cats(self) -> list[Cat]:
+        """회원 관리의 카테고리. 앞쪽은 /admin 안에, 뒤의 셋은 저마다의 주소에 있다."""
+        from .viewer import I_CAL, I_CHECK, I_FOLDER, I_OUT, I_PLUS, I_USERS, _svg
+
+        left = len(self.members.left())
+        cats = [Cat("people", "회원", "사람과 에이전트 계정", I_USERS, href="/admin#g-people"),
+                Cat("join", "새 회원", "초대 링크, 가입 신청, 직접 만들기", I_PLUS, href="/admin#g-join",
+                    count=len(self.members.applications()) if self.members.can_join else 0)]
+        if left:
+            cats.append(Cat("left", "나간 회원", f"{left}명 · 되살리기, 지금 삭제", I_OUT, href="/admin#g-left"))
+        return cats + [
+            Cat("space", "공간", "민감정보 필터, 노트 작성 요령, 공간 만들기", I_FOLDER, href="/admin#g-space"),
+            Cat("status", "서버 상태", "서비스, 버전, 멈췄던 기록", I_CHECK, href="/admin/status"),
+            Cat("usage", "사용량", "공간별 크기와 용량 한도",
+                _svg('<path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/>'), href="/admin/usage"),
+            Cat("log", "관리 기록", "회원과 권한을 바꾼 일", I_CAL, href="/admin/log")]
+
+    def section(self, request: Request, user: User, key: str, body: str) -> Response:
+        """따로 주소가 있는 카테고리(서버 상태·사용량·관리 기록)의 화면."""
+        cats = [c._replace(body=body) if c.key == key else c for c in self._cats()]
+        name = next(c.name for c in cats if c.key == key)
+        return self._page(request, user, name, '<div class="phead"><h1 class="title">회원 관리</h1></div>'
+                          + frame(cats, on=key, back="회원 관리", back_href="/admin"), wide=True)
 
     def _space(self, u: User) -> str:
         return u.space or self.spaces.default
@@ -209,20 +240,20 @@ class AdminPage:
             return deny
         form = await request.form()
         if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
-            return self._back(err="요청이 만료됐습니다. 다시 시도해 주세요.")
+            return self._back(at="left", err="요청이 만료됐습니다. 다시 시도해 주세요.")
         name = str(form.get("u", ""))
         try:
             if form.get("action") == "restore":
                 self.members.restore(name)
                 self._log(me, "join", "{} 님을 되살림", name)
-                return self._back(ok=f"되살렸어요: {name}. 예전 비밀번호로 로그인하고, AI 앱과 공개 링크는 다시 켜야 해요.")
+                return self._back(at="left", ok=f"되살렸어요: {name}. 예전 비밀번호로 로그인하고, AI 앱과 공개 링크는 다시 켜야 해요.")
             if form.get("action") == "erase":
                 self.members.erase_now(name)
                 self._log(me, "join", "{} 님을 바로 지우게 함", name)
-                return self._back(ok=f"지우기 시작했어요: {name}. 1분쯤 걸려요.")
+                return self._back(at="left", ok=f"지우기 시작했어요: {name}. 1분쯤 걸려요.")
         except ValueError as e:
-            return self._back(err=str(e))
-        return self._back(err="알 수 없는 요청이에요.")
+            return self._back(at="left", err=str(e))
+        return self._back(at="left", err="알 수 없는 요청이에요.")
 
     # --- 새 회원 들이기 ---
     def _join_box(self, sid: str, made: tuple[str, str] | None) -> str:
@@ -267,41 +298,41 @@ class AdminPage:
             return deny
         form = await request.form()
         if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
-            return self._back(err="요청이 만료됐습니다. 다시 시도해 주세요.")
+            return self._back(at="join", err="요청이 만료됐습니다. 다시 시도해 주세요.")
         action, key = str(form.get("action", "")), str(form.get("id", ""))
         if not self.members.can_join:
-            return self._back(err="서버에 NOTE_SPACES_DIR이 없어 새 회원의 공간을 만들 수 없어요.")
+            return self._back(at="join", err="서버에 NOTE_SPACES_DIR이 없어 새 회원의 공간을 만들 수 없어요.")
         try:
             if action == "invite":
                 memo = clean(str(form.get("memo", "")), 40)
                 tok = self.members.invite(memo, user.username)
                 self._log(user, "join", "초대 링크를 만듦", detail=f"받는 사람: {memo}" if memo else "")
                 base = self.public_url or str(request.base_url).rstrip("/")
-                return await self.index(request, made=(memo, f"{base}/join/{tok}"))
+                return await self.index(request, made=(memo, f"{base}/join/{tok}"), at="join")
             if action == "cancel":
                 ok = self.members.cancel_invite(key)
                 if ok:
                     self._log(user, "join", "초대 링크를 취소함")
-                return self._back(**({"ok": "초대 링크를 취소했어요."} if ok else {"err": "이미 썼거나 끝난 링크예요."}))
+                return self._back(at="join", **({"ok": "초대 링크를 취소했어요."} if ok else {"err": "이미 썼거나 끝난 링크예요."}))
             if action in ("apply_on", "apply_off"):
                 self.members.set_apply(action == "apply_on")
                 self._log(user, "join", "가입 신청 받기를 켬" if action == "apply_on" else "가입 신청 받기를 끔")
-                return self._back(ok="가입 신청을 받아요." if action == "apply_on" else "가입 신청을 받지 않아요.")
+                return self._back(at="join", ok="가입 신청을 받아요." if action == "apply_on" else "가입 신청을 받지 않아요.")
             if action == "approve":
                 await run_in_threadpool(self.members.approve, key)
                 self._log(user, "join", "{} 님의 가입 신청을 승인함", key)
-                return self._back(ok=f"승인했어요: {key}. 이제 로그인할 수 있다고 알려 주세요.")
+                return self._back(at="join", ok=f"승인했어요: {key}. 이제 로그인할 수 있다고 알려 주세요.")
             if action == "reject":
                 ok = self.members.reject(key)
                 if ok:
                     self._log(user, "join", "{} 님의 가입 신청을 거절함", key)
-                return self._back(**({"ok": f"거절했어요: {key}"} if ok else {"err": "이미 처리한 신청이에요."}))
+                return self._back(at="join", **({"ok": f"거절했어요: {key}"} if ok else {"err": "이미 처리한 신청이에요."}))
         except (ValueError, OSError) as e:
-            return self._back(err=str(e))
-        return self._back(err="알 수 없는 요청이에요.")
+            return self._back(at="join", err=str(e))
+        return self._back(at="join", err="알 수 없는 요청이에요.")
 
     # --- 목록 ---
-    async def index(self, request: Request, made: tuple[str, str] | None = None) -> Response:
+    async def index(self, request: Request, made: tuple[str, str] | None = None, at: str = "") -> Response:
         user, deny = self._admin(request)
         if deny:
             return deny
@@ -327,7 +358,7 @@ class AdminPage:
         people = [u for u in users if u.reviewer]
         agents = [u for u in users if not u.reviewer]
         grade_opts = "".join(f'<option value="{g}">{GRADE_KO[g]} — {GRADE_DESC[g]}</option>' for g in GRADES)
-        add = f"""<h2 class="sub" id="add">새 회원 들이기</h2>{self._join_box(sid, made)}
+        add = f"""{self._join_box(sid, made)}
 <details class="box"{"" if self.members.can_join else " open"}><summary>직접 만들어 전달하기</summary>
 <p class="tiny">아이디를 대신 만들고 임시 비밀번호를 알려 줘요. AI 전용 계정도 여기서 만들어요.</p>
 <form method="post" action="/admin/user/add" class="form"><input type="hidden" name="csrf" value="{_csrf(sid)}">
@@ -355,19 +386,32 @@ class AdminPage:
                       f'pattern="[a-z0-9][a-z0-9_\\-]{{0,31}}" autocapitalize="off" style="max-width:240px">'
                       f'<button class="gh">공간 만들기</button></form>') if can_space else (
             '<p class="tiny">서버에 NOTE_SPACES_DIR이 없어 새 공간을 만들 수 없어요.</p>')
-        body = (f'<div class="phead"><h1 class="title">회원 관리</h1><span class="cnt">{len(users)}명</span>'
-                f'<span class="bt2" style="margin-left:auto"><a class="gh" href="/admin/status">서버 상태</a>'
-                f'<a class="gh" href="/admin/usage">사용량</a><a class="gh" href="/admin/log">관리 기록</a></span></div>'
-                f'{self._flash(request.query_params)}'
-                f'<h2 class="sub">사람 {len(people)}</h2><div class="ulist">{"".join(map(row, people)) or "<p class=none>없어요</p>"}</div>'
-                f'<h2 class="sub">에이전트 계정 {len(agents)}</h2><div class="ulist">{"".join(map(row, agents)) or "<p class=none>없어요</p>"}</div>'
-                f'{self._left_box(sid, sizes)}{add}<h2 class="sub">공간</h2><div class="box"><p class="tiny">공간마다 볼트·비밀 노트·수집 원본이 따로 있어요. '
-                f'회원은 자기 공간만 봐요. 공간을 누르면 민감정보 필터와 노트 작성 요령을 정해요.</p><div class="spaces" style="margin-top:10px">{sp}</div>{space_form}</div>'
-                '<script src="/notes/viewer.js" defer></script>')
-        return self._page(request, user, "회원 관리", body)
+        bodies = {
+            "people": (f'<h2 class="sub">사람 {len(people)}</h2><div class="ulist">{"".join(map(row, people)) or "<p class=none>없어요</p>"}</div>'
+                       f'<h2 class="sub">에이전트 계정 {len(agents)}</h2><div class="ulist">{"".join(map(row, agents)) or "<p class=none>없어요</p>"}</div>'),
+            "join": add, "left": self._left_box(sid, sizes),
+            "space": ('<div class="box"><p class="tiny" style="margin-top:12px">공간마다 볼트·비밀 노트·수집 원본이 따로 있어요. '
+                      '회원은 자기 공간만 봐요. 공간을 누르면 민감정보 필터와 노트 작성 요령을 정해요.</p>'
+                      f'<div class="spaces" style="margin-top:10px">{sp}</div>{space_form}</div>')}
+        cats = [c._replace(body=bodies[c.key], href="") if bodies.get(c.key) else c for c in self._cats()]
+        body = (f'<div class="phead"><h1 class="title">회원 관리</h1><span class="cnt">{len(users)}명</span></div>'
+                + self._framed(request.query_params, cats, back="회원 관리", at=at)
+                + '<script src="/notes/viewer.js" defer></script>')
+        return self._page(request, user, "회원 관리", body, wide=True)
 
-    def _back(self, err: str = "", ok: str = "", u: str = "") -> RedirectResponse:
-        q = {k: v for k, v in (("u", u), ("err", err), ("ok", ok)) if v}
+    def _framed(self, q, cats: list[Cat], *, back: str, at: str = "") -> str:
+        """카테고리 틀에 결과 알림을 넣는다. at(없으면 주소의 at)의 카테고리가 열리고, 알림은 그 안에 보인다."""
+        at = at or q.get("at", "")
+        if at not in {c.key for c in cats if c.body}:
+            at = ""
+        flash = self._flash(q)
+        if at:
+            cats = [c._replace(body=flash + c.body) if c.key == at else c for c in cats]
+        return ("" if at else flash) + frame(cats, on=at or cats[0].key, home=not at, back=back)
+
+    def _back(self, err: str = "", ok: str = "", u: str = "", at: str = "") -> RedirectResponse:
+        """at: 돌아가서 보일 카테고리."""
+        q = {k: v for k, v in (("u", u), ("err", err), ("ok", ok), ("at", at)) if v}
         return RedirectResponse(("/admin/user?" if u else "/admin?") + urlencode(q), status_code=303)
 
     def _resolve_space(self, choice: str, username: str) -> str:
@@ -395,7 +439,7 @@ class AdminPage:
         sid = request.cookies.get(COOKIE, "")
         form = await request.form()
         if not self.r._check_csrf(sid, form):
-            return self._back(err="요청이 만료됐습니다. 다시 시도해 주세요.")
+            return self._back(at="join", err="요청이 만료됐습니다. 다시 시도해 주세요.")
         name = str(form.get("username", "")).strip()
         person = form.get("kind", "person") != "agent"
         grade = str(form.get("grade", "")) or ("full" if person else "draft")
@@ -411,7 +455,7 @@ class AdminPage:
             self.acc.add_user(name, pw, grade, reviewer=person, space=space,
                               admin=person and form.get("admin") == "1", temporary=person)
         except ValueError as e:
-            return self._back(err=str(e))
+            return self._back(at="join", err=str(e))
         dav = self.acc.set_dav(name) if person and form.get("webdav") == "1" else ""
         u = self.acc.get_user(name)
         self._log(user, "join", "{} 계정을 만듦", name, ", ".join(
@@ -443,7 +487,7 @@ class AdminPage:
                          f'<dd>{html.escape(self.public_url)}/mcp</dd><dt>아이디</dt><dd>{html.escape(u.username)}</dd></dl>'
                          f'{note}</div>')
         parts.append(f'<div class="row2"><a class="btn" href="/admin/user?u={quote(u.username)}">회원 정보</a>'
-                     '<a class="gh" href="/admin">목록으로</a></div>')
+                     '<a class="gh" href="/admin#g-people">목록으로</a></div>')
         return self._page(request, user, title, "".join(parts))
 
     async def add_space(self, request: Request) -> Response:
@@ -452,7 +496,7 @@ class AdminPage:
             return deny
         form = await request.form()
         if not self.r._check_csrf(request.cookies.get(COOKIE, ""), form):
-            return self._back(err="요청이 만료됐습니다. 다시 시도해 주세요.")
+            return self._back(at="space", err="요청이 만료됐습니다. 다시 시도해 주세요.")
         name = str(form.get("name", "")).strip()
         try:
             if self.spaces.exists(name):
@@ -460,9 +504,9 @@ class AdminPage:
             self.spaces.create(name)
             self.quotas.fresh(name)
         except (ValueError, OSError) as e:
-            return self._back(err=str(e))
+            return self._back(at="space", err=str(e))
         self._log(me, "space", "{} 공간을 만듦", name)
-        return self._back(ok=f"공간을 만들었어요: {name}")
+        return self._back(at="space", ok=f"공간을 만들었어요: {name}")
 
     # --- 한 명 ---
     async def user(self, request: Request) -> Response:
@@ -479,10 +523,10 @@ class AdminPage:
         name = request.query_params.get("u", "")
         u = self.acc.get_user(name)
         if not u:
-            return self._page(request, me, "없는 회원", '<p class="empty">없는 회원이에요.</p><a href="/admin">목록으로</a>',
+            return self._page(request, me, "없는 회원", '<p class="empty">없는 회원이에요.</p><a href="/admin#g-people">목록으로</a>',
                               status=404)
         if u.gone:
-            return RedirectResponse("/admin#left", status_code=303)
+            return self._back(at="left")
         t = self.acc.token_counts().get(u.username, {})
         hid = f'<input type="hidden" name="csrf" value="{_csrf(sid)}"><input type="hidden" name="u" value="{html.escape(u.username)}">'
         me_self = u.username == me.username
@@ -556,10 +600,16 @@ class AdminPage:
                       f'<label for="cf">{end}려면 아이디 <b>{html.escape(u.username)}</b>를 똑같이 적어 주세요</label>'
                       f'<input id="cf" name="confirm" autocomplete="off" autocapitalize="off" required>'
                       f'<div class="row2"><button class="gh red">{"내보내기" if u.reviewer else "계정 삭제"}</button></div></form></div>')
-        body = (f'<a class="crumb" href="/admin">← 회원 관리</a>'
+        from .viewer import I_LOCK_L, I_OUT, I_TARGET, I_USERS
+
+        cats = [Cat("account", "계정", "권한, 공간 옮기기", I_USERS, info + perms + space),
+                Cat("login", "로그인·보안", "비밀번호, 인증 앱, 패스키, 연결 끊기", I_LOCK_L, pw + mfa + conn),
+                Cat("sync", "AI·동기화", "AI 앱 연결, WebDAV", I_TARGET, mcp + dav),
+                Cat("end", "끄기·내보내기" if u.reviewer else "끄기·삭제", "계정을 잠시 막거나 끝내기", I_OUT, danger)]
+        body = (f'<a class="crumb" href="/admin#g-people">← 회원 관리</a>'
                 f'<div class="phead"><h1 class="title">{html.escape(u.username)}</h1>{self._pills(u, has_dav)}</div>'
-                f'{self._flash(request.query_params)}{info}{perms}{space}{pw}{mfa}{mcp}{dav}{conn}{danger}')
-        return self._page(request, me, u.username, body)
+                + self._framed(request.query_params, cats, back=u.username))
+        return self._page(request, me, u.username, body, wide=True)
 
     # --- 사용량 ---
     async def usage(self, request: Request) -> Response:
@@ -613,14 +663,12 @@ class AdminPage:
                 + "</details></div>")
         raw_at = min((u.raw_at for _, u in rows if u.raw), default=0)
         at = datetime.fromtimestamp(raw_at, ZoneInfo(st.tz)).strftime("%m-%d %H:%M") if raw_at else ""
-        body = ('<a class="crumb" href="/admin">← 회원 관리</a>'
-                '<div class="phead"><h1 class="title">사용량</h1>'
-                f'<span class="cnt">전체 {human(sum(u.total for _, u in rows))} · 남은 공간 {human(free)}</span></div>'
-                + (f'<p class="cnt">수집 원본은 {at} 기준</p>' if at else "")
+        body = (f'<p class="cnt" style="margin-top:0">전체 {human(sum(u.total for _, u in rows))} · 남은 공간 {human(free)}'
+                + (f'<br>수집 원본은 {at} 기준' if at else "") + "</p>"
                 + self._flash(request.query_params)
                 + '<div class="box use"><h3>새 회원의 기본 한도</h3><p class="tiny">새로 들어오는 회원부터 적용돼요. '
                 f'지금 회원의 한도는 바뀌지 않아요.</p>{pick("", self.quotas.default)}</div>' + "".join(cards))
-        return self._page(request, me, "사용량", body)
+        return self.section(request, me, "usage", body)
 
     async def _limit(self, request: Request, me: User) -> Response:
         """한도 저장. 고를 수 있는 값만 받는다."""
@@ -666,7 +714,7 @@ class AdminPage:
             return self._space_act(me, name, form)
         name = request.query_params.get("s", "") or self.spaces.default
         if not self.spaces.exists(name):
-            return self._page(request, me, "없는 공간", '<p class="empty">없는 공간이에요.</p><a href="/admin">목록으로</a>',
+            return self._page(request, me, "없는 공간", '<p class="empty">없는 공간이에요.</p><a href="/admin#g-space">목록으로</a>',
                               status=404)
         prof = self.spaces.vault(name).profile.load()
         f, g = prof.filter, prof.guide
@@ -696,7 +744,7 @@ class AdminPage:
 <label for="gx">이 공간만의 안내 <small>규정 끝에 붙고, 부딪히면 이 안내가 우선해요</small></label>
 <textarea id="gx" name="extra" rows="6" placeholder="예: 회의록은 항상 참석자를 사람 노트로 잇는다.&#10;예: 레시피는 재료와 순서 섹션을 나눠 쓴다.">{html.escape(g.extra)}</textarea>
 <button class="go">작성 요령 저장</button></form>"""
-        body = (f'<a class="crumb" href="/admin">← 회원 관리</a>'
+        body = (f'<a class="crumb" href="/admin#g-space">← 공간</a>'
                 f'<div class="phead"><h1 class="title">공간 {html.escape(name)}</h1>'
                 f'<span class="cnt">{"기본 공간 · " if name == self.spaces.default else ""}회원 '
                 f'{html.escape(", ".join(members) or "없음")}</span></div>'
@@ -727,11 +775,12 @@ class AdminPage:
 
     def _act(self, request: Request, me: User, name: str, form) -> Response:
         action = str(form.get("action", ""))
+        at = USER_AT.get(action, "")
         u = self.acc.get_user(name)
         if not u:
             return self._back(err=f"없는 계정입니다: {name}")
         if u.gone:
-            return self._back(err="나간 회원이에요. 먼저 되살려 주세요.")
+            return self._back(err="나간 회원이에요. 먼저 되살려 주세요.", at="left")
         try:
             if action == "perms":
                 grade = str(form.get("grade", u.grade))
@@ -751,14 +800,14 @@ class AdminPage:
                 finally:  # 중간에 막혀도 이미 바뀐 것은 남긴다
                     if what := perm_changes(u, self.acc.get_user(name)):
                         self._log(me, "perm", "{}의 권한을 바꿈", name, what)
-                return self._back(ok="권한을 저장했어요.", u=name)
+                return self._back(ok="권한을 저장했어요.", u=name, at=at)
             if action == "space":
                 space = self._resolve_space(str(form.get("space", "")), name)
                 if space == u.space:
-                    return self._back(ok="같은 공간이에요.", u=name)
+                    return self._back(ok="같은 공간이에요.", u=name, at=at)
                 self.acc.set_space(name, space)
                 self._log(me, "perm", "{}의 공간을 옮김", name, f"{self._space(u)} → {space or self.spaces.default}")
-                return self._back(ok=f"공간을 옮기고 연결을 모두 끊었어요: {space or self.spaces.default}", u=name)
+                return self._back(ok=f"공간을 옮기고 연결을 모두 끊었어요: {space or self.spaces.default}", u=name, at=at)
             if action == "password":
                 pw = str(form.get("password", ""))
                 generated = not pw
@@ -766,7 +815,7 @@ class AdminPage:
                 self.acc.set_password(name, pw, temporary=u.reviewer and name != me.username)
                 self._log(me, "login", "{}의 비밀번호를 재설정함", name)
                 if not generated:
-                    return self._back(ok="비밀번호를 바꾸고 연결을 모두 끊었어요.", u=name)
+                    return self._back(ok="비밀번호를 바꾸고 연결을 모두 끊었어요.", u=name, at=at)
                 return self._done(request, me, self.acc.get_user(name), f"비밀번호를 바꿨어요: {name}", pw)
             if action == "webdav":
                 dav = self.acc.set_dav(name)
@@ -775,47 +824,47 @@ class AdminPage:
             if action == "mcp_logout":
                 self.acc.revoke_app_tokens(name)
                 self._log(me, "login", "{}의 AI 앱 연결을 끊음", name)
-                return self._back(ok="AI 앱 연결을 끊었어요. 화면 로그인은 그대로예요.", u=name)
+                return self._back(ok="AI 앱 연결을 끊었어요. 화면 로그인은 그대로예요.", u=name, at=at)
             if action == "mcp_grade":
                 self.acc.set_mcp_grade(name, str(form.get("grade", "")))
                 if what := perm_changes(u, self.acc.get_user(name)):
                     self._log(me, "perm", "{}의 권한을 바꿈", name, what)
-                return self._back(ok="AI 등급을 저장했어요.", u=name)
+                return self._back(ok="AI 등급을 저장했어요.", u=name, at=at)
             if action == "webdav_off":
                 self.acc.clear_dav(name)
                 self._log(me, "login", "{}의 WebDAV를 끔", name)
-                return self._back(ok="WebDAV를 껐어요.", u=name)
+                return self._back(ok="WebDAV를 껐어요.", u=name, at=at)
             if action == "totp_reset":
                 self.acc.totp_disable(name)
                 self._log(me, "login", "{}의 TOTP를 끔", name)
-                return self._back(ok="TOTP를 껐어요. 비밀번호만으로 로그인한 뒤 설정에서 다시 켤 수 있어요.", u=name)
+                return self._back(ok="TOTP를 껐어요. 비밀번호만으로 로그인한 뒤 설정에서 다시 켤 수 있어요.", u=name, at=at)
             if action == "passkey_clear":
                 n = self.acc.passkey_clear(name)
                 self._log(me, "login", "{}의 패스키를 지움", name, f"{n}개")
-                return self._back(ok=f"패스키 {n}개를 지웠어요.", u=name)
+                return self._back(ok=f"패스키 {n}개를 지웠어요.", u=name, at=at)
             if action == "logout":
                 self.acc.revoke_user_tokens(name)
                 self._log(me, "login", "{}의 연결을 모두 끊음", name)
-                return self._back(ok="연결을 모두 끊었어요.", u=name)
+                return self._back(ok="연결을 모두 끊었어요.", u=name, at=at)
             if action in ("disable", "enable", "delete") and name == me.username:
                 raise ValueError("자기 계정은 끄거나 지울 수 없습니다.")
             if action in ("disable", "enable"):
                 self.acc.set_disabled(name, action == "disable")
                 self._log(me, "perm", "{} 계정을 끔" if action == "disable" else "{} 계정을 다시 켬", name)
-                return self._back(ok="계정을 껐어요." if action == "disable" else "계정을 다시 켰어요.", u=name)
+                return self._back(ok="계정을 껐어요." if action == "disable" else "계정을 다시 켰어요.", u=name, at=at)
             if action == "delete":
                 if str(form.get("confirm", "")).strip() != name:
                     raise ValueError("확인용 아이디가 맞지 않아요.")
                 if u.reviewer:
                     left = self.members.leave(name, self.r.push)
                     self._log(me, "join", "{} 님을 내보냄", name, erase_note(self.members, left, self.spaces.settings.tz))
-                    return self._back(ok=f"내보냈어요: {name}. {KEEP_DAYS}일 동안은 되살릴 수 있어요.")
+                    return self._back(ok=f"내보냈어요: {name}. {KEEP_DAYS}일 동안은 되살릴 수 있어요.", at="left")
                 self.acc.delete_user(name)
                 self._log(me, "join", "{} 계정을 지움", name)
-                return self._back(ok=f"계정을 지웠어요: {name}")
+                return self._back(ok=f"계정을 지웠어요: {name}", at="people")
         except ValueError as e:
-            return self._back(err=str(e), u=name)
-        return self._back(err="알 수 없는 요청이에요.", u=name)
+            return self._back(err=str(e), u=name, at=at)
+        return self._back(err="알 수 없는 요청이에요.", u=name, at=at)
 
     def mount(self, server) -> None:
         server.custom_route("/admin", methods=["GET"], include_in_schema=False)(self.index)
