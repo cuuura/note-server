@@ -72,7 +72,7 @@ from ..core.upload_guard import magic_mime, request_too_big
 from ..core.usage import human
 from ..core.vault import TRASH_DAYS, Agent
 from ..masking.private import KIND_LABEL, OLD, _split
-from . import ask_view, home_list, issue_view, knowledge_view, missing_view, settings_page
+from . import ask_view, home_list, issue_view, knowledge_view, listen_view, missing_view, settings_page
 from .links import note_url, ref_q, target
 from .obsidian_md import CODE_LANGS, IMAGE_EXT, code_css, code_html, section
 from .obsidian_md import anchor as md_anchor
@@ -897,7 +897,7 @@ SHARE_JS = r"""
   });
 })();
 """
-APP_JS += SHARE_JS + missing_view.JS + home_list.JS
+APP_JS += SHARE_JS + missing_view.JS + home_list.JS + listen_view.JS
 # '모두 고르기': data-checkall="이름" 체크박스가 같은 이름의 체크박스를 모두 켜고 끈다(휴지통)
 APP_JS += r"""
 document.addEventListener('change', ev => {
@@ -1777,7 +1777,7 @@ color:#cfd8d2;max-width:150px}
 padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 .cb .cbc:hover{background:#ffffff22}.cb .cbc.ok{color:#8fd6b0;border-color:#8fd6b055}
 .body .cb pre{margin:0;border-radius:0}
-""" + issue_view.CSS + ask_view.ASK_CSS + knowledge_view.CSS + missing_view.CSS + home_list.CSS + code_css() + "\n"
+""" + issue_view.CSS + ask_view.ASK_CSS + knowledge_view.CSS + missing_view.CSS + home_list.CSS + listen_view.CSS + code_css() + "\n"
 
 
 PROP_KO = {"created": "만든 날", "updated": "고친 날", "tags": "태그", "aliases": "별칭", "customer": "고객사",
@@ -2494,7 +2494,7 @@ class Viewer:
         headers = {
             "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self'; "
-            "script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' blob: data:",
+            "script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; media-src 'self'; img-src 'self' blob: data:",
         }
         if keep_copy and status == 200:
             headers["X-Note-Page"] = "1"  # 기기 사본으로 남겨도 되는 화면
@@ -2803,6 +2803,7 @@ class Viewer:
                 + (self._work_html(work, vault.ref_of(path), _csrf(request.cookies.get(COOKIE, ""))) if work else "")
                 + f'<h1 class="title">{self.no_html(data.get("number"))}{html.escape(data["title"])}</h1><div class="meta">{meta}</div>{merged}{sens}'
                 + ("" if issue else props_html) + top
+                + (listen_view.cards(vault, data) if user.reviewer else "")
                 + f'<article class="body">{rendered}</article>{props_html if issue else ""}'
                 f'{self._history_html(vault, path, kind, logs)}</div>')
         right = self._side([self._subgraph(user, vault, path, depth=d) for d in (1, 2)], nq, toc,

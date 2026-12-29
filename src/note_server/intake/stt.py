@@ -46,15 +46,20 @@ def _wav(pcm: array) -> bytes:
     return buf.getvalue()
 
 
-def chunks(path: Path) -> Iterator[tuple[int, bytes | None]]:
-    """(시작 초, 16kHz WAV). 말이 없는 조각은 WAV 자리에 None."""
+def pcm(path: Path, seconds: int = 30) -> Iterator[array]:
+    """16kHz 모노로 푼 소리를 이 길이만큼씩. 끝의 0.2초 미만은 버린다."""
+    buf = array("h")
+    for part in _decode(path):
+        buf.extend(part)
+        if len(buf) >= seconds * RATE:
+            yield buf[:seconds * RATE]
+            del buf[:seconds * RATE]
+    if len(buf) >= _WIN:
+        yield buf
+
+
+def _decode(path: Path) -> Iterator[array]:
     import av
-
-    buf, start = array("h"), 0
-
-    def piece(pcm: array) -> bytes | None:
-        levels = _levels(pcm)
-        return _wav(pcm) if levels and max(levels) >= _QUIET else None
 
     try:
         with av.open(str(path)) as c:
@@ -68,15 +73,29 @@ def chunks(path: Path) -> Iterator[tuple[int, bytes | None]]:
                 yield from rs.resample(None)
 
             for f in frames():
-                buf.frombytes(bytes(f.planes[0])[:f.samples * 2])
-                while len(buf) >= CHUNK * RATE:
-                    lv = _levels(buf[_CUT_FROM * RATE:CHUNK * RATE])
-                    cut = _CUT_FROM * RATE + (lv.index(min(lv)) * _WIN + _WIN // 2)
-                    yield start // RATE, piece(buf[:cut])
-                    start += cut
-                    del buf[:cut]
+                part = array("h")
+                part.frombytes(bytes(f.planes[0])[:f.samples * 2])
+                yield part
     except (av.error.FFmpegError, OSError, ValueError) as e:
         raise BadAudio(f"녹음을 열 수 없음({type(e).__name__})") from e
+
+
+def chunks(path: Path) -> Iterator[tuple[int, bytes | None]]:
+    """(시작 초, 16kHz WAV). 말이 없는 조각은 WAV 자리에 None."""
+    buf, start = array("h"), 0
+
+    def piece(pcm: array) -> bytes | None:
+        levels = _levels(pcm)
+        return _wav(pcm) if levels and max(levels) >= _QUIET else None
+
+    for part in _decode(path):
+        buf.extend(part)
+        while len(buf) >= CHUNK * RATE:
+            lv = _levels(buf[_CUT_FROM * RATE:CHUNK * RATE])
+            cut = _CUT_FROM * RATE + (lv.index(min(lv)) * _WIN + _WIN // 2)
+            yield start // RATE, piece(buf[:cut])
+            start += cut
+            del buf[:cut]
     if len(buf) >= RATE // 2:
         yield start // RATE, piece(buf)
 
@@ -258,27 +277,44 @@ def _core(a: str, b: str) -> tuple[str, str]:
     return a[:len(a) - n], b[:len(b) - n]
 
 
+Diff = tuple[list[Word], list[Word], int, int, bool]  # 스크립트 낱말들, 녹음 낱말들, 양쪽의 낱말 자리, 급한 것(숫자·부정)
+
+
+def _diffs(a: list[Word], b: list[Word]) -> Iterator[Diff]:
+    """두 글(_terms)의 뜻이 다른 곳. 숫자를 한글로 적은 것, 띄어쓰기, 조사·말끝, 맞장구처럼 표기만 다른 곳은 뺀다."""
+    for op, i1, i2, j1, j2 in _ops(a, b):
+        if op == "equal":
+            continue
+        x, y = _trim(a[i1:i2], b[j1:j2])
+        if "".join(w[2] for w in x) == "".join(w[2] for w in y) or all(w[2] in _THIS for w in (*x, *y)):
+            continue
+        big = any(w[2].startswith("#") for w in (*x, *y)) or any(_NOT.fullmatch(w[2]) for w in (*x, *y))
+        if (not x or not y) and len(x or y) < 3 and not big:  # 한쪽에만 있는 짧은 말
+            continue
+        yield x, y, i1, j1, big
+
+
+def spans(script: str, heard: str) -> list[tuple[int, int, str]]:
+    """재생 화면에서 스크립트 줄 안에 보일 다른 곳: (스크립트의 시작, 끝, 받아쓴 말). 스크립트에 없는 말이면 시작과 끝이 같다."""
+    a, b = _terms(script), _terms(heard)
+    out = []
+    for x, y, i, _, _ in _diffs(a, b):
+        said = re.sub(r"\s+", " ", _HEADER.sub(" ", heard[y[0][0]:y[-1][1]])).strip(" .,?!") if y else ""
+        at = a[i - 1][1] if i else 0
+        out.append((x[0][0], x[-1][1], said) if x else (at, at, said))
+    return out
+
+
 def differences(script: str, heard: str, limit: int = 60) -> list[str]:
-    """두 글의 뜻이 다른 곳. 어느 쪽이 맞는지 정하지 않고 두 표현을 함께 적는다.
-    숫자를 한글로 적은 것, 띄어쓰기, 조사·말끝, 맞장구처럼 표기만 다른 곳은 뺀다. 같은 것이 되풀이되면 한 번만 적는다."""
+    """두 글의 뜻이 다른 곳. 어느 쪽이 맞는지 정하지 않고 두 표현을 함께 적는다. 같은 것이 되풀이되면 한 번만 적는다."""
     a, b = _terms(script), _terms(heard)
     marks = [(m.start(), m.group(0)) for m in re.finditer(r"^\[[\d:]+\]", heard, re.M)]
     show = lambda t: re.sub(r"\s+", " ", _HEADER.sub(" ", t)).strip(" .,?!")  # noqa: E731
     cut = lambda t: t if len(t) <= 120 else t[:120] + "…"  # noqa: E731
     found: dict[tuple[str, str], list] = {}  # 같은 꼴 -> [급한 것, 때, 앞말, 스크립트, 녹음, 곳 수]
-    for op, i1, i2, j1, j2 in _ops(a, b):
-        if op == "equal":
-            continue
-        x, y = _trim(a[i1:i2], b[j1:j2])
-        fx, fy = "".join(w[2] for w in x), "".join(w[2] for w in y)
-        if fx == fy or all(w[2] in _THIS for w in (*x, *y)):
-            continue
-        one = x or y
-        big = any(w[2].startswith("#") for w in (*x, *y)) or any(_NOT.fullmatch(w[2]) for w in (*x, *y))
-        if (not x or not y) and len(one) < 3 and not big:  # 한쪽에만 있는 짧은 말
-            continue
+    for x, y, i1, j1, big in _diffs(a, b):
         ta, tb = (show(t[w[0][0]:w[-1][1]]) if w else "" for t, w in ((script, x), (heard, y)))
-        key = _core(fx, fy)
+        key = _core("".join(w[2] for w in x), "".join(w[2] for w in y))
         if key in found:
             found[key][5] += 1
             continue

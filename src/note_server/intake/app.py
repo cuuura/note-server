@@ -65,6 +65,7 @@ from ..core.upload_guard import request_too_big
 from .migrate import ImportQueue, unpack
 from . import stt
 from .check import ASK, TRIES, CheckDesk
+from .listen import ListenDesk
 from .secrets import SecretFlow, _atomic_json, _dump, _split
 from .sweep import SecretSweep
 from .workshop import SecretWorkshop, _locked, _q
@@ -188,7 +189,7 @@ def _browser(ua: str) -> str:
     return f" (지금 Chrome {m[1]})" if m else ""
 
 
-class IntakeApp(SecretWorkshop, CheckDesk):
+class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
     """공간 하나의 수집 처리. 여러 공간은 IntakeRouter가 로그인한 계정의 공간으로 나눠 보낸다."""
 
     def __init__(self, settings: Settings, vault: Vault | None = None, accounts: Accounts | None = None,
@@ -1758,6 +1759,8 @@ class IntakeApp(SecretWorkshop, CheckDesk):
             Route("/collect/import", self.import_submit, methods=["POST"]),
             Route("/collect/import/retry", self.import_retry, methods=["POST"]),
             Route("/collect/recheck", self.recheck, methods=["GET", "POST"]),
+            Route("/collect/audio", self.audio_info, methods=["GET"]),
+            Route("/collect/audio/file", self.audio_file, methods=["GET"]),
             Route("/collect/secret", self.ws_index, methods=["GET"]),
             Route("/collect/secret/new", self.ws_new, methods=["POST"]),
             Route("/collect/secret/edit", self.ws_edit, methods=["GET"]),
@@ -1939,6 +1942,8 @@ class IntakeRouter:
             Route("/collect/import", r("import_submit"), methods=["POST"]),
             Route("/collect/import/retry", r("import_retry"), methods=["POST"]),
             Route("/collect/recheck", r("recheck"), methods=["GET", "POST"]),
+            Route("/collect/audio", r("audio_info"), methods=["GET"]),
+            Route("/collect/audio/file", r("audio_file"), methods=["GET"]),
             Route("/collect/secret", r("ws_index"), methods=["GET"]),
             Route("/collect/secret/new", r("ws_new"), methods=["POST"]),
             Route("/collect/secret/edit", r("ws_edit"), methods=["GET"]),

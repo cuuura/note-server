@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import html
+import re
 from urllib.parse import quote, urlsplit
 
 from starlette.requests import Request
@@ -18,17 +19,18 @@ from .review import COOKIE, I_KEY, _auth_card, _csrf
 
 HOME = "/collect/secret"
 _NEXT = ("/notes", "/notes/settings", "/notes/secret", "/notes/graph", "/collect/secret", "/collect/secret/edit")
+_NOTE = re.compile(r"/notes/n/[0-9a-z]+")
 
 
 def safe_next(url: str) -> str:
-    """인증 뒤 돌아갈 곳. 이 서버의 비밀 노트 화면만(바깥 주소로 보내지 않는다)."""
+    """인증 뒤 돌아갈 곳. 이 서버의 비밀 노트 화면과 노트 보기(녹음 듣기)만(바깥 주소로 보내지 않는다)."""
     if any(c in url for c in "\\\r\n\t"):
         return HOME
     try:
         u = urlsplit(url)
     except ValueError:
         return HOME
-    return url if not u.scheme and not u.netloc and url.startswith("/") and u.path in _NEXT else HOME
+    return url if not u.scheme and not u.netloc and url.startswith("/") and (u.path in _NEXT or _NOTE.fullmatch(u.path)) else HOME
 
 
 def unlock_url(next_: str) -> str:
