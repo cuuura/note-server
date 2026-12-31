@@ -180,7 +180,9 @@ class SecretFlow:
         for rel, text, props in self._inbox_notes():
             mp = self.load_mapping(str(props["raw"]))
             if mp:
-                n += self.share(_LEGEND_SECTION.sub("", _split(text)[2]), mp, f"[[{Path(rel).stem}]]", self.hint_of(props), locked)
+                # 두 번 가렸던 글은 처음 넣을 때 이 확인을 거치지 못했다. 다른 고객사 노트에서 잠근 값이라도 본다
+                skip = None if nested(mp) else locked
+                n += self.share(_LEGEND_SECTION.sub("", _split(text)[2]), mp, f"[[{Path(rel).stem}]]", self.hint_of(props), skip)
         return n
 
     def take_shares(self) -> int:

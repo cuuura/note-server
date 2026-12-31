@@ -265,7 +265,7 @@ def test_repaired_value_shared_with_another_customer(vault, vault_dir, tmp_path)
     """되찾은 비밀번호가 다른 고객사와 같은 값이면 그 고객사 노트로 잇지 않고 제 고객사 노트에도 적는다."""
     app, _ = _app(vault, tmp_path)
     app.private.add([("배재대학교 vpn 계정정보", "password", "Zx9!kkpw", "비밀번호")], "[[예전 노트]]", "2026-12-24 17:00")
-    app.checker = None
+    app.private.lock_values(["Zx9!kkpw"])  # 사람이 작업실에서 확인한 값
     r = app.process("me", "가톨릭대학교 VPN 접속정보\n\nID : vpnadm7\nPW : Zx9!kkpw\n", "", [])
     note = "가톨릭대학교 vpn 계정정보"
     app.private.remove(note)
@@ -279,3 +279,9 @@ def test_repaired_value_shared_with_another_customer(vault, vault_dir, tmp_path)
     app.flow.tidy()
     assert f"PW : {old}" in p.read_text(encoding="utf-8")
     assert app.private.homes()["zx9!kkpw"] == ["가톨릭대학교 vpn 계정정보", "배재대학교 vpn 계정정보"]
+    # 한 번 고친 뒤 이름이 이미 사전에서 빠져 있어도(먼저 배포한 판이 고친 노트) 다시 맞춘다
+    app.private.remove(note)
+    app.flow.reconcile()
+    assert "PW : [[배재대학교 vpn 계정정보|<PASSWORD-1>]]" in p.read_text(encoding="utf-8")
+    app.flow.tidy()
+    assert f"PW : {old}" in p.read_text(encoding="utf-8")
