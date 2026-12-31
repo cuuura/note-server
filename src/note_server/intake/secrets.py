@@ -27,7 +27,7 @@ from ..core.textfile import read_text
 from ..core.vault import SHARES, Vault
 from ..masking.detect import detect, prose_value
 from ..masking.llm import CheckFailed, LocalChecker
-from ..masking.mask import LABEL_KIND, RESTORE_KINDS, TOKEN, Masker, align, legend, norm, value_hash
+from ..masking.mask import KIND_KO, LABEL_KIND, RESTORE_KINDS, TOKEN, Masker, align, legend, nested, norm, unnest, value_hash
 from ..masking.owner import Owners, Placer
 from ..masking.private import KIND_LABEL, UNSORTED, PrivateStore
 
@@ -311,6 +311,7 @@ class SecretFlow:
         return TOKEN.sub(sub, text)
 
     def render(self, text: str, mapping: Mapping, inbox: bool, title: str = "") -> str:
+        text = unnest(text, mapping)
         fm, props, body = _split(text)
         new_body = self.relink(body, mapping, hint=self.hint_of(props, title))
         new_fm = self.relink(fm, mapping, link=False) if fm else ""
@@ -532,12 +533,60 @@ class SecretFlow:
                     out.setdefault(norm(kv[1]), (rel, ph))
         return out
 
+    def unwrap(self) -> int:
+        """로컬 AI가 자리표시자 이름(ACCOUNT-1)을 새 비밀값으로 잘못 알아 비밀 노트에 적은 것을 바로잡는다(2026-12-31).
+        진짜 값은 대응표에 있다. 이름을 사전에서 빼고 진짜 값을 그 비밀 노트에 적는다. 노트의 글은 render가 되돌린다."""
+        when, fixed = self._when(), 0
+        spread: dict[tuple[str, str], set[str]] = {}  # (비밀 노트, 종류) -> 거기 적힌 이름들
+        for rel, _, props in self._inbox_notes():
+            mp = self.load_mapping(str(props["raw"])) or {}
+            stem = Path(rel).stem
+            for outer, inner in nested(mp).items():
+                fake, (kind, real) = mp[outer][1], mp[inner]
+                rec = [*self.store.recorded(), *((s, self.store.source_of(s.value)) for s in self.store.unsorted())]
+                at = {norm(s.value): s.note for s, src in rec if src == stem}
+                to, now = at.get(norm(fake), ""), self.store.find(real)
+                if to and norm(real) not in self.store.excluded():
+                    if not now:
+                        self.store.add([(to, kind, real, KIND_LABEL[kind])], f"[[{stem}]]", when)
+                    elif to != UNSORTED and to != at.get(norm(real), to):  # 이 글에서 처음 나온 값일 때만 옮긴다
+                        self.store.move(real, to, KIND_LABEL[kind], when, frm=at[norm(real)])
+                for s in self.store.secrets():
+                    if norm(s.value) == norm(fake):
+                        for note in (s.note, ""):  # ""는 어느 노트인지 몰라 잇지 않은 자리
+                            spread.setdefault((note, KIND_KO[s.kind]), set()).add(fake)
+                while note := self.store.find(fake):
+                    self.store.declassify(AUTHOR, note, fake, "비밀값이 아니라 가린 자리의 이름")
+                    self.store.ignore(AUTHOR, fake)
+                    fixed += 1
+        if spread:
+            self._unspread(spread)
+        return fixed
+
+    def _unspread(self, spread: dict[tuple[str, str], set[str]]) -> None:
+        """이름이 사전에 있는 동안 저장된 다른 노트의 `<ACCOUNT-1>`도 `<[[그 비밀 노트|🔒계정]]>`으로 바뀌었을 수 있다.
+        어느 이름이었는지 하나로 정해질 때만 되돌린다(다음 reconcile이 제 비밀 노트로 잇는다)."""
+        rx = re.compile(r"<(?:\[\[([^\[\]|\n\\]+)\\?\|🔒([^\[\]|\n>]+)\]\]|🔒([^\[\]|\n>]+))>")
+
+        def back(m: re.Match) -> str:
+            names = spread.get((m.group(1) or "", m.group(2) or m.group(3)), ())
+            return f"<{next(iter(names))}>" if len(names) == 1 else m.group(0)
+
+        root = self.vault.root
+        for p in sorted(root.rglob("*.md")):
+            parts = p.relative_to(root).parts
+            if parts[0] in (PRIVATE, META) or any(x.startswith(".") for x in parts):
+                continue
+            text = p.read_text(encoding="utf-8")
+            self._write(p.relative_to(root).as_posix(), text, rx.sub(back, text), "비밀값 링크 되돌림")
+
     def tidy(self) -> dict:
         """예전에 잘못 적힌 것을 규칙만으로 바로잡는다(로컬 AI 없이). 사람이 확인한(잠긴) 값은 건드리지 않는다.
         - 비밀번호로 적힌 설명 문장("동일합니다")은 사전에서 뺀다.
         - 출처 수집함 노트에 나오지 않는 고객사의 비밀 노트에 적힌 값은 출처의 고객사 노트로 옮긴다."""
         when = self._when()
         dropped = moved = 0
+        fixed = self.unwrap()
         inbox = {Path(rel).stem: (text, props) for rel, text, props in self._inbox_notes()}
         owners = self.owners()
         for s, src in self.store.recorded():
@@ -558,7 +607,8 @@ class SecretFlow:
             if note and self.store.move(s.value, note, "", when, frm=s.note):
                 moved += 1
         shared = self.share_inbox()
-        return {"dropped": dropped, "moved": moved, "relinked": self.reconcile() if dropped or moved or shared else 0}
+        return {"dropped": dropped + fixed, "moved": moved,
+                "relinked": self.reconcile() if fixed or dropped or moved or shared else 0}
 
     def recheck(self) -> dict:
         """로컬 AI 재검사. PC가 꺼져 있으면 아무것도 하지 않는다."""

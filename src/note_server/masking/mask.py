@@ -62,6 +62,41 @@ _TOKEN_SPLIT = re.compile(r"[\s,;()\[\]{}<>\"'`|=]+")
 _ASCII_VALUE = re.compile(rf"([!-~]+){ENDING}[.,]?$")
 
 
+def sub_outside(rx: re.Pattern, repl: str, text: str) -> tuple[str, int]:
+    """이미 가린 자리(자리표시자와 그 링크)는 빼고 바꾼다. (바꾼 글, 바꾼 수).
+    자리표시자 이름(ACCOUNT-1)을 값으로 알고 또 가리면 원래 값과의 대응이 끊긴다."""
+    out, pos, n = [], 0, 0
+    for m in [*TOKEN.finditer(text), None]:
+        part, k = rx.subn(lambda _m: repl, text[pos:m.start() if m else len(text)])
+        n += k
+        out += [part, m.group(0) if m else ""]
+        pos = m.end() if m else 0
+    return "".join(out), n
+
+
+def nested(mapping: dict) -> dict[str, str]:
+    """자리표시자 이름을 값으로 잘못 알고 한 번 더 가린 것: 겉 자리표시자 -> 진짜 값을 가리키는 자리표시자."""
+    out = {}
+    for ph in mapping:
+        cur, seen = ph, {ph}
+        while (kv := mapping.get(cur)) and kv[0] != "logic" and mapping.get(kv[1]) and kv[1] not in seen:
+            cur = kv[1]
+            seen.add(cur)
+        if cur != ph:
+            out[ph] = cur
+    return out
+
+
+def unnest(text: str, mapping: dict) -> str:
+    """두 번 가린 자리 `<[[노트|<ACCOUNT-2>]]>`를 진짜 값의 자리표시자 `<ACCOUNT-1>`로 되돌린다."""
+    twice = nested(mapping)
+    if not twice:
+        return text
+    names = "|".join(map(re.escape, twice))
+    rx = re.compile(rf"<?(?:\[\[[^\[\]|\n]+\|<(?P<a>{names})>\]\]|<(?P<b>{names})>)>?")
+    return rx.sub(lambda m: f"<{twice[m['a'] or m['b']]}>", text)
+
+
 def norm(value: str) -> str:
     return value.strip().lower()
 
@@ -274,6 +309,10 @@ class Masker:
                 if not self._skip(m.group(0)):
                     spans.append((m.start(), m.end(), kind, m.group(0), False))
 
+        # 이미 가린 자리 안(자리표시자 이름, 비밀 노트 이름)은 값이 아니다
+        busy = [m.span() for m in TOKEN.finditer(text)]
+        if busy:
+            spans = [sp for sp in spans if not any(a <= sp[0] and sp[1] <= b for a, b in busy)]
         if self.off_kinds:
             spans = [sp for sp in spans if sp[4] or not self._off(sp[2], sp[3])]
         # 겹침 정리: 앞선 것, 같은 시작이면 긴 것, 사전 대조 우선
@@ -323,12 +362,11 @@ class Masker:
                 continue
             # 짧은 값(계정 sa 등)이 다른 낱말 속에서 바뀌지 않게 낱말 경계에서만 바꾼다
             rx = _bounded(value)
-            n = len(rx.findall(text))
-            if not n:
+            if not sub_outside(rx, "", text)[1]:
                 continue
             ph = self.placeholder(kind, value)
+            text, n = sub_outside(rx, f"<{ph}>", text)
             self.counts[kind] = self.counts.get(kind, 0) + n
-            text = rx.sub(lambda _m, ph=ph: f"<{ph}>", text)
         return text
 
     def new_values(self) -> dict[str, tuple[str, str]]:
@@ -506,7 +544,7 @@ def link_known(text: str, secrets: list[Secret], excluded: frozenset[str] | set[
     """
     if not secrets or not text:
         return text, 0
-    busy = [(m.start(), m.end()) for m in _WIKILINK.finditer(text)]
+    busy = [m.span() for rx in (_WIKILINK, PLACEHOLDER) for m in rx.finditer(text)]
     spans: list[tuple[int, int, str, str]] = []
     for start, stop, s in _logic_spans(text, [s for s in secrets if s.kind == "logic"]):
         spans.append((start, stop, "logic", s.note))

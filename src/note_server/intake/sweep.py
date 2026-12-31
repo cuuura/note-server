@@ -25,7 +25,7 @@ from ..core.note import link_targets, version_hash
 from ..core.schema import INBOX, META, PRIVATE, UNCHECKED
 from ..masking.detect import _RRN, is_contact
 from ..masking.llm import CheckFailed
-from ..masking.mask import KIND_KO, TOKEN, _bounded, norm
+from ..masking.mask import KIND_KO, PLACEHOLDER, TOKEN, _bounded, norm
 from ..masking.private import KIND_LABEL, UNSORTED
 from ..masking.shapes import code_like, shape_spans
 from .secrets import AUTHOR, SecretFlow, _atomic_json, _dump, _split
@@ -156,7 +156,7 @@ class SecretSweep:
     def _find(self, body: str, ai: bool) -> list[tuple[int, int, str, str]]:
         """가릴 자리 (시작, 끝, 종류, 값). ai면 로컬 AI가 찾은 것까지(CheckFailed는 부른 쪽이 처리)."""
         masker = self.flow.masker()
-        busy = [(m.start(), m.end()) for m in _LINK.finditer(body)]
+        busy = [m.span() for rx in (_LINK, PLACEHOLDER) for m in rx.finditer(body)]
         shapes = {(a, b) for a, b, _ in shape_spans(body)}
         out = [(a, b, k, v) for a, b, k, v, known in masker.spans(body)
                if (known or not (is_contact(v) or masker._skip(v))) and self._strong(body, (a, b, k, v, known), shapes)]
@@ -265,7 +265,8 @@ class SecretSweep:
         with self._running:
             self.vault.maybe_sync()
             self.flow.take_shares()
-            self.settle()
+            if self.settle():
+                self.flow.reconcile()  # 되살아난 글자가 자리표시자면 제 비밀 노트로 다시 잇는다
             state, notes = self._state(), self._notes()
             if self._again_path.exists():
                 self._again_path.unlink()

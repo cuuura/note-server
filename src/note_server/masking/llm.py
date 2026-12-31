@@ -28,7 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .mask import PLACEHOLDER
+from .mask import PLACEHOLDER, TOKEN
 
 FIND_KINDS = ("password", "ip", "account", "id", "key")
 _CHUNK = 3000
@@ -369,6 +369,8 @@ class LocalChecker:
         """규칙이 놓친 값 -> 종류. off: 이 공간에서 가리지 않는 종류, extra: 공간 설정의 추가 지시."""
         found: dict[str, str] = {}
         prompt = find_prompt(off, extra)
+        # 모델이 자리표시자 이름(ACCOUNT-1)이나 비밀 노트 이름을 값이라고 답하기도 한다. 가린 자리 밖에 있는 것만 받는다
+        bare = TOKEN.sub("\0", text)
         for chunk in _chunks(text):
             for it in self._chat(prompt + chunk, FIND_SCHEMA):
                 value, kind = it.get("value"), it.get("kind")
@@ -376,7 +378,7 @@ class LocalChecker:
                     continue
                 value = value.strip()
                 if (len(value) < (2 if kind == "account" else 4) or value in allow or PLACEHOLDER.search(value)
-                        or value not in text or ("\n" in value and kind != "key")):
+                        or value not in bare or ("\n" in value and kind != "key")):
                     continue
                 found.setdefault(value, kind)
         return found

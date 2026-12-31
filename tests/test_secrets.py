@@ -170,3 +170,92 @@ def test_reconcile_moves_legend_out_of_unclosed_code_block(vault, vault_dir, tmp
     assert app.flow.reconcile() >= 1
     fixed = p.read_text(encoding="utf-8")
     assert "ssh [[" in fixed and "\n```\n\n## 가린 값" in fixed
+
+
+NAMES = {"ACCOUNT-1": "account", "PASSWORD-1": "password"}  # 로컬 AI가 값이라고 잘못 답한 자리표시자 이름
+VPN = "C대학교 VPN 접속정보\n\nID : vpnadm7\nPW : Zx9!kkpw\n"
+
+
+def test_placeholder_names_are_not_values(vault, vault_dir, tmp_path):
+    app, _ = _app(vault, tmp_path)
+    app.checker = LocalChecker("http://pc:11434", "m", opener=FakeOllama(NAMES, notes={"account": "C대 VPN", "password": "C대 VPN"}))
+    r = app.process("me", VPN, "", [])
+    text = (vault_dir / r["path"]).read_text(encoding="utf-8")
+    assert "ID : [[C대 VPN|<ACCOUNT-1>]]\nPW : [[C대 VPN|<PASSWORD-1>]]" in text and r["masked"] == 2
+    note = (tmp_path / "private" / "C대 VPN.md").read_text(encoding="utf-8")
+    assert "vpnadm7" in note and "Zx9!kkpw" in note and "ACCOUNT-1" not in note and "PASSWORD-1" not in note
+
+
+def test_names_in_dictionary_do_not_touch_masked_places():
+    from note_server.masking.mask import Masker, Secret, link_known
+
+    known = [Secret("ACCOUNT-1", "account", "C대 VPN")]
+    text = "ID: <ACCOUNT-1>, [[C대 VPN|<ACCOUNT-1>]]"
+    assert Masker(known).mask(text) == text
+    assert Masker().add(text, {"ACCOUNT-1": "account"}) == text
+    assert link_known(text, known) == (text, 0)
+
+
+def test_twice_masked_notes_are_repaired(vault, vault_dir, tmp_path):
+    """예전에 자리표시자 이름이 비밀 노트에 적힌 것: 진짜 값을 되찾아 잇는다."""
+    app, _ = _app(vault, tmp_path)
+    r = app.process("me", VPN, "", [])
+    rel, stem = vault_dir / r["path"], r["title"]
+    # 고치기 전 서버가 남긴 모양
+    mp = {"ACCOUNT-1": ("account", "vpnadm7"), "PASSWORD-1": ("password", "Zx9!kkpw"),
+          "ACCOUNT-2": ("account", "ACCOUNT-1"), "PASSWORD-2": ("password", "PASSWORD-1")}
+    app.flow.save_mapping(r["raw"], mp)
+    app.private.add([("C대 VPN 계정", "account", "ACCOUNT-1", "계정"), ("C대 VPN 비번", "password", "PASSWORD-1", "비번")],
+                    f"[[{stem}]]", "2026-12-31 13:03")
+
+    def broken(t):
+        return (t.replace("[[미분류|<ACCOUNT-1>]]", "<[[C대 VPN 계정|<ACCOUNT-2>]]>")
+                .replace("[[미분류|<PASSWORD-1>]]", "<[[C대 VPN 비번|<PASSWORD-2>]]>"))
+
+    bad = broken(rel.read_text(encoding="utf-8"))
+    assert bad.count("-2>]]>") == 2
+    rel.write_text(bad, encoding="utf-8")
+    made = vault_dir / "10-notes" / "C대 VPN 접속 정보.md"
+    made.parent.mkdir(exist_ok=True)
+    made.write_text(f"---\ntype: memo\nsource: '[[{stem}]]'\n---\n\n- ID: <[[C대 VPN 계정|<ACCOUNT-2>]]>\n", encoding="utf-8")
+
+    app.flow.tidy()
+    text = rel.read_text(encoding="utf-8")
+    assert "ID : [[C대 VPN 계정|<ACCOUNT-1>]]\nPW : [[C대 VPN 비번|<PASSWORD-1>]]" in text and "-2>" not in text
+    assert "- ID: [[C대 VPN 계정|<ACCOUNT-1>]]\n" in made.read_text(encoding="utf-8")
+    where = {s.value: s.note for s in app.private.secrets()}
+    assert where["vpnadm7"] == "C대 VPN 계정" and where["Zx9!kkpw"] == "C대 VPN 비번"
+    assert "ACCOUNT-1" not in where and "PASSWORD-1" not in where
+    # 두 번째에는 할 일이 없다
+    before = made.read_text(encoding="utf-8")
+    assert app.flow.tidy() == {"dropped": 0, "moved": 0, "relinked": 0} and made.read_text(encoding="utf-8") == before
+
+
+def test_name_in_dictionary_did_not_leak_to_other_notes(vault, vault_dir, tmp_path):
+    """이름(ACCOUNT-1)이 사전에 있는 동안 들어온 다른 고객사 자료와 저장된 노트도 자기 비밀 노트로 돌아온다."""
+    app, _ = _app(vault, tmp_path)
+    a = app.process("me", VPN, "", [])
+    b = app.process("me", "D대학교 서버\n\nID : dserv22\nPW : Qq7!plmn\n", "", [])
+    store = app.private
+    store.move("dserv22", "D대 서버", "계정", "2026-12-31 13:00")
+    app.flow.save_mapping(a["raw"], {"ACCOUNT-1": ("account", "vpnadm7"), "PASSWORD-1": ("password", "Zx9!kkpw"),
+                                     "ACCOUNT-2": ("account", "ACCOUNT-1")})
+    # 두 번째 자료도 두 번 가려졌고, 이름이 이미 사전에 있어 첫 고객사 노트로 이어졌다
+    app.flow.save_mapping(b["raw"], {"ACCOUNT-1": ("account", "dserv22"), "PASSWORD-1": ("password", "Qq7!plmn"),
+                                     "ACCOUNT-2": ("account", "ACCOUNT-1")})
+    store.add([("C대 VPN", "account", "ACCOUNT-1", "계정")], f"[[{a['title']}]]", "2026-12-31 13:03")
+    for r in (a, b):
+        p = vault_dir / r["path"]
+        p.write_text(p.read_text(encoding="utf-8").replace("ID : [[미분류|<ACCOUNT-1>]]", "ID : <[[C대 VPN|<ACCOUNT-2>]]>"),
+                     encoding="utf-8")
+    # 맨 자리표시자가 있던 노트가 그사이 저장돼 엉뚱한 노트로 이어졌다
+    other = vault_dir / "10-notes" / "D대 서버 접속.md"
+    other.parent.mkdir(exist_ok=True)
+    other.write_text(f"---\ntype: memo\nsource: '[[{b['title']}]]'\n---\n\n- ID: <[[C대 VPN|🔒계정]]>\n", encoding="utf-8")
+
+    app.flow.tidy()
+    assert "ID : [[C대 VPN|<ACCOUNT-1>]]" in (vault_dir / a["path"]).read_text(encoding="utf-8")
+    assert "ID : [[D대 서버|<ACCOUNT-1>]]" in (vault_dir / b["path"]).read_text(encoding="utf-8")
+    assert "- ID: [[D대 서버|<ACCOUNT-1>]]\n" in other.read_text(encoding="utf-8")
+    where = {s.value: s.note for s in store.secrets()}
+    assert where["vpnadm7"] == "C대 VPN" and where["dserv22"] == "D대 서버" and "ACCOUNT-1" not in where

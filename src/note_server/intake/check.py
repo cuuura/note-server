@@ -33,7 +33,7 @@ from ..core.schema import CHECK, INBOX
 from ..linter import Fixes
 from ..masking.detect import _EMAIL, _PHONE
 from ..masking.llm import CheckFailed
-from ..masking.mask import KIND_KO, TOKEN, _bounded, norm
+from ..masking.mask import KIND_KO, TOKEN, _bounded, norm, sub_outside, unnest
 from ..masking.private import UNSORTED
 from .secrets import _atomic_json, _dump, _split
 
@@ -74,13 +74,7 @@ def _hide_rx(value: str) -> re.Pattern:
 
 def _hide(text: str, value: str, ph: str) -> tuple[str, int]:
     """(가린 글, 가린 곳 수). 이미 가린 자리(비밀 노트 이름)는 건드리지 않는다."""
-    rx, out, pos, n = _hide_rx(value), [], 0, 0
-    for m in [*TOKEN.finditer(text), None]:
-        part, k = rx.subn(f"<{ph}>", text[pos:m.start() if m else len(text)])
-        n += k
-        out += [part, m.group(0) if m else ""]
-        pos = m.end() if m else 0
-    return "".join(out), n
+    return sub_outside(_hide_rx(value), f"<{ph}>", text)
 
 
 def key_of(raw: str) -> str:
@@ -163,7 +157,7 @@ class CheckDesk:
             def sub(m: re.Match) -> str:
                 kv = old.get(m.group(2) or m.group(3))
                 return f"<{masker.placeholder(*kv)}>" if kv else m.group(0)
-            return TOKEN.sub(sub, text)
+            return TOKEN.sub(sub, unnest(text, old))
 
         self._each_text(card, renumber)
         if fresh or not card["confirmed"]:
