@@ -11,7 +11,7 @@
     ---
     - WAS 1 IP: `10.0.0.1` · 2026-12-10 09:30 · [[수집함 노트]]
 
-- 속성 값(ip, account, password, id, key, conn)이 마스킹 사전이다. 수집물에 나오면 이 노트로의 링크로 바뀐다.
+- 속성 값(ip, account, password, id, key, conn, other)이 마스킹 사전이다. 수집물에 나오면 이 노트로의 링크로 바뀐다.
 - 노트 이름에는 값을 넣지 않는다. 링크 제목(노트 이름)은 에이전트에게 보인다.
 - 핵심 로직 노트(type: logic)는 본문이 곧 값이다. 수집물에 다시 나오면 그 부분이 이 노트 링크로 바뀐다.
 - '미분류'는 로컬 AI가 응답하지 않을 때만 쓰는 임시함이다. AI가 돌아오면 맞는 노트로 옮긴다.
@@ -26,6 +26,7 @@ import os
 import re
 import tempfile
 import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -44,8 +45,9 @@ VERSIONS = ".versions"  # 비밀 작업실에서 바꾸기 전 내용(되돌리�
 OLD_LOGIC = ".old-logic.json"  # 핵심 로직의 예전 본문. 수집물에 다시 나오면 지금 노트 링크로 가린다
 CHANGES = ".changes.jsonl"  # 비밀 작업실 변경 기록. 값은 적지 않는다
 KIND_LABEL = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키·인증서",
-              "conn": "접속 문자열"}
+              "conn": "접속 문자열", "other": "기타"}
 LOCKED = ".locked"  # 사람이 작업실에서 확인한 값의 해시. 로컬 AI 재검사가 '비밀 아님'으로 빼지 못한다
+ASKS = ".asks.json"  # 무엇인지 몰라 사람이 정할 값(확인 필요). 값이 들어 있어 비밀 노트 폴더에만 둔다
 _BAD_TITLE = re.compile(r"[\[\]|#^\\/:*?\"<>\n\r\t]")
 
 
@@ -185,7 +187,7 @@ class PrivateStore:
                     if any(norm(v) == norm(value) for v in cur):
                         continue
                     props[kind] = cur + [value]
-                    lines.append(f"- {label or kind}: {_code(value)} · {when} · {source}")
+                    lines.append(f"- {label or KIND_LABEL.get(kind, kind)}: {_code(value)} · {when} · {source}")
                 if lines:
                     _atomic(p, _join(props, body.rstrip() + "\n" + "\n".join(lines)))
             self.export_hashes()
@@ -291,6 +293,8 @@ class PrivateStore:
                             del props[kind]
                         changed = True
                 if changed:
+                    line = self.record_line(body, value)  # 남겨 두면 아직 비밀값인 것처럼 보인다
+                    body = "\n".join(ln for ln in body.splitlines() if not line or ln != line)
                     _atomic(p, _join(props, body.rstrip() + f"\n- 사전에서 뺌: {_code(value)} · {when} · {reason}"))
             props, body = self._read(EXCLUDE)
             cur = _vals(props, "values")
@@ -492,11 +496,12 @@ class PrivateStore:
         return t
 
     def save(self, user: str, title: str, *, values: list[tuple[str, str]] | None, body: str, expect: str,
-             new_lines: list[tuple[str, str, str]] = (), action: str = "편집") -> dict:
+             new_lines: list[tuple[str, str, str]] = (), labels: list[tuple[str, str]] = (), action: str = "편집") -> dict:
         """사람이 고친 비밀 노트를 저장한다.
 
         values: 지금 값 목록 [(종류, 값)]. None이면 속성은 그대로(핵심 로직). 빠진 값은 old_<종류>로 옮겨 계속 가린다.
         new_lines: 새로 넣은 값의 설명 줄(종류, 값, 설명). 본문 끝에 기록으로 붙인다.
+        labels: 이름(설명)만 바꾼 값 [(값, 이름)].
         expect: 연 때의 버전. 다르면 conflict.
         """
         with self.lock:
@@ -538,6 +543,13 @@ class PrivateStore:
             if new_lines:
                 body += "\n" + "\n".join(f"- {lb or k}: {_code(v)} · {when} · 비밀 작업실({user})"
                                            for k, v, lb in new_lines)
+            for v, lb in labels if kind != "logic" else ():
+                lb = self.clean_label(lb)
+                line = self.record_line(body, v)
+                if lb and line:
+                    body = "\n".join(f"- {lb}{ln[ln.index(f': {_code(v)}'):]}" if ln == line else ln for ln in body.splitlines())
+                elif lb and any(norm(v) == norm(x) for k in DICT_KINDS for x in _vals(props, k)):
+                    body += f"\n- {lb}: {_code(v)} · {when} · 비밀 작업실({user})"
             if kind == "logic" and norm(old_body) != norm(body) and old_body.strip():
                 data = self._old_logic()
                 lst = data.setdefault(title, [])
@@ -757,6 +769,138 @@ class PrivateStore:
             self.lock_values([value])
             self.log(user, into, "다시 비밀로", KIND_LABEL.get(kind, kind))
             return into
+
+    # --- 확인 필요 ---
+    @staticmethod
+    def clean_label(label: str) -> str:
+        return re.sub(r"[`\s]+", " ", label or "").strip(" :·-")[:60]
+
+    def _asks(self) -> list[dict]:
+        try:
+            data = json.loads((self.root / ASKS).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return []
+        return data if isinstance(data, list) else []
+
+    def _save_asks(self, rows: list[dict]) -> None:
+        _atomic(self.root / ASKS, json.dumps(rows, ensure_ascii=False, indent=1) + "\n")
+
+    def asks(self) -> list[dict]:
+        """사람이 정할 값. home: 이미 비밀 노트에 적혀 있으면 그 이름(빈 글이면 노트에서 가리기만 한 값).
+        그사이 비밀에서 빠졌거나 사람이 확인했거나 다른 글에서 무엇인지 밝혀진 값은 나오지 않는다."""
+        rows = self._asks()
+        if not rows:
+            return []
+        excluded, locked, where = self.excluded(), self.locked(), self.homes()
+        out = []
+        for r in rows:
+            n = norm(r["value"])
+            at = where.get(n, [])
+            if n in excluded or value_hash(r["value"]) in locked or bool(at) != bool(r["home"]):
+                continue
+            out.append({**r, "home": r["home"] if r["home"] in at else at[0]} if at else r)
+        return out
+
+    def ask(self, rows: list[dict]) -> int:
+        """확인할 값을 넣는다. 이미 있는 값은 다시 넣지 않는다. 새로 넣은 수."""
+        with self.lock:
+            cur = self.asks()
+            have = {norm(r["value"]) for r in cur}
+            n = 0
+            for r in rows:
+                if norm(r["value"]) not in have:
+                    have.add(norm(r["value"]))
+                    cur.append({"id": uuid.uuid4().hex[:12], "at": self._now("%Y-%m-%d %H:%M"), "kind": "other", "label": "", "note": "",
+                                "line": "", "source": "", "home": "", "tried": True, "told": False, **r})
+                    n += 1
+            if n:
+                self._save_asks(cur)
+            return n
+
+    def ask_update(self, rid: str, **kw) -> None:
+        with self.lock:
+            self._save_asks([{**r, **kw} if r["id"] == rid else r for r in self.asks()])
+
+    def _ask(self, rid: str) -> dict:
+        row = next((r for r in self.asks() if r["id"] == rid), None)
+        if not row:
+            raise NoteError("not_found", "이미 처리된 값이에요.")
+        return row
+
+    def settle_ask(self, user: str, rid: str, kind: str, label: str, into: str, *, create: bool = False, human: bool = True) -> str:
+        """확인할 값의 종류·이름·비밀 노트를 정해 적는다. 사람이 정했으면(human) 잠가서 AI가 바꾸지 못한다."""
+        if kind not in DICT_KINDS:
+            raise NoteError("bad_kind", "분류를 골라 주세요.")
+        with self.lock:
+            r = self._ask(rid)
+            value, n, home = r["value"], norm(r["value"]), r["home"]
+            label = self.clean_label(label)
+            if n in label.lower():
+                raise NoteError("bad_label", "이름에 그 값을 넣을 수 없어요.")
+            if create:
+                if n in into.lower():  # 아직 사전에 없는 값이라 이름 검사가 모른다
+                    raise NoteError("bad_title", "비밀 노트 이름에 그 값을 넣을 수 없어요. 이름은 AI에게 보이는 링크 제목이 됩니다.")
+                into = self.create(user, into)
+            elif into != home and (into in RESERVED or self.load(into)[0].get("type") == "logic"):
+                raise NoteError("bad_move", "넣을 비밀 노트를 골라 주세요.")
+            src = f"[[{r['source']}]]" if r["source"] else f"비밀 작업실({user})"
+            when = self._now("%Y-%m-%d %H:%M")
+            if into != home:  # 새 노트에 먼저 적고 뺀다(중간에 멈춰도 값이 사전에서 사라지지 않게)
+                if self.exists(into):
+                    self._snapshot(into)
+                self.add([(into, kind, value, label)], src, when)
+            if home:
+                self._snapshot(home)
+                props, body, _ = self.load(home)
+                for k in DICT_KINDS:
+                    if left := [v for v in _vals(props, k) if norm(v) != n]:
+                        props[k] = left
+                    else:
+                        props.pop(k, None)
+                line = self.record_line(body, value)
+                body = "\n".join(ln for ln in body.splitlines() if not line or ln != line)
+                if into == home:
+                    props[kind] = [*_vals(props, kind), value]
+                    body += f"\n- {label or KIND_LABEL[kind]}: {_code(value)} · {when} · {src}"
+                _atomic(self._path(home), _join(props, body))
+            if human:
+                self.lock_values([value])
+            self._save_asks([x for x in self._asks() if x["id"] != rid])
+            self.export_hashes()
+            self.log(user, into, "확인 필요에서 정함", KIND_LABEL[kind])
+            return into
+
+    def drop_ask(self, user: str, rid: str) -> None:
+        """'비밀 아님'."""
+        with self.lock:
+            r = self._ask(rid)
+            if r["home"]:
+                self._snapshot(r["home"])
+            self.exclude(r["value"], f"사람이 비밀 해제({user}): 확인 필요에서 비밀 아님", self._now("%Y-%m-%d %H:%M"), human=True)
+            self._save_asks([x for x in self._asks() if x["id"] != rid])
+            self.log(user, r["home"] or EXCLUDE, "비밀 해제", "확인 필요에서 비밀 아님")
+
+    def tidy_records(self) -> int:
+        """예전에 뺀 값의 처음 기록 줄을 지운다(아직 비밀값인 것처럼 보인다). '사전에서 뺌' 줄은 남고, 지우기 전 내용은 이전 버전에 남는다."""
+        n = 0
+        with self.lock:
+            for p in self._files():
+                if p.stem == EXCLUDE:
+                    continue
+                props, body = _split(p.read_text(encoding="utf-8"))
+                if props.get("type") == "logic":
+                    continue
+                live = {norm(v) for k in DICT_KINDS for v in [*_vals(props, k), *_vals(props, OLD + k)]}
+                bad = set()
+                for m in re.finditer(r"(?m)^- 사전에서 뺌: (?:`` (.+?) ``|`([^`\n]+)`) · ", body):
+                    v = m.group(1) or m.group(2)
+                    if norm(v) not in live and (line := self.record_line(body, v)):
+                        bad.add(line)
+                if bad:
+                    self._snapshot(p.stem)
+                    _atomic(p, _join(props, "\n".join(ln for ln in body.splitlines() if ln not in bad)))
+                    n += len(bad)
+        return n
 
     def export_hashes(self) -> int:
         """창구용 공유 파일: 값 해시, 핵심 로직 줄 해시(L...), 제외 값(allow:...)."""

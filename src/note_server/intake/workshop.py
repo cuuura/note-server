@@ -35,7 +35,7 @@ from ..core.schema import META, PRIVATE
 from ..gateway.secret_lock import unlock_url
 from ..masking.llm import EDIT_LIMIT, CheckFailed, interactive
 from ..masking.mask import DICT_KINDS, Masker, norm
-from ..masking.private import EXCLUDE, OLD, RESERVED, UNSORTED, _vals
+from ..masking.private import EXCLUDE, OLD, RESERVED, UNSORTED, _code, _vals
 
 
 def _part(request: Request) -> bool:
@@ -66,8 +66,8 @@ def _locked(json_reply: bool = False):
 
 
 KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키·인증서",
-           "conn": "접속 문자열"}
-_ACTIONS = ("rename", "merge", "delete", "restore", "move", "declassify", "unexclude", "ignore")
+           "conn": "접속 문자열", "other": "기타"}
+_ACTIONS = ("rename", "merge", "delete", "restore", "move", "declassify", "unexclude", "ignore", "confirm", "plain")
 EXC_SHOWN = 100  # '비밀 아님으로 뺀 값'에서 한 번에 보이는 줄 수
 NEW_NOTE = "+new"  # 비밀 노트 고르는 칸에서 '새 비밀 노트'를 고른 값
 
@@ -110,6 +110,10 @@ background:var(--card);color:inherit;font:inherit;font-size:14px}.ws-ai-sum{font
 .ws-ask-a .v.bad{background:#fde7e4;color:#9f1f13;text-decoration:underline wavy}.ws-ask-n a{margin-right:10px}
 .ws-exc{padding:8px 0;border-bottom:1px solid var(--line)}.ws-exc input[hidden]{display:none}.ws-exc .grow{flex:1 1 100%;overflow-wrap:anywhere}
 .ws-exc.done>:not(.grow):not(.ws-res){display:none}.ws-res{flex:1 1 100%;margin:0;font-size:13px;color:var(--ok-fg,var(--mut))}.ws-res.err{color:#9f1f13}
+.ws-chk{padding:12px 14px;margin:0 0 8px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.ws-chk .grow{flex:1 1 100%;overflow-wrap:anywhere}.ws-chk .grow small{display:block;color:var(--mut)}.ws-chk label{flex:1 1 11em;font-size:12px;color:var(--mut)}
+.ws-chk label>*{display:block;width:100%!important;margin-top:2px}.ws-chk label[hidden]{display:none}.ws-chk.done>:not(.grow):not(.ws-res){display:none}
+#ws-check mark{background:var(--ok-bg);color:inherit;border-radius:4px;padding:0 3px}
 .ws-seen{margin-top:12px}.ws-seen[hidden]{display:none}.ws-seen>summary{color:var(--mut);font-size:13px}
 .ws-blur{filter:blur(4px)}.ws-blur:hover,.ws-blur:focus{filter:none}#ws-decl{padding:10px;border:1px solid var(--line);border-radius:10px}#ws-decl[hidden],#ws-move[hidden]{display:none}
 </style>"""
@@ -238,13 +242,14 @@ class SecretWorkshop:
                          f'<small>{kind}{cnt} · {when}</small></a></li>')
         exc_html = self._ws_excluded(_csrf(sid), [r["title"] for r in rows if r["kind"] != "logic" and not r["reserved"]],
                                      opened=bool(request.query_params.get("ignored")))
+        check_html = self._ws_check(_csrf(sid), [r["title"] for r in rows if r["kind"] != "logic" and not r["reserved"]])
         notice = ""
         if request.query_params.get("deleted"):
             notice = '<p class="flash">빈 비밀 노트를 지웠어요.</p>'
         body = (f'<div class="phead"><h1 class="title">비밀 작업실</h1></div>'
                 '<p class="lead">비밀 노트를 직접 고치는 곳이에요. 여기서 고친 내용은 AI에게 가지 않아요. '
                 '지우거나 바꾼 값은 옛 값으로 남아 계속 가려지고, 바꾸기 전 내용은 버전으로 남아요.</p>'
-                f'{notice}'
+                f'{notice}{check_html}'
                 + (f'<section class="ws-sec" id="ws-ask" data-csrf="{_csrf(sid)}"><h2>로컬 AI에게 묻기</h2>'
                    '<form class="ws-form" id="ws-ask-f"><input id="ws-ask-q" maxlength="1000" '
                    'placeholder="예: B사 VPN 계정 뭐였지? / A사 학사 DB 접속 정보 알려 줘" aria-label="질문">'
@@ -266,6 +271,39 @@ class SecretWorkshop:
                 '<p class="foot"><a href="/collect">← 새로 넣기</a></p>'
                 '<script src="/collect/secret.js" defer></script>')
         return self._ws_page(body, sid)
+
+    def _ws_check(self, csrf: str, notes: list[str]) -> str:
+        """'확인 필요': 로컬 AI도 무엇인지 모른 값. 분류·이름·비밀 노트를 정하거나 비밀 아님을 누른다."""
+        rows = self.private.asks()
+        if not rows:
+            return ""
+
+        def card(r: dict) -> str:
+            home = r["home"] or r["note"]
+            names = [*([home] if home in RESERVED else []), *notes]
+            fresh = bool(home) and home not in names
+            sel = NEW_NOTE if fresh or not home else home
+            opts = ("".join(f'<option{" selected" if n == sel else ""}>{_esc(n)}</option>' for n in names)
+                    + f'<option value="{NEW_NOTE}"{" selected" if sel == NEW_NOTE else ""}>+ 새 비밀 노트</option>')
+            kinds = "".join(f'<option value="{k}"{" selected" if k == r["kind"] else ""}>{_esc(KIND_KO[k])}</option>' for k in DICT_KINDS)
+            line = _esc(r["line"]).replace(_esc(r["value"]), f'<mark>{_esc(r["value"])}</mark>')
+            src = f'{_esc(r["source"])} · ' if r["source"] else ""
+            guess = " · 채워 둔 것은 로컬 AI의 추측이에요" if r["label"] or r["kind"] != "other" else ""
+            return ('<form class="ws-form ws-chk" method="post" action="/collect/secret/action">'
+                    f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{_esc(r["id"])}">'
+                    f'<span class="grow"><b><code>{_esc(r["value"])}</code></b> {line}<small>{src}{_esc(r["at"])}{guess}</small></span>'
+                    f'<label>분류<select name="kind">{kinds}</select></label>'
+                    f'<label>이름<input name="label" maxlength="60" autocomplete="off" value="{_esc(r["label"])}" placeholder="예: 개발 DB 포트"></label>'
+                    f'<label>비밀 노트<select name="into">{opts}</select></label>'
+                    f'<label{"" if sel == NEW_NOTE else " hidden"}>새 비밀 노트 이름<input name="new" maxlength="40" autocomplete="off" '
+                    f'value="{_esc(home) if fresh else ""}" placeholder="예: A사 운영 WAS"></label>'
+                    '<span class="ws-row"><button class="pri" name="op" value="confirm">저장</button>'
+                    '<button class="gh" name="op" value="plain" formnovalidate>비밀 아님</button></span></form>')
+
+        return (f'<section class="ws-sec" id="ws-check"><h2>확인 필요 <small style="font-weight:400;color:var(--mut)">'
+                f'<span id="ws-chk-n">{len(rows)}</span>개</small></h2>'
+                '<p class="ws-hint">무슨 값인지 몰라 가려만 둔 값이에요. 그대로 두면 계속 가려져요. '
+                '저장한 값은 AI가 바꾸지 못해요.</p>' + "".join(card(r) for r in rows[::-1]) + "</section>")
 
     def _ws_exc_reply(self, into: str = "") -> Response:
         """'비밀 아님으로 뺀 값'에서 누른 결과: 남은 수와, 비밀로 돌렸으면 넣은 노트."""
@@ -360,7 +398,8 @@ class SecretWorkshop:
         if not logic:
             for k in DICT_KINDS:
                 for v in _vals(props, k):
-                    rows.append(self._ws_row(k, v))
+                    line = self.private.record_line(body, v)
+                    rows.append(self._ws_row(k, v, line[2:].split(f": {_code(v)}", 1)[0] if line else ""))
         olds = [] if logic else [(k, v) for k in DICT_KINDS for v in _vals(props, OLD + k)]
         old_html = ""
         if olds:
@@ -369,7 +408,7 @@ class SecretWorkshop:
                         + ' <button type="button" class="gh" id="ws-old-show">보기</button></p>')
         vals = "" if logic else (
             '<section class="ws-sec"><h2>값 <small style="font-weight:400;color:var(--mut)">(마스킹 사전)</small></h2>'
-            '<table class="ws-vals"><thead><tr><th>종류</th><th>값</th><th></th></tr></thead>'
+            '<table class="ws-vals"><thead><tr><th>분류</th><th>값과 이름</th><th></th></tr></thead>'
             f'<tbody id="ws-rows">{"".join(rows)}</tbody></table>'
             '<div class="ws-row" style="margin-top:8px"><button type="button" class="gh" id="ws-add">+ 값 추가</button>'
             '<button type="button" class="gh" id="ws-showall">모두 보기</button></div>'
@@ -468,11 +507,13 @@ class SecretWorkshop:
                   '<script src="/collect/secret.js" defer></script>')
         return self._ws_page(main, sid)
 
-    def _ws_row(self, kind: str, value: str) -> str:
+    def _ws_row(self, kind: str, value: str, label: str = "") -> str:
         opts = "".join(f'<option value="{k}"{" selected" if k == kind else ""}>{_esc(KIND_KO[k])}</option>'
                        for k in DICT_KINDS)
         return (f'<tr data-orig="{_esc(value)}"><td class="k"><select aria-label="종류">{opts}</select></td>'
-                f'<td><input type="password" value="{_esc(value)}" autocomplete="off" spellcheck="false" aria-label="값"></td>'
+                f'<td><input type="password" value="{_esc(value)}" autocomplete="off" spellcheck="false" aria-label="값">'
+                f'<input class="lb" value="{_esc(label)}" data-orig="{_esc(label)}" maxlength="60" autocomplete="off" '
+                'placeholder="이름 (예: 운영 WAS 관리자 계정)" aria-label="이름" style="margin-top:4px"></td>'
                 '<td class="b"><button type="button" class="gh ws-eye">보기</button> '
                 '<button type="button" class="gh ws-del">지우기</button> '
                 '<button type="button" class="gh ws-mv" title="다른 고객사·시스템의 값이면 맞는 비밀 노트로 옮깁니다">옮기기</button> '
@@ -499,6 +540,7 @@ class SecretWorkshop:
             values = d.get("values")
             vals = None if values is None else [(str(k), str(v)) for k, v, *_ in values]
             new_lines = [(str(k), str(v), str(lb)) for k, v, lb in d.get("new", [])]
+            labels = [(str(v), str(lb)) for v, lb in d.get("labels", [])]
             via_ai = d.get("via") == "ai"
         except (ValueError, KeyError, TypeError):
             return JSONResponse({"error": "잘못된 요청이에요."}, status_code=400)
@@ -508,7 +550,7 @@ class SecretWorkshop:
             if body is None:
                 body = self.private.load(title)[1]
             r = await run_in_threadpool(self.private.save, user.username, title, values=vals, body=body,
-                                        expect=version, new_lines=new_lines,
+                                        expect=version, new_lines=new_lines, labels=labels,
                                         action="로컬 AI 제안 반영" if via_ai else "편집")
         except NoteError as e:
             code = {"conflict": 409, "not_found": 404}.get(e.code, 400)
@@ -700,6 +742,22 @@ class SecretWorkshop:
                                         str(form.get("reason", "")))
                 await run_in_threadpool(self._ws_reconcile)
                 return RedirectResponse(_q(title) + "&ok=declassified", status_code=303)
+            if op in ("confirm", "plain"):
+                rid, into = str(form.get("id", "")), ""
+                if op == "confirm":
+                    fresh = str(form.get("into", "")) == NEW_NOTE
+                    into = await run_in_threadpool(functools.partial(
+                        self.private.settle_ask, user.username, rid, str(form.get("kind", "")), str(form.get("label", "")),
+                        str(form.get("new", "")).strip() if fresh else str(form.get("into", "")), create=fresh))
+                    self.sweep.again()  # 다른 노트에 있던 이 값도 이제 가린다
+                else:
+                    await run_in_threadpool(self.private.drop_ask, user.username, rid)
+                await run_in_threadpool(self.sweep.settle)
+                await run_in_threadpool(self._ws_reconcile)
+                if part:
+                    return JSONResponse({"ok": True, "left": len(self.private.asks()), "note": into, "url": _q(into) if into else ""},
+                                        headers={"Cache-Control": "no-store"})
+                return RedirectResponse("/collect/secret#ws-check", status_code=303)
             if op == "ignore":
                 await run_in_threadpool(self.private.ignore, user.username, str(form.get("value", "")))
                 if part:
@@ -817,6 +875,36 @@ WORKSHOP_JS = r"""'use strict';
       busyAsk = false;
     });
   }
+  // 확인 필요: 누른 줄만 바꾼다
+  document.querySelectorAll('form.ws-chk').forEach(f => {
+    const into = f.querySelector('select[name=into]'), name = f.querySelector('input[name=new]');
+    const sync = () => { name.parentElement.hidden = into.value !== '+new'; name.required = into.value === '+new'; };
+    into.addEventListener('change', () => { sync(); if (name.required) name.focus(); });
+    window.addEventListener('pageshow', sync); sync();
+    f.addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = e.submitter || f.querySelector('.pri'), btns = [...f.querySelectorAll('button')];
+      if (f.dataset.busy) return;
+      f.dataset.busy = '1'; const data = new FormData(f), label = btn.textContent; data.set('op', btn.value);
+      btns.forEach(b => { b.disabled = true; }); btn.textContent = '처리 중…';
+      let d = {}, ok = false;
+      try {
+        const r = await fetch('/collect/secret/action', {method: 'POST', credentials: 'same-origin', headers: {'X-Part': '1'}, body: data});
+        d = await r.json().catch(() => ({error: '처리하지 못했어요 (' + r.status + ').'})); ok = r.ok && d.ok;
+      } catch (err) { d = {error: '서버에 닿지 못했어요. 다시 눌러 주세요.'}; }
+      btn.textContent = label;
+      if (!ok) { btns.forEach(b => { b.disabled = false; }); delete f.dataset.busy;
+        const p = excNote(f, 'err'); p.textContent = d.error || '처리하지 못했어요.'; unlock(p, d); return; }
+      document.getElementById('ws-chk-n').textContent = d.left;
+      f.classList.add('done');
+      const p = excNote(f);
+      if (!d.note) { p.textContent = '비밀에서 뺐어요. 노트의 글자를 되살렸어요.'; return; }
+      document.querySelectorAll('form.ws-chk select[name=into]').forEach(s => {
+        if ([...s.options].some(o => o.value === d.note)) return;
+        const o = document.createElement('option'); o.textContent = d.note; s.lastElementChild.before(o); });
+      const a = document.createElement('a'); a.href = d.url; a.textContent = d.note; p.append('저장했어요: ', a);
+    });
+  });
   // 뺀 값을 넣을 노트로 '새 비밀 노트'를 고르면 이름 칸을 연다
   document.querySelectorAll('form.ws-exc').forEach(f => {
     const into = f.querySelector('select[name=into]'), name = f.querySelector('input[name=new]');
@@ -872,7 +960,7 @@ WORKSHOP_JS = r"""'use strict';
   if (!form) return;
   const msg = document.getElementById('ws-msg');
   const tbody = document.getElementById('ws-rows');
-  const KINDS = [['ip','IP'],['account','계정'],['password','비밀번호'],['id','고유식별정보'],['key','키·인증서'],['conn','접속 문자열']];
+  const KINDS = [['ip','IP'],['account','계정'],['password','비밀번호'],['id','고유식별정보'],['key','키·인증서'],['conn','접속 문자열'],['other','기타']];
   let dirty = false, busy = false;
   const mark = () => { dirty = true; form.classList.add('dirty'); };
   function say(text, err) { msg.textContent = text; msg.className = 'flash' + (err ? ' err' : ''); msg.hidden = !text; }
@@ -973,15 +1061,15 @@ WORKSHOP_JS = r"""'use strict';
     const body = getBody();
     const payload = {title: form.dataset.title, version: form.dataset.version, body: body === base ? null : body};
     if (tbody) {
-      payload.values = []; payload.new = [];
+      payload.values = []; payload.new = []; payload.labels = [];
       for (const tr of tbody.querySelectorAll('tr')) {
         if (tr.classList.contains('gone')) continue;
         const k = tr.querySelector('select').value, v = tr.querySelector('input[aria-label="값"]').value.trim();
         if (!v) continue;
         payload.values.push([k, v]);
-        if (tr.classList.contains('new') || v !== tr.dataset.orig) {
-          const lb = tr.querySelector('input.lb'); payload.new.push([k, v, lb ? lb.value.trim() : '']);
-        }
+        const lb = tr.querySelector('input.lb'), name = lb ? lb.value.trim() : '';
+        if (tr.classList.contains('new') || v !== tr.dataset.orig) payload.new.push([k, v, name]);
+        else if (lb && name && name !== lb.dataset.orig) payload.labels.push([v, name]);
       }
     }
     busy = true; form.classList.add('busy'); say('');

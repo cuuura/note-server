@@ -11,7 +11,8 @@ class FakeOllama:
     """/api/chat에 정해진 답을 주는 가짜 로컬 모델.
     answers: 찾을 값 -> 종류, notes: 종류 -> 비밀 노트 이름(분류), drop: 재검사에서 뺄 값."""
 
-    def __init__(self, answers=None, down=False, notes=None, drop=()):
+    def __init__(self, answers=None, down=False, notes=None, drop=(), tell=None):
+        self.tell = tell or {}  # 다시 물었을 때: 값 -> (종류, 근거, 이름)
         self.answers = answers or {}
         self.notes = notes or {}
         self.drop = set(drop)
@@ -33,6 +34,9 @@ class FakeOllama:
             part = text.split("분류할 자리:")[1].split("텍스트:")[0]
             items = [{"placeholder": ph, "note": self.notes.get(kind, ""), "label": f"{kind} 값"}
                      for ph, kind in re.findall(r"<([A-Z]+-\d+)> \((\w+)\)", part)]
+        elif "evidence" in fields:  # 헷갈린 값 하나 다시 묻기
+            k, ev, lb = self.tell.get(text.split("값: ")[1].split("\n")[0], ("other", "", ""))
+            items = [{"kind": k, "evidence": ev, "label": lb}]
         elif "id" in fields:  # 재검사
             items = []
             for line in text.split("목록:")[1].splitlines():

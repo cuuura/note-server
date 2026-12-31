@@ -120,7 +120,7 @@ def clean(text: str) -> str:
 _HEADER = re.compile(r"^\s*(?:화자|참석자|발신자|수신자|speaker)\s*\d*\s*:?\s*$|"
                      r"^\s*(?:화자|참석자|speaker)\s*\d+\s*[:(]?|"
                      r"[\[(]?(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)[\])]?", re.I | re.M)
-_PH = re.compile(r"<(IP|ACCOUNT|PASSWORD|ID|KEY|CONN)-\d+>")
+_PH = re.compile(r"<(IP|ACCOUNT|PASSWORD|ID|KEY|CONN|OTHER)-\d+>")
 _FILLER = {"네", "예", "어", "음", "아", "그", "저", "응", "뭐", "막", "이제", "그냥", "네네", "어어", "아아", "자"}
 _MAX_VALUE_WORDS = 8
 

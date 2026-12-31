@@ -38,7 +38,7 @@ STATUS_KO = {"held": "조용한 시간", "held_sent": "조용한 시간", "none"
 
 def _kind(a: dict) -> str:
     """알림의 구분(FILTERS)."""
-    return "account" if a["kind"] == "login" else "secret" if a["kind"] in ("swept", "share") else "schedule"
+    return "account" if a["kind"] == "login" else "secret" if a["kind"] in ("swept", "share", "ask") else "schedule"
 
 
 def _code_ko(code: int) -> str:

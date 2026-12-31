@@ -53,7 +53,7 @@ document.querySelectorAll('.rec[data-n]').forEach(box => {
     return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
   // 가린 값은 자리표시자(<PASSWORD-1>)로 온다
-  const KIND = {IP: 'IP', ACCOUNT: '계정', PASSWORD: '비밀번호', ID: '식별 정보', KEY: '키', CONN: '접속 정보', LOGIC: '핵심 로직'};
+  const KIND = {IP: 'IP', ACCOUNT: '계정', PASSWORD: '비밀번호', ID: '식별 정보', KEY: '키', CONN: '접속 정보', OTHER: '값', LOGIC: '핵심 로직'};
   const words = (to, text) => text.split(/(<[A-Z]+-\d+>)/).forEach(t => {
     const m = /^<([A-Z]+)-\d+>$/.exec(t);
     if (m && KIND[m[1]]) to.append(el('span', 'mk', '가린 ' + KIND[m[1]])); else if (t) to.append(t); });

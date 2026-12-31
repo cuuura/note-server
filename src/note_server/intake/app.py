@@ -56,7 +56,7 @@ from ..gateway.review import login_page
 from ..gateway.viewer import CSS as VIEW_CSS
 from ..gateway.viewer import I_CAL, I_CHECK, I_FOLDER, I_GRAPH, I_PLUS, I_SEARCH, ICON
 from ..masking.llm import CheckFailed, LocalChecker, ModelError, interactive
-from ..masking.mask import code_segments, link
+from ..masking.mask import code_segments, link, norm
 from ..masking.private import PrivateStore
 from ..masking.spoken import spoken_value
 from ..core.doctext import DOC_EXT, Unreadable, read_document
@@ -67,7 +67,7 @@ from . import stt
 from .check import ASK, TRIES, CheckDesk
 from .listen import ListenDesk
 from .secrets import SecretFlow, _atomic_json, _dump, _split
-from .sweep import SecretSweep
+from .sweep import ASK_KO, SecretSweep
 from .workshop import SecretWorkshop, _locked, _q
 
 LOGIC_SPLIT_MARK = ".logic-split-v1"
@@ -113,6 +113,11 @@ def _safe_name(name: str) -> str:
     name = Path(name or "file").name
     name = re.sub(r"[^\w.\-가-힣 ]+", "_", name).strip(" .") or "file"
     return name[:80]
+
+
+def masker_asks(masker) -> list[tuple[str, dict]]:
+    """무엇인지 몰라 사람이 정할 값: (자리표시자, 판단)."""
+    return [(ph, masker.asks[norm(v)]) for ph, (k, v) in masker.mapping.items() if k == "other" and norm(v) in masker.asks]
 
 
 def _fence(text: str) -> str:
@@ -1030,6 +1035,7 @@ class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
                                               use_ai=ai_state == "ok", project=project, clear=masker.clear)
         if failed:
             ai_state = "failed"
+        self.flow.file_asks(masker_asks(masker), body, title, project)
         self.flow.share(body, masker.mapping, f"[[{title}]]", project)
         body = link(body, {**masker.notes(), **new_notes})
         props = {"type": "inbox", "status": CHECK, "source": "수집 페이지", "raw": rid, "author": username,
@@ -1540,6 +1546,7 @@ class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
                    f"원래 위치는 `{original}`입니다.\n\n## 원본 노트 (가린 사본)\n\n{_fence(body)}\n")
         new_notes, _ = self.flow.resolve(masker.new_values(), md_body, f"[[{title}]]", use_ai=True,
                                          project=state.get("project") or "", clear=masker.clear)
+        self.flow.file_asks(masker_asks(masker), md_body, title, state.get("project") or "")
         self.flow.share(md_body, masker.mapping, f"[[{title}]]", state.get("project") or "")
         md_body = link(md_body, {**masker.notes(), **new_notes})
         props = {"type": "inbox", "status": CHECK, "source": "기존 노트 이관", "raw": source,
@@ -1676,6 +1683,25 @@ class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
         store.record(self.space, key="swept", kind="swept", title=f"노트에서 비밀값 {values}개를 가렸어요",
                      body=f"노트 {notes}개에 있던 값을 비밀 노트로 옮겼어요.", url="/alerts#masked", status="sent")
 
+    def _tell_asks(self) -> int:
+        """'확인 필요'에 새로 들어온 값을 한 건으로 묶어 한 번만 알린다."""
+        from ..push import PushStore
+
+        rows = self.private.asks()
+        fresh = [r for r in rows if not r["told"] and (r["tried"] or not self.checker)]
+        if not fresh:
+            return 0
+        store = PushStore(self.settings.push_path, self.settings.public_url)
+        for a in store.alerts(self.space, 500):
+            if a["kind"] == "ask" and a["read_at"] is None:
+                store.mark_read(self.space, alert_id=a["id"])
+        store.record(self.space, key="ask", kind="ask", title=f"확인할 값 {len(rows)}개가 있어요",
+                     body="무슨 값인지 몰라 가려만 두었어요. 분류와 이름을 정하거나 '비밀 아님'을 눌러 주세요.",
+                     url="/collect/secret#ws-check", status="sent")
+        for r in fresh:
+            self.private.ask_update(r["id"], told=True)
+        return len(fresh)
+
     def start_sweep(self, every: float = 120):
         def loop():
             while not self.gone.is_set():
@@ -1683,6 +1709,7 @@ class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
                     n = self.sweep.run()
                     if n:
                         print(f"노트에서 비밀값 가림: {n}개", flush=True)
+                    self._tell_asks()
                 except Exception as e:  # noqa: BLE001 일꾼은 죽지 않는다
                     print(f"비밀값 찾기 오류: {type(e).__name__}: {e}", flush=True)
                 self.gone.wait(every)
@@ -1709,7 +1736,8 @@ class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
                 if m := re.fullmatch(r"\d{4}-(\d\d)-(\d\d)", r["since"]):
                     since = f"<small>{int(m.group(1))}월 {int(m.group(2))}일부터 노트에 있었어요</small>"
                 btn = "" if r["kind"] == "logic" else f'<button type="button" class="linkbtn" data-mk="{r["id"]}">비밀 아님</button>'
-                to = f'<a href="{_q(r["note"])}">{esc(r["note"])}</a>' if r["note"] else "어느 고객사 값인지 몰라 가리기만 했어요"
+                to = f'<a href="{_q(r["note"])}">{esc(r["note"])}</a>' if r["note"] else (
+                    '<a href="/collect/secret#ws-check">무엇인지 정해 주세요</a>' if ASK_KO in r["label"] else "어느 고객사 값인지 몰라 가리기만 했어요")
                 items += (f'<li><span>{esc(r["label"].removeprefix("🔒"))} → {to}'
                           f'{since}</span>{btn}</li>')
             cards.append(f'<div class="card mkc"{feed.at(feed.stamp(rs[0]["at"], self.tz))}><a href="/notes/n/{esc(str(rs[0]["ref"]))}"><b>{esc(rs[0]["title"])}</b></a><ul>{items}</ul></div>')

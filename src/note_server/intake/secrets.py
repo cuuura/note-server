@@ -25,9 +25,10 @@ from ..core.schema import CUSTOMERS, INBOX, META, PRIVATE
 from ..core.space_profile import FilterPolicy, SpaceProfile
 from ..core.textfile import read_text
 from ..core.vault import SHARES, Vault
+from ..masking import ground
 from ..masking.detect import detect, prose_value
-from ..masking.llm import CheckFailed, LocalChecker
-from ..masking.mask import KIND_KO, LABEL_KIND, RESTORE_KINDS, TOKEN, Masker, align, legend, nested, norm, unnest, value_hash
+from ..masking.llm import UNSURE, CheckFailed, LocalChecker
+from ..masking.mask import DICT_KINDS, KIND_KO, LABEL_KIND, RESTORE_KINDS, TOKEN, Masker, align, legend, nested, norm, unnest, value_hash
 from ..masking.owner import Owners, Placer
 from ..masking.private import KIND_LABEL, UNSORTED, PrivateStore
 
@@ -101,6 +102,8 @@ class SecretFlow:
         self.base_allow = allow
         self.tz = tz
         self.profile = profile
+        self.swept = None  # SecretSweep이 채운다
+        self._graded: set[tuple[str, str]] = set()  # regrade가 본 (비밀 노트, 값)
 
     def policy(self) -> FilterPolicy:
         """공간 설정의 필터 정책(매번 파일에서 읽어 관리 화면의 변경이 바로 반영된다)."""
@@ -120,7 +123,125 @@ class SecretFlow:
         if not self.checker or not pol.ai_find:
             return text
         found = self.checker.find(text, frozenset(self.base_allow) | pol.allow, off=pol.off_kinds, extra=pol.ai_extra)
-        return masker.add(text, found)
+        keep: dict[str, str] = {}
+        for v, k in found.items():
+            got = None if masker._skip(v) or masker._off(k, v) else self.vet(text, v, k)
+            if not got:
+                continue
+            keep[got["value"]] = got["kind"] if got["sure"] else UNSURE
+            if got["sure"]:
+                masker.asks.pop(norm(got["value"]), None)
+            elif norm(v) not in {norm(x) for _, x in masker.mapping.values()}:
+                masker.asks[norm(v)] = got
+        return masker.add(text, keep)
+
+    # --- 로컬 AI의 답 확인 ---
+    def vet(self, text: str, value: str, kind: str) -> dict | None:
+        """로컬 AI가 찾은 값을 옆 글자로 확인한다. 근거가 없으면 그 값만 한 번 더 묻는다. None이면 비밀값이 아니다.
+        {value, kind, sure, label, line}. sure가 아니면 사람이 정한다."""
+        value = ground.trim(value, kind)
+        out = {"value": value, "kind": kind, "sure": True, "label": "", "line": ground.snippet(text, value)}
+        got, why = ground.judge(text, value, kind)
+        if got == "drop":
+            return None
+        if got == "ok":
+            return {**out, "kind": why}
+        return self.ask_again(text, out)
+
+    def ask_again(self, text: str, out: dict) -> dict | None:
+        value = out["value"]
+        ans = self.checker.identify(ground.around(text, value), value)
+        kind = ans["kind"] if ans["kind"] in (*DICT_KINDS, "none") else UNSURE
+        label = ans["label"]
+        if norm(value) in label.lower() or detect(label):
+            label = ""
+        if kind != UNSURE and ground.proven(text, value, ans["evidence"]):
+            if kind != "none":
+                return {**out, "kind": kind, "sure": True, "label": ground.fit_label(label, kind)}
+            if ground.numeric(value):  # 글자가 섞인 값은 비밀번호일 수 있어 AI 말만으로 풀지 않는다
+                return None
+        guess = kind if kind != "none" else UNSURE
+        return {**out, "kind": guess, "sure": False, "label": ground.fit_label(label, guess)}
+
+    def file_asks(self, asks: list[tuple[str, dict]], context: str, source: str, project: str = "") -> int:
+        """사람이 정할 값을 '확인 필요'에 넣는다. asks: (자리표시자, vet의 답). 비밀 노트와 이름은 로컬 AI의 짐작을 채워 둔다."""
+        have = {norm(r["value"]) for r in self.store.asks()}
+        asks = [(ph, a) for ph, a in asks if norm(a["value"]) not in have]
+        if not asks:
+            return 0
+        guess: dict[str, tuple[str, str]] = {}
+        if self.checker:
+            try:
+                guess = self.classify(context, [(ph, a["kind"]) for ph, a in asks], project)
+            except CheckFailed:
+                pass
+        rows = []
+        for ph, a in asks:
+            note, label = guess.get(ph, ("", ""))
+            note = self.store.safe_title(note) if note else ""
+            if not note or norm(a["value"]) in note.lower():
+                note = ""
+            if norm(a["value"]) in label.lower() or detect(label):
+                label = ""
+            rows.append({"value": a["value"], "kind": a["kind"], "label": a["label"] or label, "note": note, "line": a["line"],
+                         "source": source})
+        return self.store.ask(rows)
+
+    def origin(self, value: str, src: str, inbox: dict[str, str] | None = None) -> str:
+        """이 값이 처음 나온 글(가리기 전). 수집물은 원본에서, 그 밖의 노트는 가린 기록에서 찾는다. 없으면 빈 글."""
+        if inbox is None:
+            inbox = {Path(rel).stem: str(props["raw"]) for rel, _, props in self._inbox_notes()}
+        n = norm(value)
+        for t in self.raw_texts(inbox[src]) if src in inbox else ():
+            if n in norm(t):
+                return t
+        return self.swept.origin(value) if self.swept else ""
+
+    def regrade(self) -> int:
+        """이미 비밀 노트에 적힌 값도 지금 기준으로 한 번 본다. 포트 번호 등은 빼고, 근거가 없으면 '확인 필요'에 올린다.
+        사람이 확인한(잠긴) 값과 원래 글을 찾지 못한 값은 건드리지 않는다. 뺀 수."""
+        locked, when, n = self.store.locked(), self._when(), 0
+        todo = [*self.store.recorded(), *((s, self.store.source_of(s.value) or "") for s in self.store.unsorted())]
+        todo = [(s, src) for s, src in todo if s.kind in ("account", "id", "password", UNSURE)
+                and value_hash(s.value) not in locked and (s.note, norm(s.value)) not in self._graded
+                and (ground.numeric(s.value) or s.kind in ("id", UNSURE))]
+        if not todo:
+            return 0
+        inbox = {Path(rel).stem: str(props["raw"]) for rel, _, props in self._inbox_notes()}
+        rows = []
+        for s, src in todo:
+            text = self.origin(s.value, src, inbox)
+            if not text:
+                continue
+            self._graded.add((s.note, norm(s.value)))
+            rules = Masker([], self.base_allow)
+            rules.mask(text)
+            if any(norm(v) == norm(s.value) for _, v in rules.mapping.values()):
+                continue  # 규칙이 자리를 보고 찾은 값
+            got, why = ground.judge(text, s.value, s.kind)
+            if got == "drop":
+                n += self.store.exclude(s.value, why, when)
+            elif got == "ask":
+                rows.append({"value": s.value, "kind": s.kind, "home": s.note, "note": s.note, "source": src, "tried": False,
+                             "label": ground.fit_label(self.store.label_of(s.value), s.kind), "line": ground.snippet(text, s.value)})
+        self.store.ask(rows)
+        return n
+
+    def retry_asks(self) -> int:
+        """regrade가 올린 값을 로컬 AI에게 한 번 다시 묻는다. 근거가 맞으면 사람에게 묻지 않고 정한다. 뺀 수."""
+        n = 0
+        for r in self.store.asks():
+            if r["tried"]:
+                continue
+            text = self.origin(r["value"], r["source"])
+            got = self.ask_again(text, {"value": r["value"], "kind": r["kind"], "sure": False, "label": "", "line": r["line"]}) if text else r
+            if got is None:
+                n += self.store.exclude(r["value"], "로컬 AI: 비밀이 아닌 숫자", self._when())
+            elif got.get("sure"):
+                self.store.settle_ask(AUTHOR, r["id"], got["kind"], got["label"], r["home"], human=False)
+            else:
+                self.store.ask_update(r["id"], tried=True, kind=got["kind"], label=got["label"] or r["label"])
+        return n
 
     # --- 어느 고객사 값인가 ---
     def owners(self) -> Owners:
@@ -145,9 +266,12 @@ class SecretFlow:
         owners = self.owners()
         if project and not owners.names(text):  # 글에 고객사가 없으면 고른 프로젝트 이름으로 안다
             text = f"프로젝트: {project}\n{text}"
-        out = {}
+        out, kinds = {}, dict(items)
         for ph, (note, label) in self.checker.classify(text, items, self.store.notes(), owners.names(text)).items():
             fixed = owners.check(note, text, ph)
+            if fixed and not self.store.exists(fixed):
+                fixed = ground.fit_note(fixed, kinds.get(ph, ""))
+            label = ground.fit_label(label, kinds.get(ph, ""))
             if fixed:
                 out[ph] = (fixed, owners.check(label, text, ph) or "")
         return out
@@ -589,6 +713,8 @@ class SecretFlow:
         when = self._when()
         dropped = moved = 0
         fixed = self.unwrap()
+        dropped += self.regrade()
+        self.store.tidy_records()
         inbox = {Path(rel).stem: (text, props) for rel, text, props in self._inbox_notes()}
         owners = self.owners()
         for s, src in self.store.recorded():
@@ -621,9 +747,13 @@ class SecretFlow:
         when = self._when()
         excluded = moved = 0
         try:
+            excluded += self.retry_asks()
             entries = self.store.unreviewed()
             if entries:
-                res = self.checker.review([(s.kind, s.value, self.store.label_of(s.value)) for s in entries])
+                src = {(s.note, s.value): x for s, x in self.store.recorded()}
+                res = self.checker.review([(s.kind, s.value, self.store.label_of(s.value),
+                                            ground.snippet(self.origin(s.value, src.get((s.note, s.value), "")), s.value))
+                                           for s in entries])
                 for i, reason in res.items():
                     if self.store.exclude(entries[i].value, reason or "AI 재검사", when) is not False:
                         excluded += 1

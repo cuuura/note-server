@@ -43,11 +43,11 @@ from .shapes import shape_spans
 from .spoken import ENDING, spoken_phone, spoken_spans
 
 # 비밀 노트 속성으로 적는 종류(마스킹 사전). logic은 노트 본문이 값이다.
-DICT_KINDS = ("ip", "account", "password", "id", "key", "conn")
+DICT_KINDS = ("ip", "account", "password", "id", "key", "conn", "other")
 KINDS = DICT_KINDS + ("logic",)
 # 자리표시자는 영문 대문자로 둔다. 감지 규칙이 <ABC-1> 꼴을 이미 가린 값으로 보고 건너뛴다.
 LABEL = {"ip": "IP", "account": "ACCOUNT", "password": "PASSWORD", "id": "ID", "key": "KEY", "conn": "CONN",
-         "logic": "LOGIC"}
+         "other": "OTHER", "logic": "LOGIC"}
 # 예전 자리표시자 이름 -> 종류. host·path는 이제 가리지 않으므로 되살린다.
 LABEL_KIND = {**{v: k for k, v in LABEL.items()}, "RRN": "id", "PHONE": "id", "EMAIL": "id", "SECRET": "password",
               "HOST": "host", "PATH": "path"}
@@ -209,6 +209,7 @@ class Masker:
 
     def __post_init__(self):
         self._numbers: dict[tuple[str, str], str] = {}
+        self.asks: dict[str, object] = {}  # 무엇인지 몰라 사람이 정할 값(norm -> ground 판단). 사전에 적지 않는다
         self.clear: set[str] = set()  # 표의 ID·PW 칸이나 접속 명령처럼 자리가 분명했던 값
         self._counter: dict[str, int] = {}
         self._known: dict[str, Secret] = {}
@@ -371,7 +372,10 @@ class Masker:
 
     def new_values(self) -> dict[str, tuple[str, str]]:
         """사전에 없던 값의 자리표시자."""
-        return {ph: kv for ph, kv in self.mapping.items() if kv[0] != "logic" and norm(kv[1]) not in self._known}
+        new = {ph: kv for ph, kv in self.mapping.items()
+               if kv[0] != "logic" and norm(kv[1]) not in self._known and norm(kv[1]) not in self.asks}
+        named = {norm(v) for k, v in new.values() if k != "other"}  # 다른 자리에서 종류가 밝혀진 값
+        return {ph: kv for ph, kv in new.items() if kv[0] != "other" or norm(kv[1]) not in named}
 
     def notes(self) -> dict[str, str]:
         """사전에 있던 값의 자리표시자 -> 비밀 노트 이름. 여러 노트에 있는 값은 뺀다(자리마다 달라 나중에 정한다)."""
@@ -530,7 +534,7 @@ def code_segments(text: str) -> list[str]:
 
 
 KIND_KO = {"ip": "IP", "account": "계정", "password": "비밀번호", "id": "고유식별정보", "key": "키", "conn": "접속 정보",
-           "logic": "핵심 로직"}
+           "other": "기타", "logic": "핵심 로직"}
 _WIKILINK = re.compile(r"!?\[\[[^\]\n]{0,900}\]\]")
 
 

@@ -24,13 +24,14 @@ from ..core.errors import NoteError
 from ..core.note import link_targets, version_hash
 from ..core.schema import INBOX, META, PRIVATE, UNCHECKED
 from ..masking.detect import _RRN, is_contact
-from ..masking.llm import CheckFailed
+from ..masking.llm import UNSURE, CheckFailed
 from ..masking.mask import KIND_KO, PLACEHOLDER, TOKEN, _bounded, norm
 from ..masking.private import KIND_LABEL, UNSORTED
 from ..masking.shapes import code_like, shape_spans
 from .secrets import AUTHOR, SecretFlow, _atomic_json, _dump, _split
 
 RULES = 1  # 규칙이 늘면 올린다. 모든 노트를 다시 훑는다
+ASK_KO = "확인 필요"  # 무엇인지 몰라 사람이 정할 값의 이름표
 AI_PER_RUN = 10  # 한 번에 로컬 AI로 보는 노트 수(다른 일이 오래 밀리지 않게)
 KEEP = 1000  # 되돌리거나 자리가 없어진 기록까지 합쳐 남기는 수
 _LINK = re.compile(r"!?\[\[[^\]\n]{0,900}\]\]")
@@ -51,6 +52,7 @@ class SecretSweep:
         self.flow = flow
         self.store = flow.store
         self.vault = flow.vault
+        flow.swept = self
         self.notify = notify  # (가린 값 수, 노트 수)를 알림함에 남기는 함수
         self._running = threading.Lock()  # 훑기는 한 번에 하나
         self._lock = threading.RLock()  # 기록을 고칠 때만 잠깐(로컬 AI를 기다리는 동안 화면이 멈추지 않게)
@@ -108,6 +110,14 @@ class SecretSweep:
         except (OSError, UnicodeDecodeError):
             return None
 
+    def origin(self, value: str) -> str:
+        """이 값을 가린 노트의 글(그 값만 되살린 것). 없으면 빈 글."""
+        for r in self.records():
+            if r["state"] == "on" and norm(r["value"]) == norm(value) and (rel := self._where(r)):
+                body = _split(self._read(rel) or "")[2]
+                return self._label_rx(r["label"]).sub(lambda _m, r=r: r["value"], body)
+        return ""
+
     def _by_number(self) -> dict[int, str]:
         """겹치지 않는 노트 번호 -> 경로."""
         out: dict[int, str] = {}
@@ -153,14 +163,14 @@ class SecretSweep:
         near = body[:a].splitlines()[-2:] + [line[stop - a:]] + (body[b:].splitlines()[1:3] if b >= 0 else [])
         return bool(_ID_HEAD.match(head)) and any(_PW_HEAD.match(x) for x in near)
 
-    def _find(self, body: str, ai: bool) -> list[tuple[int, int, str, str]]:
-        """가릴 자리 (시작, 끝, 종류, 값). ai면 로컬 AI가 찾은 것까지(CheckFailed는 부른 쪽이 처리)."""
+    def _find(self, body: str, ai: bool) -> tuple[list[tuple[int, int, str, str]], dict[str, dict]]:
+        """가릴 자리 (시작, 끝, 종류, 값)와, 무엇인지 몰라 사람이 정할 값(norm -> flow.vet의 답). ai면 로컬 AI가 찾은 것까지(CheckFailed는 부른 쪽이 처리)."""
         masker = self.flow.masker()
         busy = [m.span() for rx in (_LINK, PLACEHOLDER) for m in rx.finditer(body)]
         shapes = {(a, b) for a, b, _ in shape_spans(body)}
         out = [(a, b, k, v) for a, b, k, v, known in masker.spans(body)
                if (known or not (is_contact(v) or masker._skip(v))) and self._strong(body, (a, b, k, v, known), shapes)]
-        pol = self.flow.policy()
+        pol, asks = self.flow.policy(), {}
         if ai and self.flow.checker and pol.ai_find:
             allow = frozenset(self.flow.base_allow) | pol.allow
             titles = self.vault.index.titles()
@@ -169,6 +179,13 @@ class SecretSweep:
                 if (masker._skip(v) or masker._off(k, v) or is_contact(v) or code_like(v) or v.lower() in titles
                         or re.fullmatch(r"[가-힣\s]+", v) or (k == "id" and len(v) < 5)):
                     continue
+                if norm(v) not in {norm(x) for _, _, _, x in out}:  # 규칙이 자리를 보고 찾은 값은 다시 따지지 않는다
+                    got = self.flow.vet(text, v, k)
+                    if not got or masker._off(got["kind"], v):
+                        continue
+                    v, k = got["value"], got["kind"]
+                    if not got["sure"]:
+                        asks[norm(v)], k = got, UNSURE
                 out += [(m.start(), m.end(), k, m.group(0)) for m in _bounded(v).finditer(body)]
         # 같은 값이 글의 다른 곳에 또 나오면 거기도. 흔한 영어 낱말(admin 등)은 찾은 자리만
         for k, v in {(k, v) for _, _, k, v in out if k != "logic" and "\n" not in v and not re.fullmatch(r"[A-Za-z]{1,10}|.{1,2}", v)}:
@@ -179,13 +196,13 @@ class SecretSweep:
             if a >= pos and not any(x < b and a < y for x, y in busy):
                 picked.append((a, b, k, v))
                 pos = b
-        return picked
+        return picked, asks
 
     # --- 가리기 ---
     def _hide(self, rel: str, text: str, ai: bool) -> tuple[str, list[dict]]:
         """노트 하나를 가린다. (지금 글, 새 기록)."""
         fm, props, body = _split(text)
-        found = self._find(body, ai)
+        found, asks = self._find(body, ai)
         if not found:
             return text, []
         title = Path(rel).stem
@@ -201,10 +218,11 @@ class SecretSweep:
         ctx.append(body[pos:])
         masked = "".join(ctx)
         source, hint = f"[[{title}]]", self.flow.hint_of(props, title)
-        values = {ph: kv for ph, kv in marks.items() if kv[0] != "logic"}
+        values = {ph: kv for ph, kv in marks.items() if kv[0] != "logic" and norm(kv[1]) not in asks}
         owner = "".join((link_targets(props.get("customer")) or link_targets(props.get("project")))[:1])
         notes, _ = self.flow.resolve(values, masked, source, use_ai=ai, project=owner,
                                      clear={body[a:b] for a, b, _ in shape_spans(body)})
+        self.flow.file_asks([(ph, asks[norm(v)]) for ph, (k, v) in marks.items() if k != "logic" and norm(v) in asks], masked, title, owner)
         # 고객사마다 같은 값을 쓰면 자리마다 비밀 노트가 다르다
         self.flow.share(masked, values, source, hint)
         where = self.store.homes()
@@ -215,12 +233,13 @@ class SecretSweep:
         no = props.get("number") if isinstance(props.get("number"), int) else 0
         out, pos = [], 0
         for a, b, k, v in found:
-            note = v if k == "logic" else notes[masker.placeholder(k, v)]
+            ask = k != "logic" and norm(v) in asks
+            note = v if k == "logic" else "" if ask else notes[masker.placeholder(k, v)]
             if k != "logic" and len(mine := where.get(norm(v), [])) > 1:
                 note = placer.place(mine, a)[0]
             key = (v if k == "logic" else norm(v), note)
             if key not in labels:
-                ko, n = KIND_KO.get(k, k), 1
+                ko, n = ASK_KO if ask else KIND_KO.get(k, k), 1
                 while f"🔒{ko} {n}" in text or f"🔒{ko} {n}" in labels.values():
                     n += 1
                 labels[key] = f"🔒{ko} {n}"
@@ -358,6 +377,7 @@ class SecretSweep:
             if not live:
                 return 0
             home = self.store.homes()
+            kinds = {norm(s.value): s.kind for s in reversed(self.store.secrets()) if s.kind != "logic"}
             excluded = self.store.excluded()
             before, n, numbers = json.dumps(recs), 0, self._by_number()
             for r in live:
@@ -367,9 +387,9 @@ class SecretSweep:
                     continue
                 mine = home.get(key, []) if r["kind"] != "logic" else []
                 stay = r["note"] if not mine or r["note"] in mine else mine[0] if len(mine) == 1 else None
-                got_note = [stay]
+                got_note, got_label = [stay], [r["label"]]
 
-                def move(text: str, r=r, mine=mine, stay=stay, got_note=got_note) -> str:
+                def move(text: str, r=r, mine=mine, stay=stay, got_note=got_note, got_label=got_label, ko=KIND_KO.get(kinds.get(key, ""), "")) -> str:
                     head = text[:len(text) - len(_split(text)[2])]
                     body, rx, note = text[len(head):], self._label_rx(r["label"]), stay
                     if note is None:  # 적힌 노트가 여럿으로 나뉘었다: 이 글의 고객사 노트로
@@ -377,13 +397,22 @@ class SecretSweep:
                         hint = self.flow.hint_of(_split(text)[1], Path(r["path"]).stem)
                         note = self.flow.placer(body, hint, home).place(mine, at.start())[0] if at else ""
                     got_note[0] = note
-                    return head + rx.sub(lambda m: f"[[{note}{m.group(2) or '|'}{r['label']}]]" if note else r["label"], body)
+                    label = r["label"]
+                    if mine and ko and label.startswith(f"🔒{ASK_KO}"):  # 무엇인지 정해졌다
+                        i = 1
+                        while f"🔒{ko} {i}" in text:
+                            i += 1
+                        label = f"🔒{ko} {i}"
+                        head = re.sub(re.escape(r["label"]) + r"(?!\d)", label, head)
+                    got_label[0] = label
+                    return head + rx.sub(lambda m: f"[[{note}{m.group(2) or '|'}{label}]]" if note else label, body)
 
                 got = self._rewrite(r, move, numbers)
                 if got == "gone":
                     r["state"] = "gone"
                 elif got == "ok":
-                    r["note"] = got_note[0]
+                    r["note"], r["label"] = got_note[0], got_label[0]
+                    r["kind"] = kinds.get(key, r["kind"])
             if json.dumps(recs) != before:
                 self._save(recs)
             return n
