@@ -259,3 +259,23 @@ def test_name_in_dictionary_did_not_leak_to_other_notes(vault, vault_dir, tmp_pa
     assert "- ID: [[D대 서버|<ACCOUNT-1>]]\n" in other.read_text(encoding="utf-8")
     where = {s.value: s.note for s in store.secrets()}
     assert where["vpnadm7"] == "C대 VPN" and where["dserv22"] == "D대 서버" and "ACCOUNT-1" not in where
+
+
+def test_repaired_value_shared_with_another_customer(vault, vault_dir, tmp_path):
+    """되찾은 비밀번호가 다른 고객사와 같은 값이면 그 고객사 노트로 잇지 않고 제 고객사 노트에도 적는다."""
+    app, _ = _app(vault, tmp_path)
+    app.private.add([("배재대학교 vpn 계정정보", "password", "Zx9!kkpw", "비밀번호")], "[[예전 노트]]", "2026-12-24 17:00")
+    app.checker = None
+    r = app.process("me", "가톨릭대학교 VPN 접속정보\n\nID : vpnadm7\nPW : Zx9!kkpw\n", "", [])
+    note = "가톨릭대학교 vpn 계정정보"
+    app.private.remove(note)
+    app.private.add([("가톨릭대학교 VPN 비밀번호", "password", "PASSWORD-1", "비번")], f"[[{r['title']}]]", "2026-12-31 13:03")
+    app.flow.save_mapping(r["raw"], {**app.flow.load_mapping(r["raw"]), "PASSWORD-2": ("password", "PASSWORD-1")})
+    p = vault_dir / r["path"]
+    t = p.read_text(encoding="utf-8")
+    old = f"[[{note}|<PASSWORD-1>]]"
+    assert old in t
+    p.write_text(t.replace(old, "<[[가톨릭대학교 VPN 비밀번호|<PASSWORD-2>]]>"), encoding="utf-8")
+    app.flow.tidy()
+    assert f"PW : {old}" in p.read_text(encoding="utf-8")
+    assert app.private.homes()["zx9!kkpw"] == ["가톨릭대학교 vpn 계정정보", "배재대학교 vpn 계정정보"]

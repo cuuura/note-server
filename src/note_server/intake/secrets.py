@@ -606,6 +606,8 @@ class SecretFlow:
             note = self.store.safe_title(note)
             if note and self.store.move(s.value, note, "", when, frm=s.note):
                 moved += 1
+        if fixed:
+            self.reconcile()  # 자리를 먼저 되돌려야 다른 고객사와 같은 값인지 아래에서 볼 수 있다
         shared = self.share_inbox()
         return {"dropped": dropped + fixed, "moved": moved,
                 "relinked": self.reconcile() if fixed or dropped or moved or shared else 0}
