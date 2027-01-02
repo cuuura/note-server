@@ -109,7 +109,7 @@ class AlertsPage:
             btns += '<button class="gh" name="action" value="open">열기</button>'
         if not unread:
             btns += '<button class="gh" name="action" value="del">지우기</button>'
-        return (f'<div class="card alert{" unread" if unread else ""}" data-c="{c}"{at(a["created"])}><div class="row"><b>{html.escape(a["title"])}</b>'
+        return (f'<div class="card alert{" unread" if unread else ""}" data-c="{c}" data-k="{html.escape(a["kind"])}"{at(a["created"])}><div class="row"><b>{html.escape(a["title"])}</b>'
                 f'<span class="pills">{pills}<span class="tiny">{FILTERS[c]} · {when(a["created"], now, self.tz)}</span></span></div>'
                 f'<div class="sm">{body}</div>'
                 + (f'<form method="post" action="/alerts" class="acts">{hid}{btns}</form>' if btns else "") + '</div>')

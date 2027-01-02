@@ -47,7 +47,7 @@ def test_hides_and_undo(vault, tmp_path):
     assert r.status_code == 200 and "되돌렸어요" in r.text and "계정 1" not in r.text
     text = p.read_text(encoding="utf-8")
     assert "총무과9 계정으로 접속" in text and "| ID  | 총무과9 |" in text and "Abcd!234" not in text
-    assert app.private.find("총무과9") is None and "총무과9" not in str(app.sweep.view())
+    assert app.private.find("총무과9") is None and "총무과9" not in str([r for r in app.sweep.view() if r["state"] == "on"])
     assert app.sweep.run(ai=False) == 0  # 다시 가리지 않는다
     rid = _on(app)[0]["id"]
     assert c.post("/collect/swept", data={"csrf": csrf, "id": rid}).status_code == 200
@@ -153,3 +153,30 @@ def test_undo_needs_secret_auth(vault, tmp_path):
     app.accounts.set_secret_lock("me", {"password"})
     r = c.post("/collect/swept", data={"csrf": csrf, "id": _on(app)[0]["id"]})
     assert r.status_code == 423 and r.json()["unlock"]
+
+
+def test_page_tells_what_was_hidden(vault, tmp_path):
+    """알림 화면: 나온 줄과 이름은 보이고 값은 '값 보기'를 눌러야 온다. 되돌린 값은 접어서 보인다."""
+    from note_server.push import PushStore
+
+    app, s = _app(vault, tmp_path)
+    _put(vault, "10-notes/원격 PC.md", f"## 원격 PC1\n\n{TABLE}\n\n총무과9 로 접속", number=903)
+    assert app.sweep.run(ai=False) == 2
+    assert PushStore(s.push_path).alerts(app.space)[0]["body"] == "원격 PC: 계정 1개, 비밀번호 1개"
+    c = _client(app)
+    page = c.get("/collect/swept").text
+    assert "원격 PC1 › ID | <mark>계정 1</mark>" in page and "PW | <mark>비밀번호 1</mark>" in page and "이 노트에 2곳" in page
+    assert "총무과9" not in page and "Abcd!234" not in page
+    csrf = re.search(r'data-csrf="([^"]+)"', page).group(1)
+    ids = {r["kind"]: r["id"] for r in _on(app)}
+    show = {"csrf": csrf, "id": ids["password"], "op": "show"}
+    assert c.post("/collect/swept", data={**show, "csrf": "x"}).status_code == 403
+    r = c.post("/collect/swept", data=show)
+    assert r.json() == {"value": "Abcd!234"} and r.headers["cache-control"] == "no-store"
+    page = c.post("/collect/swept", data={"csrf": csrf, "id": ids["account"]}).text
+    assert "되돌린 값 1개" in page and "<code>총무과9</code>" in page and "Abcd!234" not in page
+    assert c.post("/collect/swept", data={**show, "id": ids["account"]}).status_code == 400
+    # 비밀 노트 인증을 켠 사람은 인증해야 값을 본다
+    app.accounts.set_secret_lock("me", {"password"})
+    r = c.post("/collect/swept", data=show)
+    assert r.status_code == 423 and "Abcd!234" not in r.text

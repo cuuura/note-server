@@ -1690,6 +1690,11 @@ font-size:14px;border-left:3px solid #6f8fb8}.ag li a.doing{border-left-color:#d
 .feed .cstat .linkbtn{min-height:0;padding:2px 4px}.feed .cstat form.inl{display:inline;margin-left:8px}
 .mkc ul{list-style:none;margin:6px 0 0;padding:0}.mkc li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0;font-size:14px;overflow-wrap:anywhere}
 .mkc small{display:block;color:var(--mut)}#mkbox .linkbtn{min-height:0;padding:4px 0;white-space:nowrap}
+.mkc li{align-items:flex-start}.mkc li+li{border-top:1px solid var(--line)}.mkc li>span:first-child{min-width:0}.mkb{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}
+.mkl,.mkt{display:block;margin:4px 0}.mkl{color:var(--mut)}.mkl mark{background:var(--ok-bg);color:var(--ink,inherit);border-radius:4px;padding:0 4px}
+.mkv{display:block;width:fit-content;margin:4px 0;padding:4px 8px;background:var(--soft);border-radius:6px;user-select:all}.mkv[hidden]{display:none}
+.mkr{margin-top:8px;font-size:14px}.mkr summary{cursor:pointer;color:var(--mut)}
+.feed[data-f=secret] .alert[data-k=swept] button[value=open]{display:none}
 #ckbox .ckh{display:flex;gap:12px;align-items:flex-start;font-size:14px;color:var(--mut);margin:0 0 12px}#ckbox .ckh span{flex:1}
 #ckbox .linkbtn{min-height:0;padding:4px 0;white-space:nowrap}#ckbox .linkbtn.mut{color:var(--mut)}
 .ckc{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding:16px;display:grid;grid-template-columns:24px minmax(0,1fr);gap:4px 12px;overflow-wrap:anywhere}.ckc.on{border-color:var(--acc)}

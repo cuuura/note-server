@@ -17,13 +17,14 @@ import re
 import subprocess
 import threading
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..core.errors import NoteError
 from ..core.note import link_targets, version_hash
 from ..core.schema import INBOX, META, PRIVATE, UNCHECKED
 from ..masking.detect import _RRN, is_contact
+from ..masking import ground
 from ..masking.llm import UNSURE, CheckFailed
 from ..masking.mask import KIND_KO, PLACEHOLDER, TOKEN, _bounded, norm
 from ..masking.private import KIND_LABEL, UNSORTED
@@ -33,6 +34,7 @@ from .secrets import AUTHOR, SecretFlow, _atomic_json, _dump, _split
 RULES = 1  # 규칙이 늘면 올린다. 모든 노트를 다시 훑는다
 ASK_KO = "확인 필요"  # 무엇인지 몰라 사람이 정할 값의 이름표
 AI_PER_RUN = 10  # 한 번에 로컬 AI로 보는 노트 수(다른 일이 오래 밀리지 않게)
+BACK_DAYS = 14  # 원래 글자로 되돌린 값을 알림 화면에 보이는 날 수
 KEEP = 1000  # 되돌리거나 자리가 없어진 기록까지 합쳐 남기는 수
 _LINK = re.compile(r"!?\[\[[^\]\n]{0,900}\]\]")
 _KEYWORD = re.compile(r"(?i)계정|아이디|사용자|비밀번호|비번|패스워드|암호|(?<![a-z])(?:id|user|username|login|account|pw|pwd|passwd|password)(?![a-z])")
@@ -53,7 +55,7 @@ class SecretSweep:
         self.store = flow.store
         self.vault = flow.vault
         flow.swept = self
-        self.notify = notify  # (가린 값 수, 노트 수)를 알림함에 남기는 함수
+        self.notify = notify  # 새로 가린 기록을 받아 알림함에 남기는 함수
         self._running = threading.Lock()  # 훑기는 한 번에 하나
         self._lock = threading.RLock()  # 기록을 고칠 때만 잠깐(로컬 AI를 기다리는 동안 화면이 멈추지 않게)
         self._path = self.store.root / ".swept.json"
@@ -328,7 +330,7 @@ class SecretSweep:
             if use_ai:
                 self._sort_out()
             if fresh and self.notify:
-                self.notify(len(fresh), len({r["path"] for r in fresh}))
+                self.notify(fresh)
             return len(fresh)
 
     def _save_state(self, state: dict) -> None:
@@ -472,11 +474,48 @@ class SecretSweep:
             self.flow.reconcile()
             return {"path": rec["path"], "notes": n}
 
+    def _line(self, text: str, label: str) -> tuple[str, str]:
+        """가린 자리가 있는 줄(가까운 소제목까지)을 이름표 앞뒤로 나눈 것. 다른 비밀값도 가려진 그대로다."""
+        spot = "\ue000"
+        body = self._label_rx(label).sub(spot, _split(text)[2].replace(spot, ""))
+        body = re.sub(r"!?\[\[(?:[^\[\]|\n\\]+\\?\|)?([^\[\]\n]+)\]\]", r"\1", body)
+        line = ground.snippet(body, spot)
+        if spot not in line:
+            return "", ""
+        a, b = line.split(spot, 1)
+        return a, b.replace(spot, label.removeprefix("🔒"))
+
+    def value_of(self, rid: str) -> str:
+        """가린 값 하나(사람이 '값 보기'를 눌렀을 때만)."""
+        rec = next((r for r in self.records() if r["id"] == rid and r["state"] == "on"), None)
+        if not rec or rec["kind"] == "logic":
+            raise NoteError("not_found", "이미 되돌렸거나 없는 항목이에요.")
+        return rec["value"]
+
     def view(self) -> list[dict]:
-        """화면용 목록(값은 뺀다). 최근 것 먼저."""
-        out, numbers = [], self._by_number()
+        """화면용 목록. 최근 것 먼저. 지금 가려 둔 값(state on)은 값을 빼고 이름과 나온 줄만,
+        비밀이 아니라서 최근에 되돌린 값(off)은 노트에 그대로 보이는 글자이므로 값과 이유를 준다."""
+        out, numbers, texts = [], self._by_number(), {}
+        since = (datetime.now(self.flow.tz) - timedelta(days=BACK_DAYS)).isoformat(timespec="seconds")
+        why = {norm(v): w for v, w in self.store.excluded_values()}
+        seen = set()
         for r in reversed(self.records()):
-            if r["state"] == "on" and (rel := self._where(r, numbers)):
-                out.append({**{k: v for k, v in r.items() if k != "value"}, "path": rel, "title": Path(rel).stem,
-                            "ref": self.vault.ref_of(rel)})
+            key = norm(r["value"])
+            back = r["state"] == "off"
+            if r["state"] == "gone" or (back and (r["at"] < since or key not in why)) or not (rel := self._where(r, numbers)):
+                continue
+            if back:
+                if (rel, key) in seen:
+                    continue
+                seen.add((rel, key))
+            row = {**{k: v for k, v in r.items() if k != "value"}, "path": rel, "title": Path(rel).stem,
+                   "ref": self.vault.ref_of(rel)}
+            if back:
+                row |= {"value": r["value"], "why": why[key]}
+            else:
+                if rel not in texts:
+                    texts[rel] = self._read(rel) or ""
+                name = self.store.label_of(r["value"]) if r["kind"] != "logic" else ""
+                row |= {"name": "" if key in norm(name) else name, "line": self._line(texts[rel], r["label"])}
+            out.append(row)
         return out

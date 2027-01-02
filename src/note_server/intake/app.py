@@ -22,6 +22,7 @@ import secrets
 import shutil
 import threading
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -57,7 +58,7 @@ from ..gateway.viewer import CSS as VIEW_CSS
 from ..gateway.viewer import I_CAL, I_CHECK, I_FOLDER, I_GRAPH, I_PLUS, I_SEARCH, ICON
 from ..masking.llm import CheckFailed, LocalChecker, ModelError, interactive
 from ..masking.mask import code_segments, link, norm
-from ..masking.private import PrivateStore
+from ..masking.private import KIND_LABEL, PrivateStore
 from ..masking.spoken import spoken_value
 from ..core.doctext import DOC_EXT, Unreadable, read_document
 from ..core.textfile import AUDIO_EXT, read_text
@@ -1672,16 +1673,22 @@ class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
         return t
 
     # --- 이미 노트에 들어간 비밀값 찾아 가리기 ---
-    def _swept(self, values: int, notes: int) -> None:
+    def _swept(self, recs: list[dict]) -> None:
         """가린 것이 있으면 알림함에 한 건으로 남긴다. 아직 안 읽은 앞의 알림은 이것으로 바꾼다."""
         from ..push import PushStore
 
+        notes: dict[str, Counter] = {}
+        for r in recs:
+            notes.setdefault(Path(r["path"]).stem, Counter())[r["label"].removeprefix("🔒").rsplit(" ", 1)[0]] += 1
+        lines = [f"{t}: " + ", ".join(f"{k} {n}개" for k, n in c.items()) for t, c in notes.items()]
+        if len(lines) > 5:
+            lines = [*lines[:5], f"그 밖에 노트 {len(lines) - 5}개"]
         store = PushStore(self.settings.push_path, self.settings.public_url)
         for a in store.alerts(self.space, 500):
             if a["kind"] == "swept" and a["read_at"] is None:
                 store.mark_read(self.space, alert_id=a["id"])
-        store.record(self.space, key="swept", kind="swept", title=f"노트에서 비밀값 {values}개를 가렸어요",
-                     body=f"노트 {notes}개에 있던 값을 비밀 노트로 옮겼어요.", url="/alerts#masked", status="sent")
+        store.record(self.space, key="swept", kind="swept", title=f"노트에서 비밀값 {len(recs)}개를 가렸어요",
+                     body="\n".join(lines), url="/alerts#masked", status="sent")
 
     def _tell_asks(self) -> int:
         """'확인 필요'에 새로 들어온 값을 한 건으로 묶어 한 번만 알린다."""
@@ -1720,7 +1727,7 @@ class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
         return t
 
     def swept_html(self, csrf: str, notice: str = "") -> str:
-        """알림 화면에서 '비밀값'만 볼 때의 노트별 목록. 값은 보이지 않는다."""
+        """알림 화면에서 '비밀값'만 볼 때의 노트별 목록. 가려 둔 값은 '값 보기'를 눌러야 따로 받아 온다."""
         esc = html.escape
         rows = self.sweep.view()
         if not rows:
@@ -1730,17 +1737,36 @@ class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
             notes.setdefault(r["path"], []).append(r)
         cards = []
         for rs in notes.values():
-            items = ""
+            items = back = ""
+            n_back = 0
             for r in reversed(rs):  # 노트에 나온 차례대로
-                since = ""
+                at = datetime.fromisoformat(r["at"])
+                if r["state"] == "off":
+                    n_back += 1
+                    why = "직접 '비밀 아님'을 누름" if r["why"].startswith("사람이 비밀 해제") else r["why"]
+                    back += (f'<li><span><code>{esc(r["value"])}</code> {esc(KIND_LABEL.get(r["kind"], r["kind"]))}로 가렸던 값'
+                             f'<small>{at.month}월 {at.day}일에 가림{" · 되돌린 이유: " + esc(why) if why else ""}</small></span></li>')
+                    continue
+                more = [f"{at.month}월 {at.day}일에 가림"]
                 if m := re.fullmatch(r"\d{4}-(\d\d)-(\d\d)", r["since"]):
-                    since = f"<small>{int(m.group(1))}월 {int(m.group(2))}일부터 노트에 있었어요</small>"
-                btn = "" if r["kind"] == "logic" else f'<button type="button" class="linkbtn" data-mk="{r["id"]}">비밀 아님</button>'
-                to = f'<a href="{_q(r["note"])}">{esc(r["note"])}</a>' if r["note"] else (
+                    more.append(f"{int(m.group(1))}월 {int(m.group(2))}일부터 노트에 있었음")
+                if r["count"] > 1:
+                    more.append(f'이 노트에 {r["count"]}곳')
+                label = esc(r["label"].removeprefix("🔒"))
+                name = f' {esc(r["name"])}' if r["name"] and r["name"] != KIND_LABEL.get(r["kind"]) else ""
+                pre, post = r["line"]
+                line = f'<span class="mkl">{esc(pre)}<mark>{label}</mark>{esc(post)}</span>' if pre.strip() or post.strip() else ""
+                btn = "" if r["kind"] == "logic" else (
+                    f'<button type="button" class="linkbtn" data-mk="{r["id"]}" data-show>값 보기</button>'
+                    f'<button type="button" class="linkbtn" data-mk="{r["id"]}">비밀 아님</button>')
+                to = f'비밀 노트: <a href="{_q(r["note"])}">{esc(r["note"])}</a>' if r["note"] else (
                     '<a href="/collect/secret#ws-check">무엇인지 정해 주세요</a>' if ASK_KO in r["label"] else "어느 고객사 값인지 몰라 가리기만 했어요")
-                items += (f'<li><span>{esc(r["label"].removeprefix("🔒"))} → {to}'
-                          f'{since}</span>{btn}</li>')
-            cards.append(f'<div class="card mkc"{feed.at(feed.stamp(rs[0]["at"], self.tz))}><a href="/notes/n/{esc(str(rs[0]["ref"]))}"><b>{esc(rs[0]["title"])}</b></a><ul>{items}</ul></div>')
+                items += (f'<li><span><b>{label}</b>{name}{line}<code class="mkv" hidden></code>'
+                          f'<span class="mkt">{to}</span><small>{" · ".join(more)}</small></span><span class="mkb">{btn}</span></li>')
+            if back:
+                back = f'<details class="mkr"><summary>비밀이 아니라서 되돌린 값 {n_back}개</summary><ul>{back}</ul></details>'
+            cards.append(f'<div class="card mkc"{feed.at(feed.stamp(rs[0]["at"], self.tz))}><a href="/notes/n/{esc(str(rs[0]["ref"]))}"><b>{esc(rs[0]["title"])}</b></a>'
+                         + (f"<ul>{items}</ul>" if items else "") + back + "</div>")
         old = (f'<details class="lsec tail"><summary>이전 것 {len(cards) - 5}건</summary>{"".join(cards[5:])}</details>'
                if len(cards) > 5 else "")
         return (f'<div id="mkbox" data-n="{len(rows)}" data-csrf="{csrf}">{notice}{"".join(cards[:5])}{old}</div>')
@@ -1760,6 +1786,9 @@ class IntakeApp(SecretWorkshop, CheckDesk, ListenDesk):
         if not hmac.compare_digest(str(form.get("csrf", "")), csrf):
             return JSONResponse({"error": "요청이 만료됐어요. 새로고침해 주세요."}, status_code=403)
         try:
+            if form.get("op") == "show":
+                value = await run_in_threadpool(self.sweep.value_of, str(form.get("id", "")))
+                return JSONResponse({"value": value}, headers={"Cache-Control": "no-store"})
             await run_in_threadpool(self.sweep.not_secret, user.username, str(form.get("id", "")))
         except NoteError as e:
             return JSONResponse({"error": e.message}, status_code=400)
@@ -2153,16 +2182,25 @@ STATUS_JS = r"""'use strict';
     const t = ev.target.closest('#mkbox [data-mk]');
     if (!t) return;
     const b = $('mkbox'), f = new FormData(); f.append('csrf', b.dataset.csrf); f.append('id', t.dataset.mk);
-    b.querySelectorAll('button').forEach(x => { x.disabled = true; }); t.textContent = '되돌리는 중…';
+    const was = t.textContent, show = 'show' in t.dataset;
+    if (show) {
+      f.append('op', 'show');
+      const v = t.closest('li').querySelector('.mkv');
+      if (!v.hidden) { v.hidden = true; v.textContent = ''; t.textContent = '값 보기'; return; }
+    }
+    b.querySelectorAll('button').forEach(x => { x.disabled = true; }); if (!show) t.textContent = '되돌리는 중…';
     let d = {};
     try {
       const r = await fetch('/collect/swept', {method: 'POST', body: f, credentials: 'same-origin'});
-      if (r.ok) { masked(await r.text()); return; }
+      if (r.ok && !show) { masked(await r.text()); return; }
       d = await r.json();
     } catch (e) { /* 아래 문구 */ }
-    b.querySelectorAll('button').forEach(x => { x.disabled = false; }); t.textContent = '비밀 아님';
-    let p = b.querySelector('.err'); if (!p) { p = document.createElement('p'); p.className = 'flash err'; p.setAttribute('role', 'alert'); b.prepend(p); }
-    p.textContent = d.error || '되돌리지 못했어요. 다시 시도해 주세요.';
+    b.querySelectorAll('button').forEach(x => { x.disabled = false; }); t.textContent = was;
+    let p = b.querySelector('.err');
+    if (show && d.value !== undefined) { if (p) p.remove(); const v = t.closest('li').querySelector('.mkv');
+      v.textContent = d.value; v.hidden = false; t.textContent = '값 숨기기'; return; }
+    if (!p) { p = document.createElement('p'); p.className = 'flash err'; p.setAttribute('role', 'alert'); b.prepend(p); }
+    p.textContent = d.error || (show ? '값을 불러오지 못했어요.' : '되돌리지 못했어요.') + ' 다시 시도해 주세요.';
     if (d.unlock) { const a = document.createElement('a'); a.href = d.unlock; a.target = '_blank'; a.textContent = ' 인증하기'; p.append(a); }
   });
 
